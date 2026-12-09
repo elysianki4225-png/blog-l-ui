@@ -4,6 +4,7 @@ import httpx
 
 API = "https://api.telegram.org"
 TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+SEND_TIMEOUT = httpx.Timeout(180.0, connect=10.0)  # 发送大文件分片放宽
 MAX_BOT_DOWNLOAD = 20 * 1024 * 1024  # Telegram Bot API getFile 下载上限 20MB
 MAX_UPLOAD = 50 * 1024 * 1024
 
@@ -22,9 +23,9 @@ class TelegramClient:
     def _base(self) -> str:
         return f"{API}/bot{self.token}"
 
-    async def _request(self, method: str, **kwargs):
+    async def _request(self, method: str, timeout: httpx.Timeout | None = None, **kwargs):
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=timeout or TIMEOUT) as client:
                 resp = await client.post(f"{self._base}/{method}", **kwargs)
             data = resp.json()
         except httpx.HTTPError as e:
@@ -48,7 +49,7 @@ class TelegramClient:
         data = {"chat_id": chat_id}
         if caption:
             data["caption"] = caption[:1000]
-        return await self._request("sendDocument", data=data, files=files)
+        return await self._request("sendDocument", timeout=SEND_TIMEOUT, data=data, files=files)
 
     async def send_photo_bytes(self, chat_id: str, filename: str, content: bytes,
                                mime: str = "image/jpeg", caption: str = "") -> dict:
@@ -64,7 +65,10 @@ class TelegramClient:
         data = {"chat_id": chat_id}
         if caption:
             data["caption"] = caption[:1000]
-        return await self._request("sendVideo", data=data, files=files)
+        return await self._request("sendVideo", timeout=SEND_TIMEOUT, data=data, files=files)
+
+    async def delete_message(self, chat_id: str, message_id: int) -> None:
+        await self._request("deleteMessage", data={"chat_id": chat_id, "message_id": int(message_id)})
 
     async def send_message(self, chat_id: str, text: str) -> dict:
         return await self._request("sendMessage", data={"chat_id": chat_id, "text": text[:4000]})
@@ -80,7 +84,7 @@ class TelegramClient:
             if resp.status_code != 200:
                 raise TelegramError(f"下载文件失败（HTTP {resp.status_code}）")
             if len(resp.content) > MAX_BOT_DOWNLOAD + 1024:
-                raise TelegramError("文件超过 Telegram Bot API 20MB 下载上限，请使用服务器磁盘存储")
+                raise TelegramError("文件超过 Telegram Bot API 20MB 下载上限")
             return resp.content
         except httpx.HTTPError as e:
             raise TelegramError(f"连接 Telegram 下载失败：{e}") from e

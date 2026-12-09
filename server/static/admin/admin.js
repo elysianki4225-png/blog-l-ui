@@ -355,7 +355,7 @@ $('#editorFileInput').addEventListener('change', async (e) => {
     insertAtCursor(editorBody, insert);
     renderPreview();
     updateWordCount();
-    if (r.warning) snack(r.warning); else snack(r.storage === 'telegram' ? '已上传到 Telegram 存储' : '已上传到服务器磁盘');
+    if (r.warning) snack(r.warning); else snack(r.via === 'parts' ? `已上传到 Telegram（${r.parts || ''} 个分片）` : r.storage === 'telegram' ? '已上传到 Telegram 存储' : '已上传到服务器磁盘');
   } catch (err) { snack(err.message); }
   e.target.value = '';
 });

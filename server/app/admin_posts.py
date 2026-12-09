@@ -7,6 +7,10 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from . import common, db, security
+import os
+import tempfile
+
+from . import parts as parts_mod
 from .config import LOCAL_MEDIA_DIR
 from .telegram import MAX_BOT_DOWNLOAD, MAX_UPLOAD, TelegramClient, TelegramError, upload_to_storage
 
@@ -205,46 +209,95 @@ async def list_media(request: Request, page: int = 1, per_page: int = 30):
 @router.post("/media")
 async def upload_media(request: Request, file: UploadFile = File(...)):
     common.require_admin(request)
-    content = await file.read(MAX_UPLOAD + 1)
-    if len(content) > MAX_UPLOAD:
-        raise HTTPException(status_code=413, detail=f"文件超过 {MAX_UPLOAD // 1024 // 1024}MB 上限")
-    if not content:
-        raise HTTPException(status_code=400, detail="空文件")
-    filename = (file.filename or "file").replace("/", "_").replace("\\", "_")[:120] or "file"
-    mime = file.content_type or "application/octet-stream"
-    s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
-    warning = None
-    storage = "local"
-    tg_file_id = tg_unique = None
-
-    # Telegram 文件下载上限 20MB —— 超过就落服务器磁盘
-    if s["tg_bot_token"] and s["tg_chat_id"] and len(content) <= MAX_BOT_DOWNLOAD:
+    # 先落临时文件（spooled），最大 2GB；之后按大小分流，避免整个文件读进内存
+    tmp_fd, tmp_path = tempfile.mkstemp(prefix="myblog-upload-")
+    size = 0
+    try:
+        with os.fdopen(tmp_fd, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > parts_mod.MAX_PARTS_TOTAL:
+                    raise HTTPException(status_code=413,
+                                        detail=f"文件超过 {parts_mod.MAX_PARTS_TOTAL // 1024 // 1024 // 1024}GB 上限")
+                out.write(chunk)
+    except BaseException:
         try:
-            client = TelegramClient(s["tg_bot_token"])
-            tg_file_id, tg_unique, storage = await upload_to_storage(client, s["tg_chat_id"], filename, content, mime)
-        except TelegramError as e:
-            warning = f"Telegram 上传失败（{e}），已改存服务器磁盘"
-    elif s["tg_bot_token"] and s["tg_chat_id"] and len(content) > MAX_BOT_DOWNLOAD:
-        warning = "文件超过 Telegram Bot 20MB 下载上限，已存服务器磁盘"
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    try:
+        if size == 0:
+            raise HTTPException(status_code=400, detail="空文件")
+        filename = (file.filename or "file").replace("/", "_").replace("\\", "_")[:120] or "file"
+        mime = file.content_type or "application/octet-stream"
+        s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
+        tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
+        warning = None
+        storage = "local"
+        tg_file_id = tg_unique = None
+        sent_parts = None
 
-    if storage == "local":
-        ext = Path(filename).suffix[:10]
-        name = f"{security.today_str()}_{secrets.token_hex(6)}{ext}"
-        path = LOCAL_MEDIA_DIR / name
-        path.write_bytes(content)
-        local_path = str(path)
-    else:
-        local_path = None
+        if tg_ready and size <= MAX_BOT_DOWNLOAD:
+            # ≤20MB：走 Bot API（访客中转可直接 getFile）
+            content = Path(tmp_path).read_bytes()
+            try:
+                client = TelegramClient(s["tg_bot_token"])
+                tg_file_id, tg_unique, storage = await upload_to_storage(client, s["tg_chat_id"], filename, content, mime)
+            except TelegramError as e:
+                warning = f"Telegram 上传失败（{e}），已改存服务器磁盘"
+        elif size > MAX_BOT_DOWNLOAD:
+            # >20MB：切 16MB 分片落 TG（频道内每文件多条分片消息），访客按需拉取重组；绝不落盘
+            if not tg_ready:
+                raise HTTPException(
+                    status_code=400,
+                    detail="文件超过 20MB。大文件通过“切分分片存 Telegram”支持（单文件最大 2GB），"
+                           "需要先在 设置 → Telegram 绑定 Bot Token 和存储会话（频道）；"
+                           "或先把文件压缩到 20MB 以内。",
+                )
+            try:
+                client = TelegramClient(s["tg_bot_token"])
+                sent_parts = await parts_mod.send_parts(client, s["tg_chat_id"], filename, tmp_path, size)
+                storage = "telegram"
+            except TelegramError as e:
+                raise HTTPException(status_code=502,
+                                    detail=f"分片上传 Telegram 失败：{e}。文件未保存，请重试。") from e
 
-    with db.connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO media(filename, mime, size, storage, tg_file_id, tg_file_unique_id, local_path, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (filename, mime, len(content), storage, tg_file_id, tg_unique, local_path, security.iso_now()),
-        )
-        conn.commit()
-        media_id = cur.lastrowid
-    return {"ok": True, "id": media_id, "url": f"/media/{media_id}", "storage": storage, "warning": warning}
+        if storage == "local":
+            ext = Path(filename).suffix[:10]
+            name = f"{security.today_str()}_{secrets.token_hex(6)}{ext}"
+            path = LOCAL_MEDIA_DIR / name
+            path.write_bytes(Path(tmp_path).read_bytes())
+            local_path = str(path)
+        else:
+            local_path = None
+
+        with db.connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO media(filename, mime, size, storage, tg_file_id, tg_file_unique_id, local_path, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (filename, mime, size, storage, tg_file_id, tg_unique, local_path, security.iso_now()),
+            )
+            media_id = cur.lastrowid
+            if sent_parts:
+                conn.executemany(
+                    "INSERT INTO media_parts(media_id, seq, tg_file_id, tg_file_unique_id, size) VALUES (?, ?, ?, ?, ?)",
+                    [(media_id, p["seq"], p["file_id"], p["unique_id"], p["size"]) for p in sent_parts],
+                )
+            conn.commit()
+        result = {"ok": True, "id": media_id, "url": f"/media/{media_id}", "storage": storage, "warning": warning,
+                  "via": "parts" if sent_parts else ("bot_api" if tg_ready and size <= MAX_BOT_DOWNLOAD else "local")}
+        if sent_parts:
+            result["parts"] = len(sent_parts)
+        return result
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
 
 
 @router.delete("/media/{media_id}")
@@ -254,6 +307,7 @@ async def delete_media(media_id: int, request: Request):
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="媒体不存在")
+        conn.execute("DELETE FROM media_parts WHERE media_id = ?", (media_id,))
         conn.execute("DELETE FROM media WHERE id = ?", (media_id,))
         conn.commit()
     if row["storage"] == "local" and row["local_path"]:

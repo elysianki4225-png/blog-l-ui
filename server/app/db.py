@@ -99,6 +99,15 @@ CREATE TABLE IF NOT EXISTS stats_daily (
   day TEXT PRIMARY KEY,
   visits INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS media_parts (
+  media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  tg_file_id TEXT NOT NULL,
+  tg_file_unique_id TEXT,
+  size INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (media_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_media_parts_media ON media_parts(media_id);
 """
 
 FTS_TRIGRAM = "CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, excerpt, content_md, tokenize='trigram')"

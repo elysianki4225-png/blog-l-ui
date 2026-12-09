@@ -312,6 +312,7 @@
               <div class="field-box"><input id="tgChatId" type="text" placeholder="-1001234567890 或 @yourchannel" autocomplete="off" spellcheck="false"></div>
               <span class="field-hint">新建私有频道 → 把 Bot 拉为管理员 → 用 @userinfobot 转发频道消息即可获得 -100… ID</span>
             </div>
+            <div class="field-hint" style="margin:-2px 0 12px">大于 20MB 的文件会自动切成 16MB 分片存入该会话（每个文件占多条分片消息，单文件最大 2GB）；访客读取时按需拉取分片重组，VPS 全程不落盘。</div>
             <div class="editor-actions" style="margin-top:0">
               <button class="btn btn-tonal" id="tgTestBtn"><span data-icon="refresh"></span>测试连接</button>
               <button class="btn btn-filled" id="tgSaveBtn"><span data-icon="save"></span>保存并验证</button>
