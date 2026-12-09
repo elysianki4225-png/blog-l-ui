@@ -718,6 +718,8 @@ RESET_GROUPS = {
         "turnstile_enabled", "turnstile_site_key", "turnstile_secret", "turnstile_login",
         "turnstile_blog_gate", "turnstile_api_guard", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
+        # 网络出口：恢复默认 = 回到直连、Xray 不再自启（已装的程序不自动删除）
+        "tg_proxy_url", "xray_download_url", "xray_autostart",
     ],
 }
 

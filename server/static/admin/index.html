@@ -418,6 +418,72 @@
             </div>
           </div>
 
+          <div class="card panel net-card" id="netCard">
+            <h2><span data-icon="globe" data-icon-class="sm"></span>网络与代理（Telegram / Xray）</h2>
+            <p class="net-intro">Telegram 机器人 API 被阻断时，可以给 Bot 单独设置代理。支持 <b>SOCKS5 / SOCKS5H / HTTP / HTTPS</b>；<b>不填就是直连</b>，和以前完全一样。</p>
+
+            <div class="field" style="margin-bottom:10px">
+              <label for="tgProxyUrl">Telegram Bot 代理地址</label>
+              <div class="field-box">
+                <input id="tgProxyUrl" type="text" placeholder="socks5h://127.0.0.1:10808 或 http://user:pass@host:port" autocomplete="off" spellcheck="false">
+                <button type="button" class="icon-btn small" id="tgProxyClear" aria-label="清空代理（恢复直连）" title="清空 = 恢复直连"><span data-icon="close" data-icon-class="sm"></span></button>
+              </div>
+              <span class="field-hint" id="tgProxyHint">尚未设置（直连）</span>
+            </div>
+            <div class="editor-actions" style="margin-top:0;flex-wrap:wrap">
+              <button class="btn btn-tonal btn-sm" id="tgProxySaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存代理</button>
+              <button class="btn btn-outlined btn-sm" id="tgProxyTestBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>测试代理</button>
+              <button class="btn btn-text btn-sm" id="tgProxyUseXrayBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>让 Telegram 走本机 Xray</button>
+            </div>
+            <p class="field-hint" style="margin-top:10px">只影响本站发出的 Telegram 请求（上传媒体、备份、测试连接），不影响访客访问博客。</p>
+
+            <details class="xray-panel" id="xrayPanel">
+              <summary><span data-icon="shield" data-icon-class="sm"></span>可选：Xray（默认<b>没有</b>安装，可随时卸载）</summary>
+              <div class="xray-body">
+                <div class="disclaimer-box">
+                  <b>免责声明</b>
+                  <p>本功能只用于在 Telegram 机器人 API 或部分网络被阻断时恢复你自己的正常访问。在部分国家和地区，使用代理、VPN 或类似工具可能<b>违反当地法律</b>或被限制；是否使用完全由你决定并自行承担全部后果。本项目不提供任何节点、不代理任何第三方流量，也不对因此产生的任何责任负责。请先确认你所在地区的法律允许，再点安装。</p>
+                </div>
+
+                <div class="xray-status" id="xrayStatusText">状态：未安装（默认不安装，不占用磁盘、不联网）</div>
+
+                <div id="xrayInstallBox">
+                  <div class="field" style="margin-bottom:10px">
+                    <label for="xrayDownloadUrl">下载地址 <span style="opacity:.6">（可选；GitHub 慢可填镜像 zip 地址）</span></label>
+                    <div class="field-box"><input id="xrayDownloadUrl" type="text" placeholder="留空 = GitHub 官方 Xray-core latest" autocomplete="off" spellcheck="false"></div>
+                  </div>
+                  <label class="xray-agree"><input type="checkbox" id="xrayAgree"> 我已阅读并理解上面的免责声明，确认在我所在地区使用代理是合法的，一切后果由我自己承担</label>
+                  <div class="editor-actions" style="margin-top:10px">
+                    <button class="btn btn-tonal btn-sm" id="xrayInstallBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>下载并安装 Xray</button>
+                  </div>
+                </div>
+
+                <div id="xrayNodeBox" hidden>
+                  <div class="field" style="margin-bottom:10px">
+                    <label for="xrayNodeLink">节点链接 <span style="opacity:.6">（vless / vmess / trojan / ss 分享链接）</span></label>
+                    <div class="field-box"><textarea id="xrayNodeLink" rows="3" placeholder="vless://…&#10;vmess://…&#10;trojan://…&#10;ss://…" spellcheck="false"></textarea></div>
+                    <span class="field-hint">只在本机 <b>127.0.0.1</b> 上开 SOCKS / HTTP 入站，不对外提供服务。节点由你自己提供，本项目不附带任何节点。</span>
+                  </div>
+                  <div class="xray-ports">
+                    <label>SOCKS 端口 <input id="xraySocksPort" type="number" min="1024" max="65535" value="10808"></label>
+                    <label>HTTP 端口 <input id="xrayHttpPort" type="number" min="1024" max="65535" value="10809"></label>
+                  </div>
+                  <div class="editor-actions" style="margin-top:10px;flex-wrap:wrap">
+                    <button class="btn btn-filled btn-sm" id="xrayImportBtn" type="button"><span data-icon="check" data-icon-class="sm"></span>导入节点</button>
+                    <button class="btn btn-outlined btn-sm" id="xrayStartBtn" type="button"><span data-icon="send" data-icon-class="sm"></span>启动</button>
+                    <button class="btn btn-text btn-sm" id="xrayStopBtn" type="button"><span data-icon="ban" data-icon-class="sm"></span>停止</button>
+                    <button class="btn btn-text btn-sm" id="xrayTestBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>测试连通</button>
+                  </div>
+                  <div class="xray-foot">
+                    <span class="field-hint" id="xrayNodeHint"></span>
+                    <button class="btn btn-text btn-sm xray-danger" id="xrayUninstallBtn" type="button"><span data-icon="trash" data-icon-class="sm"></span>卸载 Xray</button>
+                  </div>
+                  <pre class="xray-log" id="xrayLogBox" hidden></pre>
+                </div>
+              </div>
+            </details>
+          </div>
+
           <div class="card panel">
             <h2><span data-icon="settings" data-icon-class="sm"></span>存储与缓存</h2>
             <div class="setting-row">

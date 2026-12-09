@@ -913,6 +913,7 @@ async function loadSettings() {
     fillTurnstileSettings(s);
     renderBackupMeta(s);
     loadSite();
+    loadNet();
     const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
   } catch (e) { snack(e.message); }
@@ -1951,3 +1952,169 @@ $('#passkeyResetBtn')?.addEventListener('click', async () => {
     }
   });
 });
+
+/* ============================================================
+   设置 · 网络与代理（Telegram 代理 / 可选 Xray）
+   ============================================================ */
+const netState = { proxyMask: '', xray: null };
+
+function netInputUrl() {
+  const v = ($('#tgProxyUrl')?.value || '').trim();
+  return v === netState.proxyMask ? '' : v; // 密码打码的回显不算修改
+}
+
+function renderXrayStatus(st) {
+  netState.xray = st;
+  const box = $('#xrayStatusText');
+  if (!box) return;
+  if (!st.installed) {
+    box.className = 'xray-status';
+    box.textContent = '状态：未安装（默认不安装，不占磁盘、不联网）';
+  } else if (st.running) {
+    box.className = 'xray-status on';
+    box.textContent = `状态：运行中 · 版本 ${st.version || '未知'} · SOCKS 127.0.0.1:${st.socks_port} · HTTP 127.0.0.1:${st.http_port}`;
+  } else {
+    box.className = 'xray-status';
+    box.textContent = `状态：已安装 ${st.version || ''}，当前未运行${st.node ? ` · 已导入节点 ${st.node.protocol} ${st.node.host}:${st.node.port}` : ' · 还没导入节点'}`;
+  }
+  $('#xrayInstallBox').hidden = !!st.installed;
+  $('#xrayNodeBox').hidden = !st.installed;
+  if (st.installed) {
+    if (st.node && st.node.protocol) {
+      $('#xrayNodeHint').textContent = `当前节点：${st.node.name || ''} ${st.node.protocol} ${st.node.host}:${st.node.port}${st.tg_uses_xray ? ' · Telegram 正在走它' : ''}`;
+    } else {
+      $('#xrayNodeHint').textContent = '已安装，把一条节点链接贴到上面即可生成配置。';
+    }
+    if (st.socks_port) $('#xraySocksPort').value = st.socks_port;
+    if (st.http_port) $('#xrayHttpPort').value = st.http_port;
+    const logBox = $('#xrayLogBox');
+    if (st.log) { logBox.hidden = false; logBox.textContent = st.log; }
+  }
+}
+
+async function loadNet() {
+  if (!$('#netCard')) return;
+  try {
+    const [p, st] = await Promise.all([api('/api/admin/net/proxy'), api('/api/admin/xray/status')]);
+    netState.proxyMask = p.proxy_set ? p.proxy_masked : '';
+    $('#tgProxyUrl').value = netState.proxyMask;
+    $('#tgProxyUrl').placeholder = p.proxy_set ? '已保存；要修改请重新输入完整地址' : 'socks5h://127.0.0.1:10808 或 http://user:pass@host:port';
+    $('#tgProxyHint').textContent = p.proxy_set
+      ? `已保存：${p.proxy_masked}（密码已打码；要改请重新输入完整地址）`
+      : '尚未设置（直连）';
+    if (!$('#xrayDownloadUrl').value) $('#xrayDownloadUrl').value = p.xray_download_url || '';
+    renderXrayStatus(st);
+  } catch (e) { snack(e.message); }
+}
+
+async function netAction(btn, fn) {
+  const old = btn ? btn.disabled : null;
+  if (btn) btn.disabled = true;
+  try { await fn(); } catch (e) { snack(e.message); } finally { if (btn) btn.disabled = old; }
+}
+
+if ($('#tgProxySaveBtn')) {
+  $('#tgProxySaveBtn').addEventListener('click', () => netAction($('#tgProxySaveBtn'), async () => {
+    const raw = ($('#tgProxyUrl').value || '').trim();
+    const url = raw === netState.proxyMask ? null : raw;
+    if (url === null) { snack('地址没有变化；要改密码请重新输入完整的代理地址'); return; }
+    const r = await api('/api/admin/net/proxy', { method: 'PUT', body: { url } });
+    snack(r.proxy_set ? '代理已保存，建议点「测试代理」确认能连上' : '已恢复直连');
+    await loadNet();
+  }));
+}
+
+if ($('#tgProxyClear')) {
+  $('#tgProxyClear').addEventListener('click', () => netAction($('#tgProxyClear'), async () => {
+    const ok = await confirmDialog({
+      title: '恢复直连',
+      bodyHTML: '清空后，Telegram 请求会直接连 <b>api.telegram.org</b>（和没设代理时一样）。确定？',
+      confirmLabel: '清空代理',
+    });
+    if (!ok) return;
+    await api('/api/admin/net/proxy', { method: 'PUT', body: { url: '' } });
+    snack('已恢复直连');
+    await loadNet();
+  }));
+}
+
+if ($('#tgProxyTestBtn')) {
+  $('#tgProxyTestBtn').addEventListener('click', () => netAction($('#tgProxyTestBtn'), async () => {
+    const url = netInputUrl();
+    snack(url ? '正在通过代理连接 Telegram…' : '正在测试已保存的代理…');
+    const r = await api('/api/admin/net/proxy/test', { method: 'POST', body: { url: url || null } });
+    if (r.ok) snack(`代理可用：Bot @${r.bot_username || ''}${r.bot_name ? '（' + r.bot_name + '）' : ''}`);
+    else snack(r.detail || '代理测试失败');
+  }));
+}
+
+if ($('#tgProxyUseXrayBtn')) {
+  $('#tgProxyUseXrayBtn').addEventListener('click', () => netAction($('#tgProxyUseXrayBtn'), async () => {
+    const r = await api('/api/admin/net/proxy/use-xray', { method: 'POST', body: {} });
+    snack(r.running ? 'Telegram 已指向本机 Xray 的 SOCKS 入站' : '已填入本机 Xray 地址；Xray 还没运行，记得点「启动」');
+    await loadNet();
+  }));
+}
+
+if ($('#xrayInstallBtn')) {
+  $('#xrayInstallBtn').addEventListener('click', () => netAction($('#xrayInstallBtn'), async () => {
+    if (!$('#xrayAgree').checked) { snack('请先勾选免责声明'); return; }
+    const url = ($('#xrayDownloadUrl').value || '').trim();
+    snack('正在下载 Xray（几十 MB，可能要一两分钟）…');
+    const r = await api('/api/admin/xray/install', { method: 'POST', body: { url, agree: true }, timeout: 180000 });
+    snack(`Xray 安装完成${r.version ? '：' + r.version : ''}，接着导入节点吧`);
+    await loadNet();
+  }));
+}
+
+if ($('#xrayImportBtn')) {
+  $('#xrayImportBtn').addEventListener('click', () => netAction($('#xrayImportBtn'), async () => {
+    const link = ($('#xrayNodeLink').value || '').trim();
+    if (!link) { snack('请先粘贴节点链接'); return; }
+    const socks = Number($('#xraySocksPort').value || 10808);
+    const http = Number($('#xrayHttpPort').value || 10809);
+    const r = await api('/api/admin/xray/node', { method: 'POST', body: { link, socks_port: socks, http_port: http } });
+    $('#xrayNodeLink').value = '';
+    snack(`节点已导入：${r.protocol} ${r.node} · SOCKS ${r.socks_port} / HTTP ${r.http_port}`);
+    await loadNet();
+  }));
+}
+
+if ($('#xrayStartBtn')) {
+  $('#xrayStartBtn').addEventListener('click', () => netAction($('#xrayStartBtn'), async () => {
+    const r = await api('/api/admin/xray/start', { method: 'POST', body: {} });
+    snack(r.already ? 'Xray 已经在运行' : `Xray 已启动（PID ${r.pid}）`);
+    await loadNet();
+  }));
+}
+
+if ($('#xrayStopBtn')) {
+  $('#xrayStopBtn').addEventListener('click', () => netAction($('#xrayStopBtn'), async () => {
+    await api('/api/admin/xray/stop', { method: 'POST', body: {} });
+    snack('Xray 已停止');
+    await loadNet();
+  }));
+}
+
+if ($('#xrayTestBtn')) {
+  $('#xrayTestBtn').addEventListener('click', () => netAction($('#xrayTestBtn'), async () => {
+    snack('正在通过本机 Xray 访问 Telegram…');
+    const r = await api('/api/admin/xray/test', { method: 'POST', body: {} });
+    snack(r.ok ? `Xray 连通正常：HTTP ${r.status}，耗时 ${r.ms}ms` : (r.detail || 'Xray 连通测试失败'));
+  }));
+}
+
+if ($('#xrayUninstallBtn')) {
+  $('#xrayUninstallBtn').addEventListener('click', () => netAction($('#xrayUninstallBtn'), async () => {
+    const ok = await confirmDialog({
+      title: '卸载 Xray',
+      bodyHTML: '会<b>停止代理</b>并删除 <code>data/xray/</code> 下的程序、配置和节点信息；如果 Telegram 正在走本机 Xray，会自动改回直连。<br><br>以后想用可以重新安装并再导入节点。确定卸载？',
+      confirmLabel: '卸载',
+      danger: true,
+    });
+    if (!ok) return;
+    await api('/api/admin/xray/uninstall', { method: 'POST', body: { confirm: true } });
+    snack('Xray 已卸载，磁盘已清理');
+    await loadNet();
+  }));
+}

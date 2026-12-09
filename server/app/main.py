@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from . import admin_core, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, db, geo, public, security, turnstile
+from . import admin_core, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, db, geo, public, security, turnstile, xray
 from .config import CONFIG, CONFIG_FILE, DATA_DIR, DEV_MODE
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -380,6 +380,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_storage.router, prefix="/api/admin")
     app.include_router(admin_passkeys.router, prefix="/api/admin")
     app.include_router(admin_site.router, prefix="/api/admin")
+    app.include_router(admin_net.router, prefix="/api/admin")
 
     @app.get("/robots.txt")
     async def robots():
@@ -401,6 +402,8 @@ def create_app() -> FastAPI:
         asyncio.create_task(_prune_loop())
         asyncio.create_task(_geo_loop())
         asyncio.create_task(_config_loop())
+        # 可选 Xray：上次开着的会接着跑（默认没装就不会做任何事）
+        asyncio.create_task(asyncio.to_thread(xray.autostart))
 
     @app.get("/{full_path:path}")
     async def spa(full_path: str, request: Request):

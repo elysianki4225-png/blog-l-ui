@@ -509,3 +509,63 @@
 .picker-item:hover { border-color: var(--md-primary); }
 .picker-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .picker-empty { padding: 24px; text-align: center; font-size: 13px; color: var(--md-on-surface-variant); }
+
+/* ============================================================
+   设置 · 网络与代理（Telegram 代理 / 可选 Xray）
+   ============================================================ */
+.net-card .net-intro {
+  font-size: 12.5px; line-height: 1.9; color: var(--md-on-surface-variant);
+  margin: -4px 0 14px;
+}
+#tgProxyUrl { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+.xray-panel {
+  margin-top: 16px; border-radius: 18px; padding: 12px 16px;
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant);
+}
+.xray-panel > summary {
+  cursor: pointer; font-size: 13px; font-weight: 700; color: var(--md-primary);
+  display: flex; align-items: center; gap: 6px; list-style: none;
+}
+.xray-panel > summary::-webkit-details-marker { display: none; }
+.xray-panel > summary::after { content: '展开'; margin-left: auto; font-size: 11px; font-weight: 500; opacity: .7; }
+.xray-panel[open] > summary::after { content: '收起'; }
+.xray-body { padding-top: 12px; display: flex; flex-direction: column; gap: 12px; }
+.disclaimer-box {
+  padding: 12px 14px; border-radius: 14px;
+  background: color-mix(in srgb, #f9a825 12%, transparent);
+  border: 1px solid color-mix(in srgb, #f9a825 40%, transparent);
+  font-size: 12px; line-height: 1.85; color: var(--md-on-surface);
+}
+.disclaimer-box > b { display: block; margin-bottom: 4px; color: #8a5a00; }
+[data-theme="dark"] .disclaimer-box > b { color: #ffd28a; }
+.disclaimer-box p { margin: 0; }
+.xray-status {
+  font-size: 12.5px; padding: 9px 12px; border-radius: 12px;
+  background: var(--md-surface-container-high); color: var(--md-on-surface-variant);
+}
+.xray-status.on { color: #146c2e; background: color-mix(in srgb, #146c2e 10%, transparent); font-weight: 600; }
+[data-theme="dark"] .xray-status.on { color: #7bd88f; }
+.xray-agree { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; line-height: 1.7; cursor: pointer; }
+.xray-agree input { margin-top: 3px; flex: none; }
+.xray-ports { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; }
+.xray-ports label { display: flex; align-items: center; gap: 6px; color: var(--md-on-surface-variant); }
+.xray-ports input {
+  width: 84px; padding: 6px 8px; border-radius: 8px; font: inherit;
+  border: 1px solid var(--md-outline-variant); background: var(--md-surface);
+  color: var(--md-on-surface);
+}
+#xrayNodeLink {
+  width: 100%; resize: vertical; min-height: 74px; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--md-outline-variant); background: var(--md-surface);
+  color: var(--md-on-surface); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; line-height: 1.6; outline: none;
+}
+.xray-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.xray-foot .field-hint { flex: 1; min-width: 160px; margin: 0; }
+.xray-danger { color: #ba1a1a !important; }
+.xray-log {
+  margin: 0; padding: 10px 12px; border-radius: 12px; max-height: 180px; overflow: auto;
+  background: #1c1b1f; color: #d6d3d9; font-size: 11px; line-height: 1.6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap;
+}
