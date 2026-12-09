@@ -32,6 +32,35 @@ def _gen_password(n: int = 12) -> str:
     return "".join(secrets.choice(alphabet) for _ in range(n))
 
 
+class ChangePasswordPayload(BaseModel):
+    old_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
+@router.post("/change-password")
+async def change_password(payload: ChangePasswordPayload, request: Request):
+    """修改当前登录账号自己的密码（任何角色可用；作废其他会话，保留当前会话）"""
+    actor = common.require_admin(request)
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT id, password_hash FROM admin_users WHERE id = ?", (actor["id"],)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="账号不存在")
+        if not security.verify_password(payload.old_password, row["password_hash"]):
+            raise HTTPException(status_code=400, detail="当前密码不正确")
+        conn.execute(
+            "UPDATE admin_users SET password_hash = ? WHERE id = ?",
+            (security.hash_password(payload.new_password), row["id"]),
+        )
+        # 其他设备/浏览器的会话全部作废，当前会话保留
+        token = request.cookies.get(common.COOKIE_NAME, "")
+        th = security.session_token_hash(token) if token else ""
+        conn.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (row["id"], th))
+        conn.commit()
+    return {"ok": True}
+
+
 # ---------- 访客日志（管理员只能看到脱敏 IP） ----------
 @router.get("/visits")
 async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_page: int = 50):

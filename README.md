@@ -84,11 +84,78 @@ curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin
 | `LE_EMAIL` | Let's Encrypt 通知邮箱 |
 | `TG_BOT_TOKEN` / `TG_CHAT_ID` | 安装时预绑定 Telegram 存储 |
 | `MYBLOG_PORT` | 后端端口（默认 `8080`） |
+| `MYBLOG_STATUS_PORT` | 部署进度页端口（默认 `80`；设为 `0` 关闭进度页） |
 | `MYBLOG_ASSUME_YES=1` | 跳过确认提示 |
 | `MYBLOG_DRY_RUN=1` | 仅演练，不做任何系统改动 |
 | `FORCE_PORTS=1` | 80/443 被占用时自动停用冲突服务（nginx/httpd/apache2/caddy） |
 | `PIP_INDEX_URL` | 自定义 PyPI 源（官方源失败时自动回退清华镜像） |
 | `REPO_TARBALL` | 自定义代码包地址（可指向 fork/分支） |
+
+### 部署进度页（断线也能看）
+
+脚本对断线做了双层保护：
+
+1. **管道模式自动落盘**：如果你是用 `curl … | sudo bash` 的方式安装，检测到是管道时，脚本会先把自身完整下载到 `/tmp/myblog-install.*.sh` 再 `exec` 重新执行——之后即使 SSH 中断，脚本也已经「站在磁盘上」，不会因管道断流而停止。
+2. **确认后彻底忽略挂断信号**：确认「开始安装」后，脚本启动一个独立的进度页（默认占用 80 端口），并忽略 SIGHUP/SIGPIPE/SIGINT/SIGTERM/SIGQUIT——之后关闭终端、断开 SSH（包括手机 SSH）都不会中断部署，只是终端里看不到输出；部署过程照常写入 `/var/log/myblog-install.log`。
+
+- 打开 `http://<你的服务器IP>/`（端口见上方确认页，默认 `80`；若 80 被占用自动改用 `8081`）即可看到实时进度：当前步骤、每步状态、已用时、完整日志，失败时显示红色原因、成功时直接出现「打开博客」按钮。
+- 进度页是零依赖的 Python 标准库小服务，断线保护与安装主流程无关；**部署成功后它会自动关闭，端口交给 Caddy**；失败时会保留以便查看原因（修复后重跑脚本即可，重跑会自动清理残留进度页）。
+- 手机 SSH 断线后想确认部署是否还在：直接用手机浏览器打开上面的地址刷新即可，或 `cat /var/log/myblog-install.log`。
+- 说明：进度页无需登录，知道 IP 即可打开；部署完成后即失效，不会长期暴露。如果你非常在意，也可以用 `MYBLOG_STATUS_PORT=0 sudo bash install.sh` 关闭它。
+
+### 管理命令：l-ui
+
+部署完成后，在 SSH 终端直接输入 `l-ui` 即可打开交互式管理台（**不论大小写都能识别**：`l-ui` / `L-ui` / `l-Ui` / `l-uI` / `L-Ui` / `L-uI` / `l-UI` / `L-UI`）：
+
+```
+╭────────────────────────────────────╮
+│   我的博客 · l-ui 管理台  v1.1.0      │
+│   不论大小写输入 l-ui 都能打开        │
+╰────────────────────────────────────╯
+myblog ● 运行中   caddy ● 运行中
+博客前台  https://blog-xxxx.1.2.3.4.nip.io/
+管理后台  https://admin-xxxx.1.2.3.4.nip.io/
+
+1) 查看详细状态（服务 / HTTPS / 健康检查）
+2) 启动服务
+3) 停止服务
+4) 重启服务
+5) 查看最近日志
+6) 查询博客地址
+7) 查询管理后台地址
+8) 查看部署进度（断线 / 没看到网址时用）
+9) 修改管理员密码（终端交互）
+10) 恢复默认账号 root / 12345678（公开默认值，仅应急）
+11) 更新到最新版（保留数据）
+12) 重新部署 / 修复（保留数据）
+13) 彻底重装（清空数据后重新安装）
+14) 卸载
+0) 退出
+```
+
+也可以带参数非交互执行：`l-ui status` / `start` / `stop` / `restart` / `logs` / `blog` / `admin` / `urls` / `deploy` / `password` / `factory-reset` / `update` / `reinstall` / `uninstall --keep|--purge` / `help`。
+
+- 停止服务、卸载、彻底重装都会先确认；彻底重装需输入 `PURGE`；`l-ui factory-reset` 需输入 `RESET`（`L_UI_ASSUME_YES=1` 时跳过）。
+- `l-ui` 由安装脚本注册到 `/usr/local/bin/`（指向 `/opt/myblog/scripts/l-ui.sh`），更新（`l-ui update`）后自动刷新，卸载时自动移除。
+- 也可用环境变量 `MYBLOG_HOME` 指向其他安装目录（默认 `/opt/myblog`）。
+
+#### 部署中断后找不到网址？
+
+部署输出消失在手机 SSH 断线里时：
+
+```bash
+l-ui deploy   # 显示部署状态（进行中 / 已完成 / 失败于哪一步）、每步状态、已用时、网址与日志尾部
+l-ui blog     # 只查博客地址（附带 HTTPS 是否就绪）
+l-ui admin    # 只查管理后台地址（附带 HTTPS 是否就绪）
+```
+
+#### 忘记管理员密码？
+
+三种方式任选：
+
+1. **面板内自助**：登录后进入 **设置 →「修改我的密码」**（当前密码 + 新密码，至少 8 位；修改后其他设备自动退出，当前会话保留）
+2. **终端重置**：`l-ui password`（或 `sudo python3 /opt/myblog/scripts/reset_admin_password.py 用户名 新密码`）
+3. **应急恢复默认**：`l-ui factory-reset` —— 把账号恢复为公开默认的 `root` / `12345678`（仅用于登录后立即修改；任何人都知道这个默认密码，请登录后马上到面板「设置 → 修改我的密码」改成强密码）
 
 ### 安装完成后
 
@@ -143,6 +210,10 @@ sudo bash scripts/uninstall.sh --purge  # 卸载（默认保留数据）
 
 ## 常见问题
 
+### Rocky / RHEL 上卡在安装 Caddy？
+
+Rocky 官方源与 EPEL **都没有** Caddy 包（这正是旧版脚本看似「卡死」的原因：`dnf -y install caddy` 报 `No match for argument: caddy`，随后 epel 元数据下载又极慢）。新版脚本的安装顺序是：系统源 → **COPR 官方源 `@caddy/caddy`**（Rocky 官方文档推荐做法）→ **Cloudsmith Caddy 官方 RPM 源** → 清华 TUNA / GitHub 官方二进制兜底，且每一步都有超时限制，不会再无限期悬停。期间请以进度页（`http://<IP>/`）或 `/var/log/myblog-install.log` 为准，不要反复 Ctrl+C。
+
 **Q：证书签发失败？**
 1) 确认域名 A/AAAA 记录已指向本机（`ping 域名`）；2) 云安全组/防火墙放行 80 与 443；3) nip.io 域名依赖 `*.nip.io` DNS，如所在地解析失败可改用自定义域名。Caddy 会持续自动重试。
 
@@ -157,7 +228,7 @@ Bot API `getFile` 下载上限为 20MB。≤ 20MB 的媒体默认落 TG（省磁
 
 **Q：忘记管理员密码？**
 ```bash
-sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码
+sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码   # 忘记时可用：scripts/reset_admin_password.py --factory-reset（恢复 root/12345678）
 ```
 （不带参数进入交互模式。工具会同时解除禁用并清空该账号的所有登录会话。）也可以登录任一仍可用的完整管理员，在「账号管理」里重置。
 
@@ -172,6 +243,7 @@ sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码
 install.sh            # 一键部署脚本（支持 apt / dnf 系）
 scripts/uninstall.sh  # 卸载（默认保留数据）
 scripts/update.sh     # 保留数据原地更新
+scripts/l-ui.sh       # l-ui 管理命令（安装后可在 SSH 里直接输入 l-ui）
 server/
   app/                # FastAPI 后端（public / admin_core / admin_posts / admin_sec）
   static/

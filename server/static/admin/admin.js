@@ -759,6 +759,21 @@ $('#generalSaveBtn').addEventListener('click', async () => {
     snack('已保存');
   } catch (e) { snack(e.message); }
 });
+/* ---------- 修改我的密码 ---------- */
+$('#changePassBtn').addEventListener('click', async () => {
+  const cur = $('#curPass').value;
+  const np = $('#newPass').value;
+  const np2 = $('#newPass2').value;
+  if (!cur) { snack('请输入当前密码'); return; }
+  if (np.length < 8) { snack('新密码至少 8 位'); return; }
+  if (np !== np2) { snack('两次输入的新密码不一致'); return; }
+  if (np === cur) { snack('新密码与当前密码相同'); return; }
+  try {
+    await api('/api/admin/change-password', { method: 'POST', body: { old_password: cur, new_password: np } });
+    $('#curPass').value = ''; $('#newPass').value = ''; $('#newPass2').value = '';
+    snack('密码已修改，其他设备已退出登录');
+  } catch (e) { snack(e.message); }
+});
 $('#backupDownloadBtn').addEventListener('click', () => { window.location.href = '/api/admin/backup/download'; });
 $('#backupTgBtn').addEventListener('click', async () => {
   try { const r = await api('/api/admin/backup', { method: 'POST' }); snack(`已发送备份到 TG（${fmtBytes(r.bytes)}）`); }

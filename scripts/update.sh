@@ -25,5 +25,7 @@ if [ -f "$INSTALL_DIR/venv/bin/pip" ]; then
 fi
 
 chown -R myblog:myblog "$INSTALL_DIR/data" 2>/dev/null || true
+# 重新注册 l-ui 管理命令（scripts/l-ui.sh 随更新一起替换）
+MYBLOG_HOME="$INSTALL_DIR" bash "$INSTALL_DIR/scripts/l-ui.sh" --install 2>/dev/null || true
 systemctl restart myblog
-echo "[+] 更新完成，后端已重启。HTTPS 配置未变更。"
+echo "[+] 更新完成，后端已重启。HTTPS 配置未变更。终端输入 l-ui 打开管理菜单。"

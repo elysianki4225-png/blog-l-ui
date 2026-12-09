@@ -349,6 +349,24 @@
           </div>
 
           <div class="card panel">
+            <h2><span data-icon="lock" data-icon-class="sm"></span>修改我的密码</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">仅修改当前登录账号的密码；修改后其他设备 / 浏览器会自动退出，当前会话保留。忘记密码可在服务器执行 <code class="mono">l-ui</code> →「修改管理员密码」重置。</p>
+            <div class="field" style="margin-bottom:12px">
+              <label for="curPass">当前密码</label>
+              <div class="field-box"><input id="curPass" type="password" autocomplete="current-password" placeholder="请输入当前密码"></div>
+            </div>
+            <div class="field" style="margin-bottom:12px">
+              <label for="newPass">新密码（至少 8 位）</label>
+              <div class="field-box"><input id="newPass" type="password" autocomplete="new-password" placeholder="请输入新密码" minlength="8"></div>
+            </div>
+            <div class="field" style="margin-bottom:12px">
+              <label for="newPass2">再输入一次新密码</label>
+              <div class="field-box"><input id="newPass2" type="password" autocomplete="new-password" placeholder="请再输入一次" minlength="8"></div>
+            </div>
+            <div class="editor-actions"><button class="btn btn-filled" id="changePassBtn"><span data-icon="lock"></span>修改密码</button></div>
+          </div>
+
+          <div class="card panel">
             <h2><span data-icon="archive" data-icon-class="sm"></span>备份</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">导出全部文章与媒体索引（不含密码与 Token）。可下载到本地，或直接推送到已绑定的 TG 存储会话。</p>
             <div class="editor-actions">
