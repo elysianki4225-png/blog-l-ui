@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFil
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import common, db, security, turnstile
+from . import common, cors, db, security, turnstile
 from .config import CONFIG, DEV_MODE
 from .telegram import TelegramClient, TelegramError
 
@@ -363,6 +363,10 @@ class SettingsPayload(BaseModel):
     ads_slot_post: Optional[str] = None    # 文章正文下方
     ads_script: Optional[str] = None       # 全站第三方脚本（如 AdSense loader）
     adblock_block: Optional[bool] = None   # 检测到广告拦截器时阻止阅读
+    # ---- 跨域（CORS）----
+    cors_enabled: Optional[bool] = None
+    cors_mode: Optional[str] = None        # whitelist | blacklist
+    cors_origins: Optional[str] = None     # 一行一个来源
     verify: bool = True  # 校验 token 是否可连接；失败时前端可带 verify=false 强制保存
 
 
@@ -380,6 +384,7 @@ async def get_settings(request: Request):
         "tg_backup_file_id", "tg_backup_at", "tg_backup_name",
         "icp_enabled", "icp_number",
         "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+        "cors_enabled", "cors_mode", "cors_origins",
     ])
     return {
         "telegram_bot_token_masked": common.mask_token(s["tg_bot_token"]),
@@ -416,6 +421,9 @@ async def get_settings(request: Request):
         "ads_slot_post": s["ads_slot_post"] or "",
         "ads_script": s["ads_script"] or "",
         "adblock_block": s["adblock_block"] == "1",
+        "cors_enabled": s["cors_enabled"] == "1",
+        "cors_mode": s["cors_mode"] or "whitelist",
+        "cors_origins": s["cors_origins"] or "",
         "blog_host": CONFIG.get("blog_host", ""),
         "admin_host": CONFIG.get("admin_host", ""),
     }
@@ -535,6 +543,22 @@ async def put_settings(payload: SettingsPayload, request: Request):
         common.set_setting("ads_enabled", "1" if payload.ads_enabled else "0")
     if payload.adblock_block is not None:
         common.set_setting("adblock_block", "1" if payload.adblock_block else "0")
+    # ---- 跨域 ----
+    if payload.cors_mode is not None:
+        mode = payload.cors_mode.strip().lower()
+        if mode not in ("whitelist", "blacklist"):
+            raise HTTPException(status_code=400, detail="跨域模式只能是 whitelist 或 blacklist")
+        common.set_setting("cors_mode", mode)
+    if payload.cors_origins is not None:
+        raw = payload.cors_origins.strip()[:4000]
+        parsed = cors.parse_origins(raw)
+        if raw and not parsed:
+            raise HTTPException(status_code=400, detail="来源格式不对：一行一个域名，例如 https://blog.example.com 或 https://*.pages.dev")
+        common.set_setting("cors_origins", "\n".join(parsed))
+    if payload.cors_enabled is not None:
+        common.set_setting("cors_enabled", "1" if payload.cors_enabled else "0")
+    if any(v is not None for v in (payload.cors_enabled, payload.cors_mode, payload.cors_origins)):
+        cors.invalidate_cache()
     return {"ok": True}
 
 
@@ -749,12 +773,15 @@ SETTINGS_EXPORT_KEYS = [
     "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
     "turnstile_site_key", "turnstile_login_threshold", "turnstile_pass_minutes",
     "risk_scan_block", "risk_preview_block",
+    "icp_enabled", "icp_number",
+    "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+    "cors_enabled", "cors_mode", "cors_origins",
     "xray_download_url", "xray_autostart",
 ]
 _SETTINGS_SWITCHES = {
     "auto_backup", "auto_block", "turnstile_enabled", "turnstile_login",
     "turnstile_blog_gate", "turnstile_api_guard", "risk_scan_block", "risk_preview_block",
-    "xray_autostart",
+    "xray_autostart", "icp_enabled", "ads_enabled", "adblock_block", "cors_enabled",
 }
 
 
@@ -784,6 +811,15 @@ def _sanitize_setting(key: str, value) -> str:
     raw = raw[:4000]
     if key in _SETTINGS_SWITCHES:
         return "1" if raw in ("1", "true", "yes", "on") or value is True else "0"
+    if key == "cors_mode":
+        if raw not in ("whitelist", "blacklist"):
+            raise ValueError("cors_mode 只能是 whitelist / blacklist")
+        return raw
+    if key == "cors_origins":
+        parsed = cors.parse_origins(raw)
+        if raw and not parsed:
+            raise ValueError("来源格式不对")
+        return "\n".join(parsed)
     if key == "media_storage":
         if raw not in ("auto", "telegram", "local"):
             raise ValueError("media_storage 只能是 auto / telegram / local")

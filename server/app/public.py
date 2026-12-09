@@ -211,7 +211,7 @@ async def media_proxy(media_id: int, request: Request):
 
 
 DEFAULT_AUTHOR_NAME = "管理员"
-DEFAULT_AUTHOR_BIO = "记录值得记录的事，也记录不想忘记的人。"
+DEFAULT_AUTHOR_BIO = "写点东西，也拍点照片。"
 DEFAULT_AUTHOR_AVATAR = "/static/shared/avatar-placeholder.jpg"
 
 
@@ -219,8 +219,8 @@ def _safe_avatar_url(url: str) -> bool:
     return url.startswith("/media/") or url.startswith("/static/") or url.startswith("http://") or url.startswith("https://")
 
 
-BUILTIN_FRAMES = {"none", "halo", "glow", "dashed", "sticker", "orbit", "aurora",
-                  "gold", "hologram", "sakura", "glass"}
+# 内置装饰款已全部移除，只保留「无」；想要装饰用 custom（后台自己写 CSS）
+BUILTIN_FRAMES = {"none"}
 
 
 def _safe_frame_id(raw: str) -> str:

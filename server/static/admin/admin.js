@@ -40,7 +40,7 @@ async function api(path, options = {}) {
     return handleApiResponse(res);
   } catch (e) {
     if (e && (e.name === 'AbortError' || /aborted/i.test(String(e.message || '')))) {
-      throw new ApiError('请求超时（12 秒无响应）——服务器慢或网络中断，请稍后重试', 0);
+      throw new ApiError('请求超时：12 秒没有响应，检查网络后重试', 0);
     }
     if (e instanceof ApiError) throw e;
     throw new ApiError('网络错误：' + (e && e.message ? e.message : '请求失败'), 0);
@@ -979,6 +979,7 @@ async function loadSettings() {
     if ($('#adblockBlock')) $('#adblockBlock').checked = !!s.adblock_block;
     if ($('#icpEnabled')) $('#icpEnabled').checked = !!s.icp_enabled;
     if ($('#icpNumber')) $('#icpNumber').value = s.icp_number || '';
+    applyCors(s);
     applyProfileForm(s);
     $('#infoBlogHost').textContent = s.blog_host || '（当前由安装脚本写入的域名生效）';
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
@@ -987,6 +988,7 @@ async function loadSettings() {
     renderBackupMeta(s);
     loadSite();
     loadNet();
+    if (myCaps.has('site')) loadFrontendInfo();
     const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
   } catch (e) { snack(e.message); }
@@ -1373,7 +1375,7 @@ function updateFrameCssState() {
   }
   ta.classList.remove('bad');
   msg.classList.remove('bad');
-  msg.textContent = v.empty ? '还没写内容；留空就等于无框' : '预览已更新 —— 记得点下面的「保存个人信息」';
+  msg.textContent = v.empty ? '还没写内容；留空就等于无框' : '预览已更新，记得保存个人信息';
   if (profileFrame === 'custom') AvatarFrame.installCustom(css);
 }
 
@@ -1569,6 +1571,7 @@ if ($('#siteTestBtn')) {
   });
 }
 
+let siteTimers = [];
 if ($('#siteSaveBtn')) {
   $('#siteSaveBtn').addEventListener('click', async () => {
     if (!confirm('保存后会按新配置热重载 Caddy（失败自动回滚）。\n如果域名 / 端口改错，可能暂时打不开站点，确定继续？')) return;
@@ -1579,8 +1582,9 @@ if ($('#siteSaveBtn')) {
       snack(r.helper_installed ? '已保存，正在应用…' : '已保存为待应用配置');
       fillSiteForm(r.site);
       if (r.helper_installed) {
-        setTimeout(loadSite, 2500);
-        setTimeout(loadSite, 6000);
+        // 只保留最后一次保存的刷新任务，连续点保存不会堆一堆定时器
+        siteTimers.forEach(clearTimeout);
+        siteTimers = [setTimeout(loadSite, 2500), setTimeout(loadSite, 6000)];
       }
     } catch (e) { snack(e.message); }
     btn.disabled = false;
@@ -1631,6 +1635,97 @@ async function saveIcp() {
   if (btn) btn.disabled = false;
 }
 $('#icpSaveBtn')?.addEventListener('click', saveIcp);
+
+/* ---------- 跨域访问 ---------- */
+let corsMode = 'whitelist';
+function applyCors(s) {
+  corsMode = s && s.cors_mode === 'blacklist' ? 'blacklist' : 'whitelist';
+  if ($('#corsEnabled')) $('#corsEnabled').checked = !!(s && s.cors_enabled);
+  if ($('#corsOrigins')) $('#corsOrigins').value = (s && s.cors_origins) || '';
+  $$('#corsModeGroup .seg-btn').forEach((b) => {
+    const on = b.dataset.corsMode === corsMode;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+}
+if ($('#corsModeGroup')) {
+  $('#corsModeGroup').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cors-mode]');
+    if (!b) return;
+    corsMode = b.dataset.corsMode;
+    $$('#corsModeGroup .seg-btn').forEach((x) => {
+      const on = x === b;
+      x.classList.toggle('active', on);
+      x.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+  });
+}
+if ($('#corsSaveBtn')) {
+  $('#corsSaveBtn').addEventListener('click', async () => {
+    const btn = $('#corsSaveBtn');
+    const hint = $('#corsHint');
+    btn.disabled = true;
+    try {
+      await api('/api/admin/settings', { method: 'PUT', body: {
+        verify: false,
+        cors_enabled: !!$('#corsEnabled').checked,
+        cors_mode: corsMode,
+        cors_origins: $('#corsOrigins').value,
+      } });
+      if (hint) { hint.textContent = $('#corsEnabled').checked ? '已保存，设置立即生效' : '已关闭跨域'; hint.style.color = ''; }
+      snack('跨域设置已保存');
+    } catch (e) {
+      if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+      snack(e.message);
+    }
+    btn.disabled = false;
+  });
+}
+
+/* ---------- 导出前台（Cloudflare Pages） ---------- */
+async function loadFrontendInfo() {
+  const baseEl = $('#feApiBase');
+  if (!baseEl) return;
+  try {
+    const info = await api('/api/admin/site/frontend/info');
+    baseEl.textContent = info.api_base || '（未设置域名，将使用当前访问地址）';
+    $('#feFileCount').textContent = info.files + ' 个文件（含 index.html / _headers / _redirects）';
+  } catch (e) {
+    baseEl.textContent = '读取失败：' + e.message;
+  }
+}
+if ($('#frontendExportBtn')) {
+  $('#frontendExportBtn').addEventListener('click', async () => {
+    const btn = $('#frontendExportBtn');
+    const hint = $('#frontendHint');
+    btn.disabled = true;
+    if (hint) { hint.textContent = '正在打包…'; hint.style.color = ''; }
+    let url = '';
+    try {
+      const res = await fetch('/api/admin/site/frontend.zip', { credentials: 'same-origin' });
+      if (!res.ok) {
+        let msg = '下载失败（' + res.status + '）';
+        try { const j = await res.json(); if (j && j.detail) msg = j.detail; } catch (e) { /* 非 JSON 响应 */ }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'myblog-frontend.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      if (hint) hint.textContent = '已开始下载';
+    } catch (e) {
+      if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+      snack(e.message);
+    } finally {
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 4000);
+      btn.disabled = false;
+    }
+  });
+}
 
 /* ---------- 登录设备 / 最近登录 ---------- */
 function deviceLabel(ua) {
@@ -2100,8 +2195,10 @@ if (theme && theme.init) theme.init();
 /* ---------- 加载卡片：进度条 / 阶段 / 排查日志 ---------- */
 const bootT0 = Date.now();
 const bootTimerEl = $('#bootElapsed');
-setInterval(() => {
-  if (bootSessionDone || !bootTimerEl) return;
+/* 启动计时器只服务于加载卡片：进入后台或没有计时元素时就自己停掉，
+   不会在页面开着的时候一直空转。 */
+const bootTick = setInterval(() => {
+  if (bootSessionDone || !bootTimerEl) { clearInterval(bootTick); return; }
   const s = (Date.now() - bootT0) / 1000;
   if (s >= 3) bootTimerEl.textContent = '已等待 ' + s.toFixed(1) + ' 秒…';
 }, 400);
@@ -2148,7 +2245,7 @@ $('#bootLogCopyBtn').addEventListener('click', async () => {
 setTimeout(() => {
   if (!bootSessionDone && !$('#viewLoading').hidden && $('#bootErrorBox').hidden) {
     bootLog.err('看门狗触发：10 秒内服务器无响应');
-    showBootError('加载超时', '服务器 10 秒内无响应。可能是网络中断或服务异常——展开「排查日志」把内容发给管理员即可定位。');
+    showBootError('加载超时', '服务器 10 秒内没有响应。展开「排查日志」可以看到卡在哪一步。');
   }
 }, 10000);
 (async function boot() {
@@ -2178,7 +2275,7 @@ setTimeout(() => {
       // api() 内部已切到登录页——此处只记日志，不再覆盖
       return;
     }
-    showBootError('加载失败', (e && e.message ? e.message : String(e)) + '——展开「排查日志」可一键复制完整信息发给管理员。');
+    showBootError('加载失败', (e && e.message ? e.message : String(e)) + '。展开「排查日志」可复制完整信息。');
   }
 })();
 $('#bootRetryBtn').addEventListener('click', () => location.reload());

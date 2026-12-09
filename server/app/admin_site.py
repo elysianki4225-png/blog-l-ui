@@ -11,7 +11,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from . import common, site_config
+from . import common, frontend_export, site_config
 
 router = APIRouter()
 
@@ -277,3 +277,32 @@ async def test_site(payload: SitePayload, request: Request):
     failed = [c for c in checks if not c["ok"]]
     summary = "全部通过" if not failed else f"{len(failed)} 项没通过：" + "、".join(c["name"] for c in failed)
     return {"ok": not failed, "checks": checks, "summary": summary, "tested_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+
+@router.get("/site/frontend/info")
+async def frontend_info(request: Request):
+    """导出前端之前先告诉界面：接口地址会被填成什么、包里大概有哪些东西。"""
+    common.require_cap(request, "site")
+    host = (request.headers.get("host") or "").split(":")[0]
+    base = frontend_export.api_base(request.headers.get("host", ""), request.url.scheme)
+    return {
+        "api_base": base,
+        "host": host,
+        "files": len(frontend_export.SHARED_FILES) + len(frontend_export.BLOG_FILES) + 4,
+    }
+
+
+@router.get("/site/frontend.zip")
+async def frontend_zip(request: Request):
+    """下载可以直接丢进 Cloudflare Pages 的前台 ZIP。"""
+    common.require_cap(request, "site")
+    host = (request.headers.get("host") or "").split(":")[0]
+    base = frontend_export.api_base(request.headers.get("host", ""), request.url.scheme)
+    blob, filename = frontend_export.build_zip(base, host)
+    return Response(
+        content=blob,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )

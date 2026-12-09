@@ -621,3 +621,32 @@
 }
 .role-viewer .toolbar .btn-filled { display: none !important; }
 .role-viewer .needs-content { display: none !important; }
+
+/* 分段控件（跨域模式等）：轻边框 + 选中态内嵌高光 */
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--md-surface-container-high);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+}
+.seg-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background var(--dur-fast, .16s) var(--ease, ease), color var(--dur-fast, .16s) var(--ease, ease);
+}
+.seg-btn:hover { color: var(--md-on-surface); }
+.seg-btn.active {
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .08), inset 0 0 0 1px color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+}

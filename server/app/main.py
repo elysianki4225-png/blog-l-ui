@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, db, geo, public, security, turnstile, xray
+from . import admin_cf, admin_core, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, cors, db, frontend_export, geo, public, security, turnstile, xray
 from .config import CONFIG, CONFIG_FILE, DATA_DIR, DEV_MODE
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -79,6 +79,80 @@ def _origin_ok(scope) -> bool:
         if value:
             allowed.add(value)
     return host in allowed
+
+
+def _safe_header_list(raw: str | None) -> bytes:
+    """把预检里的 header 名单收敛成字母、数字、逗号、连字符，防止头注入。"""
+    text = (raw or "content-type, authorization").lower()
+    text = "".join(ch for ch in text if ch.isalnum() or ch in ", -_")[:300]
+    return (text or "content-type, authorization").encode()
+
+
+class CorsMiddleware:
+    """API 跨域：按白名单 / 黑名单放行其它域名（默认关闭）。
+
+    只对前台接口（``/api/*``，不含 ``/api/admin/*``）生效：静态资源与媒体不
+    经过这里；后台接口永远不开放跨域，避免把管理数据暴露给别的站点。
+    同源请求一律直接放行，不受名单影响。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "") or ""
+        if not path.startswith("/api/") or path.startswith("/api/admin"):
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        origin = cors.safe_origin(headers.get("origin", ""))
+        if not origin:
+            await self.app(scope, receive, send)
+            return
+        host = headers.get("host", "")
+        cfg = cors.snapshot()
+        if not cfg.get("enabled") or cors.same_origin(origin, host):
+            await self.app(scope, receive, send)
+            return
+        if not cors.origin_allowed(origin, cfg):
+            reason = "这个来源不在跨域白名单里" if cfg.get("mode") == "whitelist" else "这个来源已被跨域黑名单拦截"
+            body = json.dumps({"detail": reason + "（可在后台「站点与访问 → 跨域访问」里调整）"}, ensure_ascii=False).encode()
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [(b"content-type", b"application/json; charset=utf-8"),
+                                    (b"content-length", str(len(body)).encode()),
+                                    (b"cache-control", b"no-store"),
+                                    (b"vary", b"Origin")]})
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        is_preflight = scope.get("method") == "OPTIONS" and bool(headers.get("access-control-request-method"))
+        if is_preflight:
+            await send({"type": "http.response.start", "status": 204, "headers": [
+                (b"access-control-allow-origin", origin.encode()),
+                (b"access-control-allow-credentials", b"true"),
+                (b"access-control-allow-methods", b"GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+                (b"access-control-allow-headers", _safe_header_list(headers.get("access-control-request-headers"))),
+                (b"access-control-max-age", b"600"),
+                (b"vary", b"Origin"),
+                (b"content-length", b"0"),
+            ]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                out = MutableHeaders(scope=message)
+                out["Access-Control-Allow-Origin"] = origin
+                out["Access-Control-Allow-Credentials"] = "true"
+                out["Access-Control-Expose-Headers"] = "Content-Disposition"
+                existing = out.get("Vary")
+                out["Vary"] = f"{existing}, Origin" if existing and "origin" not in existing.lower() else "Origin"
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 class AdminSecurityMiddleware:
@@ -452,6 +526,7 @@ def create_app() -> FastAPI:
     app.add_middleware(CacheControlMiddleware)
     app.add_middleware(TurnstileMiddleware)
     app.add_middleware(RiskGuardMiddleware)
+    app.add_middleware(CorsMiddleware)
 
     app.include_router(public.router)
     app.include_router(turnstile.router)

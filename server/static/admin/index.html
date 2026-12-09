@@ -577,7 +577,7 @@
             <div class="frame-editor">
               <div class="frame-editor-head">
                 <b>头像框</b>
-                <span class="field-hint">默认不加框，干干净净；也可以自己写 CSS 做一个别人没有的。</span>
+                <span class="field-hint">默认不加装饰；想要框就选「自定义」，自己写一段 CSS。</span>
               </div>
               <div class="frame-grid" id="frameGrid" role="radiogroup" aria-label="头像框"></div>
               <div class="frame-custom" id="frameCustom" hidden>
@@ -601,10 +601,10 @@
                     <p>头像框就是一串 <b>纯 CSS</b>，套在头像外面那一圈容器上。侧栏和「关于」页会同时生效。</p>
                     <ul>
                       <li><b>必须限定作用域</b>：选择器全部写在 <code>.avatar-frame-host[data-avatar-frame="custom"]</code> 里面，否则会被拒绝保存（防止误伤整站样式）。</li>
-                      <li><b>容器已经准备好了</b>：它是圆的（<code>border-radius: 50%</code>）、<code>position: relative</code>，并且 <code>::before</code> / <code>::after</code> 已经给了 <code>content: ""</code> 和 <code>position: absolute; inset: 0</code>，直接写样式就行。</li>
+                      <li><b>容器已经准备好了</b>：它已经 <code>position: relative</code>，圆角跟着头像走（<code>border-radius: inherit</code>），并且 <code>::before</code> / <code>::after</code> 已经给了 <code>content: ""</code> 和 <code>position: absolute; inset: 0</code>，直接写样式就行。</li>
                       <li><b>往外扩</b>用 <code>inset: -6px</code>（负值越大离头像越远），往里收就用正值。</li>
                       <li><b>能用的颜色变量</b>：<code>var(--md-primary)</code>（当前主题主色，跟着配色和明暗自动变）、<code>var(--md-secondary)</code>、<code>var(--md-surface)</code>、<code>var(--md-on-surface)</code>。</li>
-                      <li><b>都支持</b>：<code>border</code>、<code>box-shadow</code>、<code>conic-gradient()</code>、<code>mask</code>、<code>filter</code>，以及 <code>@keyframes</code> + <code>animation</code>（会尊重系统的「减少动态效果」—— 想跟的话自己加 <code>@media (prefers-reduced-motion: reduce)</code>）。</li>
+                      <li><b>都支持</b>：<code>border</code>、<code>box-shadow</code>、<code>conic-gradient()</code>、<code>mask</code>、<code>filter</code>，以及 <code>@keyframes</code> + <code>animation</code>（会跟随系统的「减少动态效果」；需要的话自己加 <code>@media (prefers-reduced-motion: reduce)</code>）。</li>
                       <li><b>限制</b>：只能写 CSS（不能 JS / HTML），最多 4000 字符，不支持 <code>@import</code>。</li>
                     </ul>
                     <p class="frame-doc-note">示例：一条会转的渐变细环 + 外发光</p>
@@ -653,10 +653,10 @@
               <label for="siteTlsMode">SSL / TLS 加密模式</label>
               <div class="field-box">
                 <select id="siteTlsMode">
-                  <option value="off">① HTTP 明文 —— 配合 Cloudflare「Flexible」/ 内网反代</option>
-                  <option value="internal">② 自签 HTTPS —— 配合 Cloudflare「Full」（小黄云下最省事）</option>
-                  <option value="auto">③ 自动申请证书（Let's Encrypt）—— 配合「Full (strict)」或直连</option>
-                  <option value="origin">④ Cloudflare 源站证书（Origin CA）—— 配合「Full (strict)」最省心</option>
+                  <option value="off">① HTTP 明文（配合 Cloudflare「Flexible」或内网反代）</option>
+                  <option value="internal">② 自签 HTTPS（配合 Cloudflare「Full」，小黄云下最省事）</option>
+                  <option value="auto">③ 自动申请证书（Let's Encrypt，配合「Full (strict)」或直连）</option>
+                  <option value="origin">④ Cloudflare 源站证书（Origin CA，配合「Full (strict)」）</option>
                 </select>
               </div>
             </div>
@@ -805,6 +805,59 @@
             </div>
           </div>
 
+          <div class="card panel" data-pane="site" id="corsCard">
+            <h2><span data-icon="shield" data-icon-class="sm"></span>跨域访问</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
+              前台放到别的域名（例如 Cloudflare Pages）时，浏览器会跨域请求本站接口。默认关闭；需要时按白名单放行或按黑名单拦截。
+            </p>
+            <div class="setting-row">
+              <div class="lbl"><b>允许跨域</b><span>关闭时接口不返回跨域头，其它域名读不到本站数据</span></div>
+              <label class="switch"><input type="checkbox" id="corsEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="field" style="margin:14px 0 10px">
+              <label>模式</label>
+              <div class="seg" id="corsModeGroup" role="radiogroup" aria-label="跨域模式">
+                <button type="button" class="seg-btn active" data-cors-mode="whitelist" role="radio" aria-checked="true">白名单</button>
+                <button type="button" class="seg-btn" data-cors-mode="blacklist" role="radio" aria-checked="false">黑名单</button>
+              </div>
+              <span class="field-hint">白名单：只放行下面列出的来源。黑名单：除了列出的都放行。</span>
+            </div>
+            <div class="field" style="margin:0 0 12px">
+              <label for="corsOrigins">来源列表</label>
+              <div class="field-box"><textarea id="corsOrigins" rows="4" spellcheck="false" placeholder="https://blog.pages.dev&#10;https://*.example.com"></textarea></div>
+              <span class="field-hint">一行一个，支持 https://*.example.com 通配。只对前台接口生效，本站域名（含端口）始终放行。</span>
+            </div>
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-filled" id="corsSaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存跨域设置</button>
+              <span class="field-hint" id="corsHint" style="margin:0"></span>
+            </div>
+          </div>
+
+          <div class="card panel" data-pane="site" id="frontendExportCard">
+            <h2><span data-icon="download" data-icon-class="sm"></span>导出前台</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
+    打包一份纯静态前台，直接上传到 Cloudflare Pages（Direct Upload）即可，不需要构建；接口地址会自动填好。
+            </p>
+            <div class="kv-list">
+              <div class="kv-row"><span>接口地址</span><b class="mono" id="feApiBase">读取中…</b></div>
+              <div class="kv-row"><span>包内文件</span><b id="feFileCount">–</b></div>
+            </div>
+            <div class="editor-actions">
+              <button class="btn btn-filled" id="frontendExportBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>下载 ZIP</button>
+              <span class="field-hint" id="frontendHint" style="margin:0"></span>
+            </div>
+            <details class="frame-doc" style="margin-top:10px">
+              <summary>上线步骤</summary>
+              <div class="frame-doc-body">
+                <ul>
+                  <li>Cloudflare → Workers &amp; Pages → 创建 → Pages → 上传资源，把 ZIP 原样拖进去，不填构建命令。</li>
+                  <li>绑定域名后回到上面「跨域访问」，把 Pages 域名加进白名单并保存，否则页面拿不到文章。</li>
+                  <li>媒体文件仍由本站提供；以后改前台，重新导出一份覆盖上传即可。</li>
+                </ul>
+              </div>
+            </details>
+          </div>
+
           <div class="card panel" data-pane="security" id="tsCard">
             <h2><span data-icon="shield" data-icon-class="sm"></span>人机验证与风控</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">
@@ -895,7 +948,7 @@
             <h2><span data-icon="key" data-icon-class="sm"></span>安全密钥 · 免密登录</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">像 Google / 微软账号一样：用指纹、面容、Windows Hello 或 USB 安全钥匙登录，<b>手机和电脑都能用</b>；密钥不出你的设备，钓鱼网站也偷不走。注册后，登录页会出现「使用安全密钥登录」。</p>
             <div class="passkey-list" id="passkeyList"></div>
-            <div class="passkey-empty" id="passkeyEmpty">还没有注册安全密钥——点下面「添加安全密钥」把当前设备设为免密登录。</div>
+            <div class="passkey-empty" id="passkeyEmpty">还没有注册安全密钥。点下面「添加安全密钥」，把当前设备设为免密登录。</div>
             <div class="field" style="margin:12px 0">
               <label for="passkeyLabel">密钥名称（可选）</label>
               <div class="field-box"><input id="passkeyLabel" type="text" maxlength="60" autocomplete="off" placeholder="例如：我的 iPhone / 家里的 MacBook / USB 钥匙"></div>

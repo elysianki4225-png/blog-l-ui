@@ -1,8 +1,8 @@
 /* ============================================================
    头像框：内置款清单 + 应用 + 自定义 CSS 注入
    ------------------------------------------------------------
-   一个「框」= 一串纯 CSS 装饰。内置款写在 avatar-frame.css，
-   自定义款由管理员在后台填写 CSS，运行时注入一份 <style>。
+   内置只有「无」；想要装饰就选「自定义」，由管理员在后台写 CSS，
+   运行时注入一份 <style>。服务端同样会清洗，前端校验只负责即时提示。
    服务端也会做同样的清洗，前端的校验只是为了即时提示。
    ============================================================ */
 (function () {
@@ -12,18 +12,9 @@
   var STYLE_ID = 'avatar-frame-custom-style';
   var SCOPE = '.avatar-frame-host[data-avatar-frame="custom"]';
 
+  /* 只保留「无」与「自定义」：内置装饰款已经去掉，想要什么自己写 CSS。 */
   var FRAMES = [
-    { id: 'none', name: '无', hint: '干净利落，什么都不加' },
-    { id: 'halo', name: '流光环', hint: '一圈彩虹渐变慢慢转' },
-    { id: 'hologram', name: '全息', hint: '彩虹细边 + 身后的彩色柔光' },
-    { id: 'gold', name: '鎏金', hint: '金属渐变边，像烫金相框' },
-    { id: 'aurora', name: '极光', hint: '身后一团流动的彩色光晕' },
-    { id: 'sakura', name: '樱花', hint: '一圈花瓣，轻轻旋转' },
-    { id: 'orbit', name: '星轨', hint: '两颗小卫星反向绕圈' },
-    { id: 'glow', name: '霓虹', hint: '双色外发光，一明一暗地呼吸' },
-    { id: 'glass', name: '玻璃', hint: '磨砂厚边 + 顶部高光' },
-    { id: 'sticker', name: '贴纸', hint: '白色厚边，像贴上去的' },
-    { id: 'dashed', name: '虚线', hint: '渐变短划线缓慢旋转' }
+    { id: 'none', name: '无', hint: '干净，什么都不加' }
   ];
 
   var TEMPLATE =

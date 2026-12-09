@@ -21,8 +21,15 @@ const state = {
   authorName: '管理员',
 };
 
-const DEFAULT_BIO = '记录值得记录的事，也记录不想忘记的人。';
+const DEFAULT_BIO = '写点东西，也拍点照片。';
 const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
+
+/* 前台部署到 Cloudflare Pages 等静态托管时，index.html 会用
+   window.MYBLOG_API_BASE 指定后端地址；在本站直接访问时它是空的，
+   所有请求仍然走相对路径，行为和以前完全一样。 */
+const API_BASE = String(window.MYBLOG_API_BASE || '').replace(/\/+$/, '');
+function apiURL(path) { return API_BASE ? API_BASE + path : path; }
+function mediaURL(id) { return apiURL('/media/' + encodeURIComponent(String(id))); }
 
 const listView = $('#viewHome');
 const readerView = $('#viewReader');
@@ -50,7 +57,7 @@ function fmtDate(iso) {
   return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 async function api(path, options) {
-  const res = await fetch(path, Object.assign({ credentials: 'same-origin' }, options));
+  const res = await fetch(apiURL(path), Object.assign({ credentials: API_BASE ? 'omit' : 'same-origin' }, options));
   let body = null;
   try { body = await res.json(); } catch (e) { body = null; }
   if (!res.ok) {
@@ -127,7 +134,7 @@ async function loadStats() {
 function postCardHTML(p) {
   return `
   <a class="post-card" href="#/post/${encodeURIComponent(p.slug)}" aria-label="${esc(p.title)}">
-    ${p.cover_media_id ? `<img class="post-cover" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}
+    ${p.cover_media_id ? `<img class="post-cover" src="${mediaURL(p.cover_media_id)}" alt="" loading="lazy">` : ''}
     <h2>${esc(p.title)}</h2>
     <p class="excerpt">${esc(p.excerpt || '')}</p>
     <div class="meta">
@@ -238,7 +245,7 @@ async function openPost(slug) {
     const coverImg = $('#readerCoverImg');
     if (cover && coverImg) {
       if (p.cover_media_id) {
-        coverImg.src = '/media/' + encodeURIComponent(String(p.cover_media_id));
+        coverImg.src = mediaURL(p.cover_media_id);
         coverImg.alt = p.title;
         cover.hidden = false;
       } else {
@@ -497,8 +504,26 @@ async function boot() {
   loadStats();
   loadSiteMeta();
   route();
-  setInterval(loadStats, 60000); // 每分钟静默刷新访问计数（单定时器，无泄漏）
+  scheduleStats();
 }
+
+/* 访问计数每分钟静默刷新一次：页面在后台时不发请求，同一时刻只允许一个在飞，
+   避免切换标签页堆积请求（也避免任何定时器越积越多）。 */
+let statsTimer = 0;
+let statsBusy = false;
+function scheduleStats() {
+  clearTimeout(statsTimer);
+  statsTimer = setTimeout(async function tick() {
+    if (!document.hidden && !statsBusy) {
+      statsBusy = true;
+      try { await loadStats(); } finally { statsBusy = false; }
+    }
+    scheduleStats();
+  }, 60000);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { clearTimeout(statsTimer); scheduleStats(); }
+});
 
 
 /* ---------- 备案信息 / 广告 / 广告拦截检测 ---------- */

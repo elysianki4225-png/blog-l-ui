@@ -22,10 +22,13 @@ body {
   overflow-y: auto;
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--md-surface) 84%, transparent) 0%, color-mix(in srgb, var(--md-surface-container-low) 88%, transparent) 55%, color-mix(in srgb, var(--md-surface) 80%, transparent) 100%);
-  -webkit-backdrop-filter: blur(28px) saturate(170%);
-  backdrop-filter: blur(28px) saturate(170%);
-  border-right: 1px solid color-mix(in srgb, var(--md-surface) 60%, transparent);
-  box-shadow: inset -1px 0 0 color-mix(in srgb, var(--md-outline-variant) 45%, transparent), 8px 0 40px rgba(32, 33, 36, .05);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(150%);
+  border-right: 1px solid color-mix(in srgb, var(--md-outline-variant) 42%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #FFFFFF 55%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--md-outline-variant) 35%, transparent),
+    8px 0 36px rgba(16, 24, 40, .05);
 }
 
 .side-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -130,13 +133,15 @@ body {
 .post-card {
   display: flex; flex-direction: column; text-decoration: none; color: inherit;
   padding: 22px 24px; border-radius: 24px;
+  /* 卡片用实底渐变：不需要 backdrop-filter，滚动时不做实时模糊，低端机更稳 */
   background: linear-gradient(180deg,
-    color-mix(in srgb, var(--md-surface) 84%, transparent) 0%,
-    color-mix(in srgb, var(--md-surface) 66%, transparent) 100%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid color-mix(in srgb, var(--md-surface) 60%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #FFFFFF 65%, transparent), var(--md-shadow);
+    var(--md-surface) 0%,
+    color-mix(in srgb, var(--md-surface-container-low) 62%, var(--md-surface)) 100%);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 34%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #FFFFFF 45%, transparent),
+    0 1px 2px rgba(16, 24, 40, .04),
+    0 18px 38px -30px rgba(16, 24, 40, .42);
   transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease), border-color var(--dur), background var(--dur);
   position: relative;
 }
@@ -152,10 +157,9 @@ body {
   display: flex; align-items: center; justify-content: center; gap: 4px;
   width: fit-content; margin: 2px auto 28px; padding: 6px;
   border-radius: var(--r-full);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--md-surface) 86%, transparent), color-mix(in srgb, var(--md-surface) 68%, transparent));
-  -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid color-mix(in srgb, var(--md-surface) 60%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #FFFFFF 65%, transparent), var(--md-shadow);
+  background: var(--md-surface);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 38%, transparent);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 10px 26px -22px rgba(16, 24, 40, .5);
 }
 .pager[hidden] { display: none; }
 .pager-btn {
