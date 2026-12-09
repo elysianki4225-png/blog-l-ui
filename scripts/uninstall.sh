@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# 我的博客 · 卸载脚本（保留数据可选）
+set -euo pipefail
+
+INSTALL_DIR="${MYBLOG_HOME:-/opt/myblog}"
+
+if [ "${EUID:-$(id -u)}" -ne 0 ]; then echo "[x] 请使用 root 运行"; exit 1; fi
+
+KEEP_DATA=1
+PURGE=0
+for arg in "$@"; do
+  case "$arg" in
+    --purge) PURGE=1; KEEP_DATA=0;;
+    --yes|-y) ASSUME_YES=1;;
+  esac
+done
+ASSUME_YES="${ASSUME_YES:-0}"
+
+if [ "$ASSUME_YES" != "1" ]; then
+  printf '将停止并删除 myblog 服务'
+  [ "$KEEP_DATA" = "1" ] && printf '（保留 %s/data 数据目录）' "$INSTALL_DIR" || printf '（连同数据目录一起删除）'
+  printf '。继续？[y/N] '
+  read -r ans || ans=""
+  case "$ans" in [Yy]*) ;; *) echo "已取消"; exit 0;; esac
+fi
+
+systemctl stop myblog 2>/dev/null || true
+systemctl disable myblog 2>/dev/null || true
+rm -f /etc/systemd/system/myblog.service
+systemctl daemon-reload
+
+if [ "$KEEP_DATA" = "1" ]; then
+  mkdir -p "$INSTALL_DIR.keep" 2>/dev/null || true
+  echo "[*] 已停止并删除服务。数据保留在 $INSTALL_DIR/data 与 $INSTALL_DIR/config.json"
+else
+  rm -rf "$INSTALL_DIR"
+  echo "[*] 已删除 $INSTALL_DIR"
+fi
+
+echo "[*] Caddy 与 /etc/caddy/Caddyfile 已保留（如需删除：systemctl stop caddy && rm /etc/caddy/Caddyfile）"
+echo "[*] myblog 用户未删除（如需删除：userdel myblog）"

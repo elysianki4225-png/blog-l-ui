@@ -1,1 +1,185 @@
-# blog-l-ui
+# 我的博客 · 一键部署系统
+
+> 一条命令，在你的 VPS 上部署一个完整的博客：HTTPS 自动签发、全自动配置、`Material 3` 双主题响应式 UI（博客前台 + 管理后台分离部署），支持把图片/视频落到 Telegram 机器人存储，为小磁盘 VPS 而生。
+
+仓库地址：<https://github.com/elysianki4225-png/blog-l-ui>
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo bash
+```
+
+---
+
+## 功能一览
+
+### 部署与证书
+- 支持 **Debian 11 / Debian 13（兼容 12）· Ubuntu 22.04（兼容 24.04 / 26.04）· Rocky Linux 8 / 9**
+- **全自动 HTTPS**：Caddy + Let's Encrypt，证书自动签发、自动续期，零手工配置
+- **IP 也能 HTTPS**：不想用域名？回车即用 `<随机前缀>.<你的公网IP>.nip.io`，系统自动分配两个独立域名（博客 + 管理后台），各自独立证书
+- 也可以输入自己的域名（默认 `admin.<你的域名>` 作为管理端，可自定义）
+- 自动探测公网 IP、自动检测 DNS 解析、自动写 Caddyfile、自动配置防火墙（firewalld/ufw）、自动安装 systemd 服务
+
+### 博客前台（用户界面）
+- 干净的 Material 3（M3 / Material You）界面，**就叫「我的博客」**，不堆砌不浮夸
+- 亮色 / 暗色一键切换，跟随系统偏好，响应式布局，手机/平板/桌面完美适配
+- **秒级全文搜索**：SQLite FTS5（trigram 分词，中文可搜子串），上万篇文章毫秒级返回
+- 文章阅读页：Markdown 渲染（代码高亮基础、图片、列表、引用），阅读量统计
+- 页脚展示**全站总访问量 / 今日访问量 / 文章数**
+- 所有图片视频**经你的 VPS 中转**（`/media/<id>`），绝不暴露 `t.me` 链接，国内可正常浏览
+- 丝滑动画、无内存泄漏（原生 JS，无框架开销）、纯内联 SVG 图标（不依赖任何 CDN/Google 字体，国内秒开）
+
+### 管理后台
+- **首次进入**管理后台即引导设置管理员账号密码（仅此一次）
+- 仪表盘：发布数 / 总访问 / 今日访问 / 近 14 天访问柱状图 / 48h 恶意请求 / 媒体占用 / 系统状态
+- 文章管理：写、存草稿、发布下线、Markdown 实时预览、图片/视频一键上传插入、**全文秒搜**、分页
+- 媒体库：上传/删除，`TG`/`磁盘` 双存储徽标，大小统计
+- **Telegram 机器人存储**：绑定 Bot Token + 存储会话（频道）后：
+  - 图片/视频/文件自动落到 TG（不占 VPS 磁盘）
+  - 访客读取时由 VPS 代理中转，带 LRU 磁盘缓存（容量可设，默认 64MB）
+  - 每次发布/更新可**自动把文章备份推送到 TG**（可关）
+  - 一键「下载备份 JSON / 发送到 TG」
+  - 超过 20MB 的文件自动落到服务器磁盘（Telegram Bot API 下载上限 20MB）
+- **IP 安全中心**（隐私优先）：
+  - 访客 IP **脱敏展示**（IPv4 仅显示前两段如 `203.0.*.*`，IPv6 同理），外加每日轮换的匿名访客标记
+  - **48 小时**访客日志（含恶意评分、扫描特征、UA 指纹），到期自动删除
+  - 一键封禁：单 IP（/32·/128）或所在网段（IPv4 /24 · IPv6 /48）
+  - **支持 IPv4 / IPv6 / CIDR 段、单条或批量**（粘贴列表即批量封禁），可导出清单
+  - 命中封禁 → 博客返回 403 拦截页（管理后台不受影响，避免自锁）
+  - 可选「恶意 IP 自动封禁」开关
+- **账号批量管理**：批量建号（`用户名` 或 `用户名:密码`，缺省自动生成随机密码）、批量禁用/启用/删除/重置密码、角色区分（完整管理员 / 编辑）
+- 设置：Telegram 绑定与测试、代理缓存容量、自动备份开关、自动封禁开关、博客名称
+
+---
+
+## 一键安装
+
+### 方式一：交互式（推荐）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo bash
+```
+
+脚本会依次询问：
+
+1. **博客域名** —— 直接回车 → 自动探测公网 IP，分配 `blog-xxxxxx.<IP>.nip.io` 与 `admin-xxxxxx.<IP>.nip.io`（独立双证书）
+2. **（自定义域名时）管理后台域名** —— 默认 `admin.<你的域名>`
+3. **Let's Encrypt 通知邮箱**（可留空）
+4. **Telegram Bot Token**（可留空，以后在后台「设置」里绑定）
+5. 确认后开始全自动部署（约 1–3 分钟）
+
+### 方式二：全自动（非交互）
+
+```bash
+curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin.example.com \
+  LE_EMAIL=ops@example.com TG_BOT_TOKEN=123456:ABC TG_CHAT_ID=-1001234567890 bash
+```
+
+留空 `BLOG_DOMAIN` 即自动使用 nip.io 方案。`MYBLOG_ASSUME_YES=1` 跳过所有确认。
+
+### 环境变量
+
+| 变量 | 作用 |
+| --- | --- |
+| `BLOG_DOMAIN` / `ADMIN_DOMAIN` | 指定博客 / 管理后台域名（留空 = nip.io 自动分配） |
+| `LE_EMAIL` | Let's Encrypt 通知邮箱 |
+| `TG_BOT_TOKEN` / `TG_CHAT_ID` | 安装时预绑定 Telegram 存储 |
+| `MYBLOG_PORT` | 后端端口（默认 `8080`） |
+| `MYBLOG_ASSUME_YES=1` | 跳过确认提示 |
+| `MYBLOG_DRY_RUN=1` | 仅演练，不做任何系统改动 |
+| `FORCE_PORTS=1` | 80/443 被占用时自动停用冲突服务（nginx/httpd/apache2/caddy） |
+| `PIP_INDEX_URL` | 自定义 PyPI 源（官方源失败时自动回退清华镜像） |
+| `REPO_TARBALL` | 自定义代码包地址（可指向 fork/分支） |
+
+### 安装完成后
+
+```
+博客前台（HTTPS） https://blog-xxxxxx.1.2.3.4.nip.io   （或你的域名）
+管理后台（HTTPS） https://admin-xxxxxx.1.2.3.4.nip.io  （或 admin.你的域名）
+```
+
+**首次打开管理后台 → 设置管理员用户名和密码 → 进入后台 → 「设置」里绑定 Telegram Bot（可选）→ 开始写文章。**
+
+常用运维命令：
+
+```bash
+systemctl status myblog     # 后端状态
+journalctl -u myblog -f     # 后端实时日志
+systemctl reload caddy      # 重载 HTTPS 配置
+sudo bash scripts/update.sh    # 保留数据更新到最新版
+sudo bash scripts/uninstall.sh --purge  # 卸载（默认保留数据）
+```
+
+---
+
+## 架构说明
+
+```
+用户 → 443 (Caddy, 全自动 HTTPS, 两域名各一张证书)
+        ├─ blog 域名  → 127.0.0.1:8080 →  FastAPI（博客 SPA + /api + /media 代理）
+        └─ admin 域名 → 127.0.0.1:8080 →  FastAPI（管理 SPA + /api/admin）
+```
+
+- **后端**：Python 3.9+ · FastAPI · SQLite（WAL 模式）+ FTS5 全文索引
+- **前端**：原生 HTML/CSS/JS（无构建步骤）· Material 3 设计系统 · 内联 SVG 图标 · 零外部依赖（国内网络友好）
+- **存储**：文章/账号/统计 → SQLite（几 MB）；媒体 → Telegram 频道（VPS 仅做 20MB 中转 + 可配置 LRU 缓存）；超限媒体自动落 VPS 磁盘
+- **安全**：PBKDF2-SHA256 密码哈希 · HttpOnly + SameSite Cookie 会话 · 登录限流（5 次/5 分钟）· IP 脱敏 · 48h 日志 · 统一封禁中间件
+
+### IP 与隐私模型
+
+| 数据 | 保存 | 说明 |
+| --- | --- | --- |
+| 访客原始 IP | **仅 48 小时** | 仅用于封禁；到期由后台任务自动删除 |
+| 脱敏展示 | 永久（聚合） | IPv4 显示为 `203.0.*.*`；附带每日轮换匿名标记 `~a1b2c3d4` |
+| 访问统计 | 永久 | 只存 `stats_daily` 每日计数与总计数，不含任何 IP |
+| 封禁列表 | 永久 | 管理员显式添加的 IP/CIDR |
+
+管理员**看不到**访客完整 IP；可以当前 48h 日志一键封禁某个（不可见的）IP 或其网段。
+
+### 恶意请求评分
+
+自动识别并标记：扫描特征路径（`.env`、`/wp-admin`、`.git`…）、扫描器 UA（sqlmap/nmap/…）、高频 404 探测、脚本后缀探测。评分 ≥ 4 标记为「恶意」（后台可筛选查看），≥ 6 且开启「自动封禁」开关时自动加入黑名单。
+
+---
+
+## 常见问题
+
+**Q：证书签发失败？**
+1) 确认域名 A/AAAA 记录已指向本机（`ping 域名`）；2) 云安全组/防火墙放行 80 与 443；3) nip.io 域名依赖 `*.nip.io` DNS，如所在地解析失败可改用自定义域名。Caddy 会持续自动重试。
+
+**Q：国内访问博客慢/图片打不开？**
+所有图片视频经本机 VPS 中转（`https://你的域名/media/<id>`），不引用 t.me 或任何被墙域名。只要 VPS 能出海即可正常加载。VPS 本身无法连接 `api.telegram.org` 时，请在安装时或后台不填 TG Token —— 媒体自动存服务器磁盘，不受影响。
+
+**Q：Telegram Bot 20MB 限制？**
+Bot API `getFile` 下载上限为 20MB。≤ 20MB 的媒体默认落 TG（省磁盘）；> 20MB 自动落服务器磁盘并提示。
+
+**Q：小磁盘 VPS 够用吗？**
+博客文章全文 + 索引每万篇约 10–30 MB。媒体走 TG 时 VPS 磁盘占用趋近 0；代理缓存上限默认 64MB（可调为 0）。
+
+**Q：忘记管理员密码？**
+```bash
+sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码
+```
+（不带参数进入交互模式。工具会同时解除禁用并清空该账号的所有登录会话。）也可以登录任一仍可用的完整管理员，在「账号管理」里重置。
+
+**Q：能备份吗？**
+后台 → 设置 →「下载备份 JSON」或「发送到 TG」。开启「自动备份到 TG」后，每次发布/更新文章都会把全文备份推送进你的 TG 存储会话。
+
+---
+
+## 目录结构
+
+```
+install.sh            # 一键部署脚本（支持 apt / dnf 系）
+scripts/uninstall.sh  # 卸载（默认保留数据）
+scripts/update.sh     # 保留数据原地更新
+server/
+  app/                # FastAPI 后端（public / admin_core / admin_posts / admin_sec）
+  static/
+    shared/           # M3 设计系统 CSS · 内联 SVG 图标库 · 安全 Markdown 渲染器
+    blog/             # 博客前台（UI + 逻辑）
+    admin/            # 管理后台（UI + 逻辑）
+```
+
+## 许可
+
+MIT

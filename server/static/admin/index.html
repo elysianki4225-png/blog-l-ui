@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#6750A4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
+<title>我的博客 · 管理后台</title>
+<link rel="icon" href="/favicon.ico" type="image/svg+xml">
+<link rel="stylesheet" href="/static/shared/m3.css">
+<link rel="stylesheet" href="/static/admin/admin.css">
+</head>
+<body>
+
+<!-- ========== 加载中 ========== -->
+<div id="viewLoading" class="center-view">
+  <div style="text-align:center;color:var(--md-on-surface-variant)">
+    <div class="skeleton" style="width:72px;height:72px;border-radius:28px;margin:0 auto 16px"></div>
+    <div>正在加载管理后台…</div>
+  </div>
+</div>
+
+<!-- ========== 首次设置（仅第一次进入时出现） ========== -->
+<div id="viewSetup" class="center-view" hidden>
+  <div class="auth-card card anim-scale-in">
+    <div class="auth-logo"><span data-icon="key"></span></div>
+    <h1>欢迎使用我的博客</h1>
+    <p class="sub">首次进入，请设置管理员账号与密码。此步骤仅执行一次。</p>
+    <form id="setupForm" novalidate>
+      <div class="field">
+        <label for="setupUser">管理员用户名</label>
+        <div class="field-box"><input id="setupUser" name="username" type="text" placeholder="例如：admin" autocomplete="username" required minlength="2" maxlength="32"></div>
+      </div>
+      <div class="field">
+        <label for="setupPass">密码（至少 8 位）</label>
+        <div class="field-box"><input id="setupPass" name="password" type="password" placeholder="请输入密码" autocomplete="new-password" required minlength="8" maxlength="256"></div>
+      </div>
+      <div class="field">
+        <label for="setupPass2">确认密码</label>
+        <div class="field-box"><input id="setupPass2" name="password2" type="password" placeholder="再次输入密码" autocomplete="new-password" required minlength="8" maxlength="256"></div>
+      </div>
+      <div class="field"><span class="field-error" id="setupError"></span></div>
+      <button type="submit" class="btn btn-filled"><span data-icon="check"></span>完成设置并进入后台</button>
+    </form>
+    <p class="auth-extra">设置完成后可在「设置」中绑定 Telegram 机器人用于媒体存储</p>
+  </div>
+</div>
+
+<!-- ========== 登录 ========== -->
+<div id="viewLogin" class="center-view" hidden>
+  <div class="auth-card card anim-scale-in">
+    <div class="auth-logo"><span data-icon="lock"></span></div>
+    <h1>管理员登录</h1>
+    <p class="sub">我的博客 · 管理后台</p>
+    <form id="loginForm" novalidate>
+      <div class="field">
+        <label for="loginUser">用户名</label>
+        <div class="field-box"><input id="loginUser" name="username" type="text" autocomplete="username" required></div>
+      </div>
+      <div class="field">
+        <label for="loginPass">密码</label>
+        <div class="field-box"><input id="loginPass" name="password" type="password" autocomplete="current-password" required></div>
+      </div>
+      <div class="field"><span class="field-error" id="loginError"></span></div>
+      <button type="submit" class="btn btn-filled"><span data-icon="logout" style="transform:rotate(180deg)"></span>登 录</button>
+    </form>
+  </div>
+</div>
+
+<!-- ========== 后台主界面 ========== -->
+<div id="viewApp" class="admin-shell" hidden>
+
+  <aside class="sidenav" id="sidenav" aria-label="主导航">
+    <a class="sidenav-brand" href="#/">
+      <span class="logo"><span data-icon="edit"></span></span>
+      <span><b>我的博客</b><small>管理后台</small></span>
+    </a>
+    <div class="nav-label">内容管理</div>
+    <button class="nav-item active" data-nav="dashboard"><span data-icon="grid"></span>概览</button>
+    <button class="nav-item" data-nav="posts"><span data-icon="fileText"></span>文章</button>
+    <button class="nav-item" data-nav="media"><span data-icon="image"></span>媒体库</button>
+    <div class="nav-label">运维与安全</div>
+    <button class="nav-item" data-nav="ip"><span data-icon="shield"></span>访问与 IP</button>
+    <button class="nav-item nav-admin-only" data-nav="accounts"><span data-icon="users"></span>账号管理</button>
+    <button class="nav-item nav-admin-only" data-nav="settings"><span data-icon="settings"></span>设置</button>
+    <div class="nav-spacer"></div>
+    <div class="nav-user">
+      <span class="avatar" id="navAvatar">管</span>
+      <span class="meta"><b id="navUsername">admin</b><span id="navRole">完整管理员</span></span>
+      <button class="icon-btn small" id="logoutBtn" title="退出登录" aria-label="退出登录"><span data-icon="logout" data-icon-class="sm"></span></button>
+    </div>
+  </aside>
+  <div class="nav-scrim" id="navScrim"></div>
+
+  <div class="admin-main">
+    <header class="top-bar admin-top">
+      <button class="icon-btn mobile-only" id="hamburger" aria-label="打开菜单"><span data-icon="menu"></span></button>
+      <span class="page-title" id="pageTitle">概览</span>
+      <div class="spacer"></div>
+      <a class="icon-btn" id="viewBlogBtn" href="/" target="_blank" rel="noopener" title="查看博客首页" aria-label="查看博客首页"><span data-icon="externalLink"></span></a>
+      <button class="icon-btn" id="themeToggle" aria-label="切换亮色/暗色主题"><span id="themeIcon" data-icon="moon"></span></button>
+    </header>
+
+    <main class="admin-content">
+
+      <!-- ========== 概览 ========== -->
+      <section class="admin-page active" data-page="dashboard" aria-label="概览">
+        <div class="stat-grid stagger">
+          <div class="card stat-card"><div class="si"><span data-icon="fileText"></span></div><div class="num" id="stPublished">–</div><div class="lbl">已发布文章（草稿 <span id="stDrafts">0</span>）</div></div>
+          <div class="card stat-card"><div class="si"><span data-icon="eye"></span></div><div class="num" id="stTotalVisits">–</div><div class="lbl">总访问量（今日 +<span id="stTodayVisits">0</span>）</div></div>
+          <div class="card stat-card"><div class="si"><span data-icon="shield"></span></div><div class="num" id="stMalicious">–</div><div class="lbl">48h 恶意请求（已封禁 <span id="stBlocked">0</span>）</div></div>
+          <div class="card stat-card"><div class="si"><span data-icon="database"></span></div><div class="num" id="stMedia">–</div><div class="lbl">媒体文件数</div></div>
+        </div>
+
+        <div class="dash-grid">
+          <div class="card panel">
+            <h2><span data-icon="chart" data-icon-class="sm"></span>近 14 天访问量<small>（不含静态资源，按访客页面计）</small></h2>
+            <div class="chart-bars" id="chartBars"></div>
+          </div>
+          <div class="card panel">
+            <h2><span data-icon="server" data-icon-class="sm"></span>系统状态</h2>
+            <div class="kv-list">
+              <div class="kv-row"><span>Telegram 媒体存储</span><b id="kvTelegram">–</b></div>
+              <div class="kv-row"><span>代理缓存上限</span><b id="kvCache">–</b></div>
+              <div class="kv-row"><span>全文搜索引擎</span><b id="kvFts">–</b></div>
+              <div class="kv-row"><span>媒体占用</span><b id="kvMediaSize">–</b></div>
+              <div class="kv-row"><span>48h 请求总量</span><b id="kv48h">–</b></div>
+            </div>
+            <div style="margin-top:14px"><button class="btn btn-tonal btn-sm" id="gotoSettingsBtn"><span data-icon="settings" data-icon-class="sm"></span>配置 Telegram 存储</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 文章 ========== -->
+      <section class="admin-page" data-page="posts" aria-label="文章管理">
+        <div class="toolbar">
+          <div class="search-inline">
+            <span data-icon="search" style="color:var(--md-on-surface-variant);display:grid;place-items:center"></span>
+            <input type="search" id="postsSearch" placeholder="搜索标题或正文（秒级响应）…" autocomplete="off" spellcheck="false">
+          </div>
+          <button class="filter-chip active" data-status="all">全部</button>
+          <button class="filter-chip" data-status="published">已发布</button>
+          <button class="filter-chip" data-status="draft">草稿</button>
+          <div class="spacer"></div>
+          <button class="btn btn-filled" id="newPostBtn"><span data-icon="plus"></span>写新文章</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>标题</th><th>状态</th><th>阅读</th><th>更新时间</th><th style="width:170px">操作</th></tr></thead>
+            <tbody id="postsTbody"></tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <button class="icon-btn small" id="postsPrev" aria-label="上一页"><span data-icon="chevronLeft"></span></button>
+          <span id="postsPageInfo">第 1 页</span>
+          <button class="icon-btn small" id="postsNext" aria-label="下一页"><span data-icon="chevronRight"></span></button>
+        </div>
+      </section>
+
+      <!-- ========== 编辑器 ========== -->
+      <section class="admin-page" data-page="editor" aria-label="文章编辑器">
+        <div class="toolbar">
+          <button class="btn btn-text" id="editorBackBtn"><span data-icon="arrowLeft"></span>返回文章列表</button>
+          <div class="spacer"></div>
+          <span class="chip outline" id="editorStateChip">新文章</span>
+        </div>
+        <div class="card panel" style="margin-bottom:14px">
+          <input type="text" class="editor-title-input" id="editorTitle" placeholder="文章标题…" maxlength="200" autocomplete="off">
+          <div class="editor-sub">
+            <span class="chip outline mono" style="height:30px">链接 /<input type="text" class="slug-input" id="editorSlug" placeholder="自动生成" maxlength="82" autocomplete="off" spellcheck="false"></span>
+            <span class="chip outline" id="editorWordCount">0 字</span>
+          </div>
+          <div class="editor-actions">
+            <button class="btn btn-outlined" id="editorUploadBtn"><span data-icon="image"></span>插入图片/视频</button>
+            <input type="file" id="editorFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden>
+            <div class="spacer"></div>
+            <button class="btn btn-tonal" id="saveDraftBtn"><span data-icon="save"></span>保存草稿</button>
+            <button class="btn btn-filled" id="publishBtn"><span data-icon="send"></span>发布</button>
+          </div>
+        </div>
+        <div class="editor-layout">
+          <div class="card editor-pane">
+            <div class="pane-head"><span data-icon="edit" data-icon-class="sm"></span>Markdown</div>
+            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 链接" spellcheck="false"></textarea>
+          </div>
+          <div class="card editor-pane">
+            <div class="pane-head"><span data-icon="eye" data-icon-class="sm"></span>实时预览</div>
+            <div class="preview-pane md-body" id="editorPreview"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 媒体库 ========== -->
+      <section class="admin-page" data-page="media" aria-label="媒体库">
+        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>绑定 Telegram 机器人后，上传的图片/视频会落到你的 TG 存储会话（不占用 VPS 磁盘），访客访问时由本站 VPS 中转，绝不暴露 t.me 链接。超过 20MB 的文件会自动存到服务器磁盘（Telegram Bot API 限制）。</span></div>
+        <div class="toolbar">
+          <span class="chip" id="mediaCountChip">共 0 个文件</span>
+          <div class="spacer"></div>
+          <button class="btn btn-filled" id="mediaUploadBtn"><span data-icon="upload"></span>上传媒体</button>
+          <input type="file" id="mediaFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden multiple>
+        </div>
+        <div class="media-grid" id="mediaGrid"></div>
+        <div class="pagination"><span id="mediaPageInfo"></span></div>
+      </section>
+
+      <!-- ========== 访问与 IP ========== -->
+      <section class="admin-page" data-page="ip" aria-label="访问与 IP 管理">
+        <div class="tabs" role="tablist">
+          <button class="tab active" role="tab" data-ip-tab="visits">访客日志 · 48h</button>
+          <button class="tab" role="tab" data-ip-tab="blocks">IP 封禁管理</button>
+        </div>
+
+        <div id="ipTabVisits" style="margin-top:14px">
+          <div class="toolbar">
+            <button class="filter-chip active" id="visitsAllChip">全部请求</button>
+            <button class="filter-chip" id="visitsMalChip">仅恶意</button>
+            <div class="spacer"></div>
+            <span class="chip outline"><span data-icon="lock" data-icon-class="sm"></span>访客 IP 已脱敏展示（如 203.0.*.*）</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>时间 (UTC)</th><th>IP（脱敏）</th><th>访客标记</th><th>请求路径</th><th>风险</th><th style="width:150px">操作</th></tr></thead>
+              <tbody id="visitsTbody"></tbody>
+            </table>
+          </div>
+          <div class="pagination">
+            <button class="icon-btn small" id="visitsPrev" aria-label="上一页"><span data-icon="chevronLeft"></span></button>
+            <span id="visitsPageInfo">第 1 页</span>
+            <button class="icon-btn small" id="visitsNext" aria-label="下一页"><span data-icon="chevronRight"></span></button>
+          </div>
+        </div>
+
+        <div id="ipTabBlocks" style="margin-top:14px" hidden>
+          <div class="dash-grid" style="grid-template-columns:1fr;margin-top:0">
+            <div class="card panel">
+              <h2><span data-icon="ban" data-icon-class="sm"></span>封禁 IP / IP 段（支持 IPv4 · IPv6 · CIDR · 批量）</h2>
+              <div class="ban-toolbar">
+                <div class="field" style="flex:1;min-width:220px">
+                  <label for="blockEntry">单个 IP 或 CIDR（如 203.0.113.0/24、2001:db8::/32）</label>
+                  <div class="field-box"><input id="blockEntry" type="text" placeholder="1.2.3.4 或 1.2.3.0/24" autocomplete="off" spellcheck="false"></div>
+                </div>
+                <div class="field" style="flex:1;min-width:180px">
+                  <label for="blockReason">封禁理由（可选）</label>
+                  <div class="field-box"><input id="blockReason" type="text" placeholder="例如：恶意扫描" maxlength="200"></div>
+                </div>
+                <button class="btn btn-danger" id="blockAddBtn" style="margin-bottom:2px"><span data-icon="ban"></span>封禁</button>
+              </div>
+              <div class="field" style="margin-top:14px">
+                <label for="blockBulkText">批量封禁（每行一个 IP/CIDR，支持 # 注释）</label>
+                <textarea id="blockBulkText" rows="5" spellcheck="false" style="width:100%;border:1px solid var(--md-outline-variant);border-radius:12px;padding:12px 14px;background:var(--md-surface-container-low);outline:none;font-family:var(--mono);font-size:12px;resize:vertical" placeholder="203.0.113.5&#10;198.51.100.0/24&#10;2001:db8::/32&#10;# 注释行会被忽略"></textarea>
+              </div>
+              <div class="editor-actions">
+                <button class="btn btn-tonal" id="blockBulkBtn"><span data-icon="upload"></span>批量加入封禁</button>
+                <div class="spacer"></div>
+                <button class="btn btn-text" id="blocksExportBtn"><span data-icon="download"></span>导出封禁清单</button>
+              </div>
+            </div>
+            <div class="card panel">
+              <h2><span data-icon="shieldOff" data-icon-class="sm"></span>已封禁列表 <small id="blocksCount">0 条</small></h2>
+              <div class="table-wrap">
+                <table class="data">
+                  <thead><tr><th>IP / CIDR</th><th>理由</th><th>时间 (UTC)</th><th style="width:90px">操作</th></tr></thead>
+                  <tbody id="blocksTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 账号 ========== -->
+      <section class="admin-page" data-page="accounts" aria-label="账号管理">
+        <div class="toolbar">
+          <span class="chip primary"><span data-icon="users" data-icon-class="sm"></span><span id="accountsCount">0</span> 个账号</span>
+          <div class="spacer"></div>
+          <button class="btn btn-outlined" id="bulkCreateBtn"><span data-icon="plus"></span>批量建号</button>
+          <button class="btn btn-filled" id="createAccountBtn"><span data-icon="plus"></span>新建账号</button>
+        </div>
+        <div class="bulk-bar" id="bulkBar">
+          <b id="bulkCount">已选 0 项</b>
+          <select id="bulkActionSelect" class="filter-chip" style="padding:0 12px">
+            <option value="disable">禁用</option>
+            <option value="enable">启用</option>
+            <option value="reset_password">重置密码</option>
+            <option value="delete">删除</option>
+          </select>
+          <button class="btn btn-tonal btn-sm" id="bulkApplyBtn"><span data-icon="check" data-icon-class="sm"></span>执行</button>
+          <button class="btn btn-text btn-sm" id="bulkClearBtn">取消选择</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th style="width:48px"><input type="checkbox" id="accountsSelectAll" aria-label="全选"></th><th>用户名</th><th>角色</th><th>状态</th><th>创建时间</th><th style="width:140px">操作</th></tr></thead>
+            <tbody id="accountsTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ========== 设置 ========== -->
+      <section class="admin-page" data-page="settings" aria-label="设置">
+        <div class="settings-grid">
+          <div class="card panel">
+            <h2><span data-icon="send" data-icon-class="sm"></span>Telegram 机器人 · 存储绑定</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">绑定后，博客的图片/视频/文件都会落到 TG 存储会话（不占 VPS 磁盘）；「备份」可把全部文章 JSON 也推送到 TG。访客读取时由 VPS 中转，绝不暴露 t.me 链接。</p>
+            <div class="tg-status"><span class="dot" id="tgDot"></span><span id="tgStatusText">未配置</span></div>
+            <div class="field" style="margin-bottom:12px">
+              <label for="tgToken">Bot Token <span style="opacity:.6">（@BotFather 获取，保存时自动验证）</span></label>
+              <div class="field-box"><input id="tgToken" type="password" placeholder="123456:ABC-DEF…" autocomplete="off" spellcheck="false"><button type="button" class="icon-btn small" id="tgTokenToggle" aria-label="显示/隐藏"><span data-icon="eye" data-icon-class="sm"></span></button></div>
+            </div>
+            <div class="field" style="margin-bottom:12px">
+              <label for="tgChatId">媒体存储 Chat ID / 频道用户名</label>
+              <div class="field-box"><input id="tgChatId" type="text" placeholder="-1001234567890 或 @yourchannel" autocomplete="off" spellcheck="false"></div>
+              <span class="field-hint">新建私有频道 → 把 Bot 拉为管理员 → 用 @userinfobot 转发频道消息即可获得 -100… ID</span>
+            </div>
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-tonal" id="tgTestBtn"><span data-icon="refresh"></span>测试连接</button>
+              <button class="btn btn-filled" id="tgSaveBtn"><span data-icon="save"></span>保存并验证</button>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <h2><span data-icon="settings" data-icon-class="sm"></span>存储与缓存</h2>
+            <div class="setting-row">
+              <div class="lbl"><b>代理缓存容量</b><span>VPS 磁盘缓存上限（MB），LRU 自动淘汰最旧文件；设为 0 表示不缓存</span></div>
+              <input type="number" id="proxyCacheMb" min="0" max="2048" step="16" style="width:90px;text-align:center;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><b>自动备份到 TG</b><span>每次发布/更新文章时，把文章内容 JSON 推送到存储会话</span></div>
+              <label class="switch"><input type="checkbox" id="autoBackupSwitch"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><b>恶意 IP 自动封禁</b><span>评分 ≥ 6 的访客自动加入封禁（/32 · /128）</span></div>
+              <label class="switch"><input type="checkbox" id="autoBlockSwitch"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="editor-actions"><button class="btn btn-filled" id="generalSaveBtn"><span data-icon="save"></span>保存</button></div>
+          </div>
+
+          <div class="card panel">
+            <h2><span data-icon="globe" data-icon-class="sm"></span>站点信息</h2>
+            <div class="setting-row">
+              <div class="lbl"><b>博客名称</b><span>显示在首页、页脚与浏览器标题</span></div>
+              <input type="text" id="siteTitle" maxlength="80" style="width:180px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
+            </div>
+            <div class="kv-list" style="margin-top:10px">
+              <div class="kv-row"><span>博客地址</span><b class="mono" id="infoBlogHost">–</b></div>
+              <div class="kv-row"><span>管理地址</span><b class="mono" id="infoAdminHost">–</b></div>
+              <div class="kv-row"><span>版本</span><b id="infoVersion">–</b></div>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <h2><span data-icon="archive" data-icon-class="sm"></span>备份</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">导出全部文章与媒体索引（不含密码与 Token）。可下载到本地，或直接推送到已绑定的 TG 存储会话。</p>
+            <div class="editor-actions">
+              <button class="btn btn-outlined" id="backupDownloadBtn"><span data-icon="download"></span>下载备份 JSON</button>
+              <button class="btn btn-tonal" id="backupTgBtn"><span data-icon="send"></span>发送到 TG</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<!-- 通用对话框 -->
+<div class="dialog-scrim" id="dialogScrim" role="dialog" aria-modal="true">
+  <div class="dialog" id="dialogBox"></div>
+</div>
+<div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
+
+<script src="/static/shared/icons.js"></script>
+<script src="/static/shared/md.js"></script>
+<script src="/static/admin/admin.js"></script>
+</body>
+</html>

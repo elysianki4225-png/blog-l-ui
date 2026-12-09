@@ -1,0 +1,200 @@
+"""SQLite 数据层：schema、FTS 全文搜索、通用查询助手（全部参数化，杜绝注入）"""
+import sqlite3
+import threading
+from pathlib import Path
+
+from .config import DATA_DIR
+
+DB_PATH = DATA_DIR / "blog.db"
+_lock = threading.RLock()
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=10000")
+    return conn
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admin_users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','editor')),
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  ua TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  content_md TEXT NOT NULL DEFAULT '',
+  excerpt TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published')),
+  cover_media_id INTEGER,
+  view_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  published_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_posts_status_pub ON posts(status, published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_updated ON posts(updated_at DESC);
+CREATE TABLE IF NOT EXISTS media (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  filename TEXT NOT NULL DEFAULT 'file',
+  mime TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size INTEGER NOT NULL DEFAULT 0,
+  storage TEXT NOT NULL DEFAULT 'local' CHECK(storage IN ('telegram','local')),
+  tg_file_id TEXT,
+  tg_file_unique_id TEXT,
+  local_path TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at DESC);
+CREATE TABLE IF NOT EXISTS visit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  day TEXT NOT NULL,
+  ip_raw TEXT NOT NULL,
+  ip_mask TEXT NOT NULL,
+  ip_tag TEXT NOT NULL DEFAULT '',
+  ua TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL DEFAULT '',
+  score INTEGER NOT NULL DEFAULT 0,
+  malicious INTEGER NOT NULL DEFAULT 0,
+  reasons TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_visit_ts ON visit_log(ts);
+CREATE INDEX IF NOT EXISTS idx_visit_mal ON visit_log(malicious, ts);
+CREATE INDEX IF NOT EXISTS idx_visit_day ON visit_log(day);
+CREATE TABLE IF NOT EXISTS ip_blocks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cidr TEXT NOT NULL UNIQUE,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS counters (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS stats_daily (
+  day TEXT PRIMARY KEY,
+  visits INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+FTS_TRIGRAM = "CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, excerpt, content_md, tokenize='trigram')"
+FTS_UNICODE = "CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, excerpt, content_md, tokenize='unicode61')"
+FTS_PLAIN = "CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, excerpt, content_md)"
+
+_fts_mode = "none"  # trigram | unicode61 | plain | none
+
+
+def fts_mode() -> str:
+    return _fts_mode
+
+
+def init_db() -> None:
+    global _fts_mode
+    with _lock, connect() as conn:
+        conn.executescript(SCHEMA)
+        for mode, ddl in (("trigram", FTS_TRIGRAM), ("unicode61", FTS_UNICODE), ("plain", FTS_PLAIN)):
+            try:
+                conn.execute(ddl)
+                _fts_mode = mode
+                break
+            except sqlite3.OperationalError:
+                continue
+        else:
+            _fts_mode = "none"
+        # 确保计数器存在
+        for k in ("total_visits",):
+            conn.execute("INSERT OR IGNORE INTO counters(key, value) VALUES (?, 0)", (k,))
+
+
+def fts_sync(conn, post_id: int, title: str, excerpt: str, content_md: str) -> None:
+    if _fts_mode == "none":
+        return
+    conn.execute("DELETE FROM posts_fts WHERE rowid = ?", (post_id,))
+    conn.execute(
+        "INSERT INTO posts_fts(rowid, title, excerpt, content_md) VALUES (?, ?, ?, ?)",
+        (post_id, title, excerpt, content_md),
+    )
+
+
+def fts_remove(conn, post_id: int) -> None:
+    if _fts_mode == "none":
+        return
+    conn.execute("DELETE FROM posts_fts WHERE rowid = ?", (post_id,))
+
+
+def fts_search(conn, query: str, only_published: bool, status: str | None,
+               limit: int, offset: int):
+    """返回 (rows, total)。中文用 trigram 子串匹配；短词回退 LIKE。"""
+    q = (query or "").strip()
+    base_from = "FROM posts p"
+    where = []
+    params: list = []
+    if status:
+        where.append("p.status = ?")
+        params.append(status)
+    if only_published:
+        where.append("p.status = 'published'")
+
+    if q:
+        use_fts = _fts_mode != "none" and len(q) >= 3
+        if use_fts:
+            safe = q.replace('"', '""')
+            where.append("p.id IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?)")
+            params.append(f'"{safe}"')
+        else:
+            like = f"%{q}%"
+            where.append("(p.title LIKE ? OR p.content_md LIKE ? OR p.excerpt LIKE ?)")
+            params.extend([like, like, like])
+
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    total = conn.execute(f"SELECT COUNT(*) {base_from}{where_sql}", params).fetchone()[0]
+    rows = conn.execute(
+        f"SELECT p.* {base_from}{where_sql} ORDER BY COALESCE(p.published_at, p.created_at) DESC LIMIT ? OFFSET ?",
+        params + [limit, offset],
+    ).fetchall()
+    return rows, total
+
+
+def prune_visit_log(days: int = 2) -> int:
+    """删除超过 N 天的访问明细（48h 隐私策略），聚合数据已落到 counters/stats_daily。"""
+    with _lock, connect() as conn:
+        cur = conn.execute("DELETE FROM visit_log WHERE ts < datetime('now', ?)", (f"-{days} days",))
+        conn.commit()
+        return cur.rowcount
+
+
+def bump_daily_counter(conn, day: str, visits: int = 1) -> None:
+    conn.execute(
+        "INSERT INTO stats_daily(day, visits) VALUES (?, ?) "
+        "ON CONFLICT(day) DO UPDATE SET visits = visits + ?",
+        (day, visits, visits),
+    )
+    conn.execute(
+        "INSERT INTO counters(key, value) VALUES ('total_visits', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = value + ?",
+        (visits, visits),
+    )

@@ -1,0 +1,199 @@
+"""博客公开 API：文章列表/全文搜索/阅读、访问统计、媒体经 VPS 代理（绝不外露 t.me 链接）"""
+import asyncio
+import hashlib
+import os
+import re
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+
+from . import common, db, security
+from .config import CONFIG, LOCAL_MEDIA_DIR, PROXY_CACHE_DIR
+from .telegram import TelegramClient, TelegramError
+
+router = APIRouter()
+
+# 媒体下载单飞锁，防止同一文件被并发回源打爆 Telegram
+_flight: dict[str, asyncio.Lock] = {}
+_flight_guard = asyncio.Lock()
+
+
+def _media_cache_name(row) -> str:
+    key = row["tg_file_unique_id"] or hashlib.sha256((row["tg_file_id"] or "").encode()).hexdigest()[:24]
+    return f"{row['id']}_{key}"
+
+
+def _enforce_cache_limit(cap_mb: int) -> None:
+    """简单 LRU：超过容量时按 mtime 删除最旧文件，避免无界增长（内存/磁盘都不泄漏）。"""
+    cap = max(0, cap_mb) * 1024 * 1024
+    try:
+        entries = []
+        total = 0
+        with os.scandir(PROXY_CACHE_DIR) as it:
+            for e in it:
+                if e.is_file():
+                    st = e.stat()
+                    total += st.st_size
+                    entries.append((st.st_mtime, e.path, st.st_size))
+        if total <= cap:
+            return
+        entries.sort(key=lambda x: x[0])
+        for _, path, size in entries:
+            if total <= cap:
+                break
+            try:
+                os.remove(path)
+                total -= size
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+async def _flight_lock(name: str) -> asyncio.Lock:
+    async with _flight_guard:
+        lock = _flight.get(name)
+        if lock is None:
+            lock = asyncio.Lock()
+            _flight[name] = lock
+        return lock
+
+
+def _range_response(path: Path, mime: str, request: Request) -> Response:
+    """支持 Range 的文件响应（视频 seek）。"""
+    size = path.stat().st_size
+    range_header = request.headers.get("range", "")
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400, immutable"}
+    m = re.match(r"bytes=(\d*)-(\d*)", range_header)
+    if m and (m.group(1) or m.group(2)):
+        if m.group(1):
+            start = int(m.group(1))
+            end = int(m.group(2)) if m.group(2) else size - 1
+        else:  # suffix: bytes=-N
+            length = int(m.group(2))
+            start = max(0, size - length)
+            end = size - 1
+        end = min(end, size - 1)
+        if start >= size or start > end:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        data = path.open("rb")
+        data.seek(start)
+        chunk = data.read(end - start + 1)
+        data.close()
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        return Response(content=chunk, status_code=206, media_type=mime, headers=headers)
+    return FileResponse(path, media_type=mime, headers=headers)
+
+
+@router.get("/media/{media_id}")
+async def media_proxy(media_id: int, request: Request):
+    with db.connect() as conn:
+        row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="媒体不存在")
+    mime = row["mime"] or "application/octet-stream"
+
+    if row["storage"] == "local":
+        local = Path(row["local_path"] or "")
+        if not local.is_file():
+            raise HTTPException(status_code=404, detail="文件已从服务器磁盘移除")
+        return _range_response(local, mime, request)
+
+    cache_file = PROXY_CACHE_DIR / _media_cache_name(row)
+    if not cache_file.is_file():
+        lock = await _flight_lock(str(media_id))
+        async with lock:
+            if not cache_file.is_file():
+                token = common.get_setting("tg_bot_token", "")
+                if not token:
+                    raise HTTPException(status_code=503, detail="Telegram 未配置，且本地缓存缺失")
+                try:
+                    client = TelegramClient(token)
+                    meta = await client.get_file(row["tg_file_id"] or "")
+                    file_path = meta.get("file_path")
+                    if not file_path:
+                        raise TelegramError("Telegram 未返回 file_path")
+                    content = await client.download_file(file_path)
+                except TelegramError as e:
+                    raise HTTPException(status_code=502, detail=str(e)) from e
+                tmp = cache_file.with_suffix(".tmp")
+                tmp.write_bytes(content)
+                os.replace(tmp, cache_file)
+                try:
+                    _enforce_cache_limit(int(common.get_setting("proxy_cache_mb", "64") or "64"))
+                except ValueError:
+                    _enforce_cache_limit(64)
+    return _range_response(cache_file, mime, request)
+
+
+@router.get("/api/stats")
+async def public_stats():
+    with db.connect() as conn:
+        total = conn.execute("SELECT value FROM counters WHERE key = 'total_visits'").fetchone()
+        today = conn.execute("SELECT visits FROM stats_daily WHERE day = ?", (security.today_str(),)).fetchone()
+        posts = conn.execute("SELECT COUNT(*) AS c FROM posts WHERE status = 'published'").fetchone()
+    return {
+        "total_visits": int(total["value"]) if total else 0,
+        "today_visits": int(today["visits"]) if today else 0,
+        "total_posts": posts["c"] if posts else 0,
+        "site_title": get_site_title(),
+    }
+
+
+def get_site_title() -> str:
+    return common.get_setting("site_title", "我的博客") or "我的博客"
+
+
+@router.get("/api/posts")
+async def list_posts(page: int = 1, per_page: int = 10, q: str = ""):
+    page = max(1, page)
+    per_page = min(50, max(1, per_page))
+    offset = (page - 1) * per_page
+    with db.connect() as conn:
+        rows, total = db.fts_search(conn, q, only_published=True, status=None, limit=per_page, offset=offset)
+    items = []
+    for r in rows:
+        reading = max(1, round(len(r["content_md"] or "") / 400))
+        items.append({
+            "id": r["id"],
+            "title": r["title"],
+            "slug": r["slug"],
+            "excerpt": r["excerpt"],
+            "published_at": r["published_at"] or r["created_at"],
+            "view_count": r["view_count"],
+            "reading_time": reading,
+            "cover_media_id": r["cover_media_id"],
+        })
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "pages": (total + per_page - 1) // per_page,
+        "fts_mode": db.fts_mode(),
+    }
+
+
+@router.get("/api/posts/{slug}")
+async def read_post(slug: str):
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM posts WHERE slug = ? AND status = 'published'", (slug,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="文章不存在或尚未发布")
+        conn.execute("UPDATE posts SET view_count = view_count + 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+    reading = max(1, round(len(row["content_md"] or "") / 400))
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "slug": row["slug"],
+        "content_md": row["content_md"],
+        "excerpt": row["excerpt"],
+        "published_at": row["published_at"] or row["created_at"],
+        "updated_at": row["updated_at"],
+        "view_count": row["view_count"] + 1,
+        "reading_time": reading,
+        "cover_media_id": row["cover_media_id"],
+    }

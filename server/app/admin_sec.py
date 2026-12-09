@@ -1,0 +1,346 @@
+"""管理后台 API（三）：访客日志（脱敏）、IP 封禁（单个/CIDR/批量）、账号批量管理"""
+import secrets
+import string
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from . import common, db, security
+
+router = APIRouter()
+def _self_hit(cidr: str, request: Request) -> bool:
+    """返回 True 表示管理员封的正是自己当前的 IP（前端给出醒目提示）。"""
+    import ipaddress
+
+    try:
+        net = ipaddress.ip_network(cidr, strict=False)
+        addr = ipaddress.ip_address(common.client_ip(request))
+        return addr.version == net.version and addr in net
+    except Exception:
+        return False
+_USERNAME_RE_CHARS = set(string.ascii_letters + string.digits + "_.-") | set("一二三四五六七八九十零一二三四五六七八九")
+import re
+_username_re = re.compile(r"^[A-Za-z0-9_.\-一-龥]{2,32}$")
+
+
+def _valid_username(u: str) -> bool:
+    return bool(_username_re.match(u))
+
+
+def _gen_password(n: int = 12) -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(n))
+
+
+# ---------- 访客日志（管理员只能看到脱敏 IP） ----------
+@router.get("/visits")
+async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_page: int = 50):
+    common.require_admin(request)
+    page = max(1, page)
+    per_page = min(100, max(1, per_page))
+    offset = (page - 1) * per_page
+    where = "WHERE malicious = 1" if malicious else ""
+    with db.connect() as conn:
+        total = conn.execute(f"SELECT COUNT(*) AS c FROM visit_log {where}").fetchone()["c"]
+        rows = conn.execute(
+            f"SELECT id, ts, ip_mask, ip_tag, ua, path, score, malicious, reasons "
+            f"FROM visit_log {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (per_page, offset),
+        ).fetchall()
+    items = [{
+        "id": r["id"], "ts": r["ts"], "ip_mask": r["ip_mask"], "ip_tag": r["ip_tag"],
+        "ua": (r["ua"] or "")[:120], "path": r["path"][:200],
+        "score": r["score"], "malicious": bool(r["malicious"]), "reasons": r["reasons"],
+    } for r in rows]
+    return {"items": items, "total": total, "page": page, "pages": (total + per_page - 1) // per_page}
+
+
+class BanFromLogPayload(BaseModel):
+    scope: str = Field(default="ip")  # ip | subnet（v4 封 /24，v6 封 /48）
+    reason: str = Field(default="", max_length=200)
+
+
+@router.post("/visits/{visit_id}/ban")
+async def ban_from_visit(visit_id: int, payload: BanFromLogPayload, request: Request):
+    user = common.require_full_admin(request)
+    import ipaddress
+
+    with db.connect() as conn:
+        row = conn.execute("SELECT ip_raw FROM visit_log WHERE id = ?", (visit_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="日志已过期（仅保留 48 小时）")
+        try:
+            addr = ipaddress.ip_address(row["ip_raw"])
+        except ValueError:
+            raise HTTPException(status_code=400, detail="IP 无法解析")
+        if payload.scope == "subnet":
+            cidr = f"{addr}/24" if addr.version == 4 else f"{addr}/48"
+            cidr = str(ipaddress.ip_network(cidr, strict=False))
+        else:
+            cidr = f"{addr}/{'32' if addr.version == 4 else '128'}"
+        reason = (payload.reason or "管理员从访客日志封禁").strip()[:200]
+        conn.execute(
+            "INSERT OR IGNORE INTO ip_blocks(cidr, reason, created_at, created_by) VALUES (?, ?, ?, ?)",
+            (cidr, reason, security.iso_now(), user["username"]),
+        )
+        conn.commit()
+    security.invalidate_blocklist()
+    return {"ok": True, "cidr": cidr, "self": _self_hit(cidr, request)}
+
+
+# ---------- IP 封禁（支持 IPv4/IPv6/CIDR/批量） ----------
+@router.get("/blocks")
+async def list_blocks(request: Request):
+    common.require_admin(request)
+    with db.connect() as conn:
+        rows = conn.execute("SELECT id, cidr, reason, created_at, created_by FROM ip_blocks ORDER BY id DESC").fetchall()
+    return {"items": [dict(r) for r in rows], "total": len(rows)}
+
+
+class BlockPayload(BaseModel):
+    entry: str = Field(min_length=1, max_length=64)
+    reason: str = Field(default="", max_length=200)
+
+
+class BlockBulkPayload(BaseModel):
+    text: str = Field(min_length=1, max_length=100_000)
+    reason: str = Field(default="", max_length=200)
+
+
+@router.post("/blocks")
+async def add_block(payload: BlockPayload, request: Request):
+    user = common.require_full_admin(request)
+    cidr = security.normalize_ip_or_cidr(payload.entry)
+    if not cidr:
+        raise HTTPException(status_code=400, detail="无法识别的 IP/CIDR（支持 IPv4、IPv6，如 1.2.3.4 或 203.0.113.0/24）")
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO ip_blocks(cidr, reason, created_at, created_by) VALUES (?, ?, ?, ?)",
+            (cidr, payload.reason.strip()[:200] or "手动封禁", security.iso_now(), user["username"]),
+        )
+        conn.commit()
+    security.invalidate_blocklist()
+    return {"ok": True, "cidr": cidr, "self": _self_hit(cidr, request)}
+
+
+@router.post("/blocks/bulk")
+async def add_blocks_bulk(payload: BlockBulkPayload, request: Request):
+    user = common.require_full_admin(request)
+    entries, invalid = security.parse_block_list(payload.text)
+    if not entries:
+        return {"ok": True, "added": 0, "invalid": invalid}
+    added = 0
+    with db.connect() as conn:
+        for cidr in entries:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO ip_blocks(cidr, reason, created_at, created_by) VALUES (?, ?, ?, ?)",
+                (cidr, payload.reason.strip()[:200] or "批量封禁", security.iso_now(), user["username"]),
+            )
+            added += cur.rowcount or 0
+        conn.commit()
+    security.invalidate_blocklist()
+    self_hit = any(_self_hit(c, request) for c in entries)
+    return {"ok": True, "added": added, "total_parsed": len(entries), "invalid": invalid, "self": self_hit}
+
+
+@router.delete("/blocks/{block_id}")
+async def remove_block(block_id: int, request: Request):
+    common.require_full_admin(request)
+    with db.connect() as conn:
+        cur = conn.execute("DELETE FROM ip_blocks WHERE id = ?", (block_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="封禁记录不存在")
+        conn.commit()
+    security.invalidate_blocklist()
+    return {"ok": True}
+
+
+@router.get("/blocks/export")
+async def export_blocks(request: Request):
+    common.require_admin(request)
+    with db.connect() as conn:
+        rows = conn.execute("SELECT cidr, reason, created_at FROM ip_blocks ORDER BY id").fetchall()
+    lines = ["# 我的博客 - IP 封禁清单（CIDR）"]
+    lines += [f"{r['cidr']}  # {r['reason']}（{r['created_at']}）" for r in rows]
+    return Response(
+        content="\n".join(lines) + "\n",
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="ip-blocks.txt"'},
+    )
+
+
+# ---------- 账号批量管理 ----------
+@router.get("/accounts")
+async def list_accounts(request: Request):
+    common.require_full_admin(request)
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT id, username, role, disabled, created_at FROM admin_users ORDER BY id"
+        ).fetchall()
+    return {"items": [dict(r) for r in rows]}
+
+
+class AccountPayload(BaseModel):
+    username: str = Field(min_length=2, max_length=32)
+    password: str | None = Field(default=None, min_length=common.MIN_PASSWORD_LEN, max_length=256)
+    role: str = Field(default="editor")
+
+
+@router.post("/accounts")
+async def create_account(payload: AccountPayload, request: Request):
+    common.require_full_admin(request)
+    username = payload.username.strip()
+    if not _valid_username(username):
+        raise HTTPException(status_code=400, detail="用户名需为 2-32 位字母、数字、-_. 或中文")
+    role = payload.role if payload.role in ("admin", "editor") else "editor"
+    password = payload.password or _gen_password()
+    with db.connect() as conn:
+        if conn.execute("SELECT 1 FROM admin_users WHERE username = ?", (username,)).fetchone():
+            raise HTTPException(status_code=409, detail="用户名已存在")
+        conn.execute(
+            "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, ?, 0, ?)",
+            (username, security.hash_password(password), role, security.iso_now()),
+        )
+        conn.commit()
+    return {"ok": True, "username": username, "password": None if payload.password else password}
+
+
+class AccountBulkPayload(BaseModel):
+    text: str = Field(min_length=1, max_length=100_000)
+    role: str = Field(default="editor")
+    default_password: str | None = Field(default=None, min_length=common.MIN_PASSWORD_LEN, max_length=256)
+
+
+@router.post("/accounts/bulk")
+async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
+    """批量建号：每行一个用户名，或 用户名:密码；缺省密码时自动生成随机密码。"""
+    common.require_full_admin(request)
+    role = payload.role if payload.role in ("admin", "editor") else "editor"
+    created, skipped, invalid = [], [], []
+    with db.connect() as conn:
+        for raw in payload.text.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if ":" in line:
+                username, password = line.split(":", 1)
+                username, password = username.strip(), password.strip()
+            elif "：" in line:
+                username, password = line.split("：", 1)
+                username, password = username.strip(), password.strip()
+            else:
+                username, password = line, (payload.default_password or "")
+            if not _valid_username(username):
+                invalid.append(line)
+                continue
+            if conn.execute("SELECT 1 FROM admin_users WHERE username = ?", (username,)).fetchone():
+                skipped.append(username)
+                continue
+            gen = None
+            if not password:
+                password = _gen_password()
+                gen = password
+            conn.execute(
+                "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, ?, 0, ?)",
+                (username, security.hash_password(password), role, security.iso_now()),
+            )
+            created.append({"username": username, "password": gen or password})
+        conn.commit()
+    return {"ok": True, "created": created, "skipped": skipped, "invalid": invalid}
+
+
+class AccountUpdatePayload(BaseModel):
+    role: str | None = None
+    disabled: bool | None = None
+    password: str | None = Field(default=None, min_length=common.MIN_PASSWORD_LEN, max_length=256)
+
+
+@router.put("/accounts/{user_id}")
+async def update_account(user_id: int, payload: AccountUpdatePayload, request: Request):
+    actor = common.require_full_admin(request)
+    with db.connect() as conn:
+        row = conn.execute("SELECT id, role FROM admin_users WHERE id = ?", (user_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="账号不存在")
+        if actor["id"] == user_id and payload.disabled:
+            raise HTTPException(status_code=400, detail="不能禁用自己")
+        updates, params = [], []
+        if payload.role in ("admin", "editor"):
+            updates.append("role = ?")
+            params.append(payload.role)
+        if payload.disabled is not None:
+            updates.append("disabled = ?")
+            params.append(1 if payload.disabled else 0)
+        if payload.password:
+            updates.append("password_hash = ?")
+            params.append(security.hash_password(payload.password))
+        if updates:
+            params.append(user_id)
+            conn.execute(f"UPDATE admin_users SET {', '.join(updates)} WHERE id = ?", params)
+            if payload.disabled:
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            conn.commit()
+    return {"ok": True}
+
+
+@router.delete("/accounts/{user_id}")
+async def delete_account(user_id: int, request: Request):
+    actor = common.require_full_admin(request)
+    if actor["id"] == user_id:
+        raise HTTPException(status_code=400, detail="不能删除自己")
+    with db.connect() as conn:
+        row = conn.execute("SELECT role FROM admin_users WHERE id = ?", (user_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="账号不存在")
+        if row["role"] == "admin":
+            admins = conn.execute("SELECT COUNT(*) AS c FROM admin_users WHERE role='admin' AND disabled=0").fetchone()["c"]
+            if admins <= 1:
+                raise HTTPException(status_code=400, detail="至少需要保留一个可用的完整管理员")
+        conn.execute("DELETE FROM admin_users WHERE id = ?", (user_id,))
+        conn.commit()
+    return {"ok": True}
+
+
+class BulkActionPayload(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=1000)
+    action: str  # disable | enable | delete | reset_password
+
+
+@router.post("/accounts/bulk-action")
+async def bulk_action_accounts(payload: BulkActionPayload, request: Request):
+    actor = common.require_full_admin(request)
+    action = payload.action
+    if action not in ("disable", "enable", "delete", "reset_password"):
+        raise HTTPException(status_code=400, detail="不支持的批量操作")
+    results = []
+    with db.connect() as conn:
+        for uid in dict.fromkeys(payload.ids):
+            row = conn.execute("SELECT id, username, role FROM admin_users WHERE id = ?", (uid,)).fetchone()
+            if row is None:
+                results.append({"id": uid, "ok": False, "detail": "不存在"})
+                continue
+            if uid == actor["id"] and action in ("disable", "delete"):
+                results.append({"id": uid, "username": row["username"], "ok": False, "detail": "不能对自己执行该操作"})
+                continue
+            if action == "disable":
+                conn.execute("UPDATE admin_users SET disabled = 1 WHERE id = ?", (uid,))
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+                results.append({"id": uid, "username": row["username"], "ok": True})
+            elif action == "enable":
+                conn.execute("UPDATE admin_users SET disabled = 0 WHERE id = ?", (uid,))
+                results.append({"id": uid, "username": row["username"], "ok": True})
+            elif action == "delete":
+                if row["role"] == "admin":
+                    admins = conn.execute("SELECT COUNT(*) AS c FROM admin_users WHERE role='admin' AND disabled=0").fetchone()["c"]
+                    if admins <= 1:
+                        results.append({"id": uid, "username": row["username"], "ok": False, "detail": "至少保留一个管理员"})
+                        continue
+                conn.execute("DELETE FROM admin_users WHERE id = ?", (uid,))
+                results.append({"id": uid, "username": row["username"], "ok": True})
+            elif action == "reset_password":
+                new_pw = _gen_password()
+                conn.execute("UPDATE admin_users SET password_hash = ? WHERE id = ?", (security.hash_password(new_pw), uid))
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+                results.append({"id": uid, "username": row["username"], "ok": True, "password": new_pw})
+        conn.commit()
+    return {"ok": True, "results": results}

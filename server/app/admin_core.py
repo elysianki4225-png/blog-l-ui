@@ -1,0 +1,322 @@
+"""管理后台 API（一）：状态/首次设置/登录/仪表盘/站点与 Telegram 设置/备份到 Telegram"""
+import json
+import re
+import secrets
+import string
+from datetime import date, timedelta
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from . import common, db, security
+from .config import CONFIG, DEV_MODE
+from .telegram import TelegramClient, TelegramError
+
+router = APIRouter()
+APP_VERSION = "1.0.0"
+
+# ---------- 登录限流（内存，进程内即可；上限极小不会泄漏） ----------
+_login_attempts: dict[str, list[float]] = {}
+
+
+def _rate_limited(ip: str) -> bool:
+    import time
+
+    now = time.time()
+    attempts = [t for t in _login_attempts.get(ip, []) if now - t < 300]
+    _login_attempts[ip] = attempts
+    if len(_login_attempts) > 10000:  # 防御性清理
+        for k in list(_login_attempts)[:5000]:
+            _login_attempts.pop(k, None)
+    return len(attempts) >= 5
+
+
+def _record_fail(ip: str) -> None:
+    import time
+
+    _login_attempts.setdefault(ip, []).append(time.time())
+
+
+def _clear_attempts(ip: str) -> None:
+    _login_attempts.pop(ip, None)
+
+
+class SetupPayload(BaseModel):
+    username: str = Field(min_length=2, max_length=32)
+    password: str = Field(min_length=common.MIN_PASSWORD_LEN, max_length=256)
+
+
+class LoginPayload(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+_username_re = re.compile(r"^[A-Za-z0-9_.\-一-龥]{2,32}$")
+
+
+@router.get("/status")
+async def status():
+    return {
+        "setup_done": common.setup_done(),
+        "version": APP_VERSION,
+        "fts_mode": db.fts_mode(),
+        "blog_host": CONFIG.get("blog_host", ""),
+        "admin_host": CONFIG.get("admin_host", ""),
+    }
+
+
+@router.post("/setup")
+async def setup(payload: SetupPayload, request: Request, response: Response):
+    if common.setup_done():
+        raise HTTPException(status_code=409, detail="系统已完成初始化")
+    username = payload.username.strip()
+    if not _username_re.match(username):
+        raise HTTPException(status_code=400, detail="用户名需为 2-32 位字母、数字、-_. 或中文")
+    with db.connect() as conn:
+        existing = conn.execute("SELECT id FROM admin_users").fetchone()
+        if existing is not None:
+            raise HTTPException(status_code=409, detail="已存在管理员账号")
+        pw_hash = security.hash_password(payload.password)
+        cur = conn.execute(
+            "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, 'admin', 0, ?)",
+            (username, pw_hash, security.iso_now()),
+        )
+        token, _ = common.make_session(conn, cur.lastrowid, common.ua_of(request))
+        conn.commit()
+    common.set_setting("setup_done", "1")
+    _set_session_cookie(response, token, request)
+    return {"ok": True}
+
+
+@router.post("/login")
+async def login(payload: LoginPayload, request: Request, response: Response):
+    ip = common.client_ip(request)
+    if _rate_limited(ip):
+        raise HTTPException(status_code=429, detail="尝试过于频繁，请 5 分钟后再试")
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT id, username, password_hash, role, disabled FROM admin_users WHERE username = ?",
+            (payload.username.strip(),),
+        ).fetchone()
+        if row is None or not security.verify_password(payload.password, row["password_hash"]):
+            _record_fail(ip)
+            raise HTTPException(status_code=401, detail="用户名或密码错误")
+        if row["disabled"]:
+            raise HTTPException(status_code=403, detail="该账号已被禁用")
+        token, _ = common.make_session(conn, row["id"], common.ua_of(request))
+        conn.commit()
+    _clear_attempts(ip)
+    _set_session_cookie(response, token, request)
+    return {"ok": True, "username": row["username"], "role": row["role"]}
+
+
+def _set_session_cookie(response: Response, token: str, request: Request) -> None:
+    response.set_cookie(
+        common.COOKIE_NAME,
+        token,
+        httponly=True,
+        samesite="lax",
+        secure=common.session_cookie_secure(),
+        max_age=7 * 86400,
+        path="/",
+    )
+
+
+@router.post("/logout")
+async def logout(request: Request, response: Response):
+    token = request.cookies.get(common.COOKIE_NAME, "")
+    if token:
+        with db.connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (security.session_token_hash(token),))
+            conn.commit()
+    response.delete_cookie(common.COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@router.get("/me")
+async def me(request: Request):
+    user = common.current_admin(request)
+    return {"username": user["username"], "role": user["role"]}
+
+
+# ---------- 仪表盘 ----------
+@router.get("/dashboard")
+async def dashboard(request: Request):
+    common.require_admin(request)
+    days = []
+    today = date.today()
+    with db.connect() as conn:
+        row = conn.execute("SELECT"
+                           " (SELECT COUNT(*) FROM posts WHERE status='published') AS published,"
+                           " (SELECT COUNT(*) FROM posts WHERE status='draft') AS drafts,"
+                           " (SELECT COUNT(*) FROM media) AS media_count,"
+                           " (SELECT COALESCE(SUM(size),0) FROM media) AS media_bytes,"
+                           " (SELECT COUNT(*) FROM visit_log WHERE malicious=1) AS malicious_48h,"
+                           " (SELECT COUNT(*) FROM visit_log) AS visits_48h,"
+                           " (SELECT COUNT(*) FROM ip_blocks) AS blocked"
+                           ).fetchone()
+        chart_rows = conn.execute(
+            "SELECT day, visits FROM stats_daily WHERE day >= ?", ((today - timedelta(days=13)).isoformat(),)
+        ).fetchall()
+        chart_map = {r["day"]: r["visits"] for r in chart_rows}
+        total = conn.execute("SELECT value FROM counters WHERE key='total_visits'").fetchone()
+        today_row = conn.execute("SELECT visits FROM stats_daily WHERE day = ?", (today.isoformat(),)).fetchone()
+    for i in range(13, -1, -1):
+        d = (today - timedelta(days=i)).isoformat()
+        days.append({"day": d, "visits": int(chart_map.get(d, 0))})
+    tg = common.get_settings_dict(["tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block", "site_title"])
+    return {
+        "published": row["published"],
+        "drafts": row["drafts"],
+        "media_count": row["media_count"],
+        "media_bytes": row["media_bytes"],
+        "malicious_48h": row["malicious_48h"],
+        "visits_48h": row["visits_48h"],
+        "blocked": row["blocked"],
+        "total_visits": int(total["value"]) if total else 0,
+        "today_visits": int(today_row["visits"]) if today_row else 0,
+        "chart": days,
+        "telegram_configured": bool(tg["tg_bot_token"] and tg["tg_chat_id"]),
+        "proxy_cache_mb": tg["proxy_cache_mb"] or "64",
+    }
+
+
+# ---------- 站点 / Telegram 设置 ----------
+class SettingsPayload(BaseModel):
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+    auto_backup: bool | None = None
+    proxy_cache_mb: int | None = None
+    auto_block: bool | None = None
+    site_title: str | None = None
+    verify: bool = True  # 校验 token 是否可连接；失败时前端可带 verify=false 强制保存
+
+
+@router.get("/settings")
+async def get_settings(request: Request):
+    common.require_full_admin(request)
+    s = common.get_settings_dict([
+        "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
+        "site_title", "setup_done",
+    ])
+    return {
+        "telegram_bot_token_masked": common.mask_token(s["tg_bot_token"]),
+        "telegram_configured": bool(s["tg_bot_token"] and s["tg_chat_id"]),
+        "telegram_chat_id": s["tg_chat_id"],
+        "auto_backup": s["auto_backup"] == "1",
+        "proxy_cache_mb": int(s["proxy_cache_mb"] or 64),
+        "auto_block": s["auto_block"] == "1",
+        "site_title": s["site_title"] or "我的博客",
+        "blog_host": CONFIG.get("blog_host", ""),
+        "admin_host": CONFIG.get("admin_host", ""),
+    }
+
+
+@router.put("/settings")
+async def put_settings(payload: SettingsPayload, request: Request):
+    common.require_full_admin(request)
+    if payload.telegram_bot_token is not None:
+        token = payload.telegram_bot_token.strip()
+        if token:
+            if payload.verify:
+                try:
+                    client = TelegramClient(token)
+                    me_info = await client.get_me()
+                    if not me_info.get("ok", True):
+                        raise TelegramError("Token 无效")
+                except TelegramError as e:
+                    raise HTTPException(status_code=400, detail=f"Telegram 连接失败：{e}。也可选择“仍然保存”。")
+            common.set_setting("tg_bot_token", token)
+        else:
+            common.set_setting("tg_bot_token", "")
+    if payload.telegram_chat_id is not None:
+        common.set_setting("tg_chat_id", payload.telegram_chat_id.strip())
+    if payload.auto_backup is not None:
+        common.set_setting("auto_backup", "1" if payload.auto_backup else "0")
+    if payload.proxy_cache_mb is not None:
+        cap = min(2048, max(0, payload.proxy_cache_mb))
+        common.set_setting("proxy_cache_mb", str(cap))
+    if payload.auto_block is not None:
+        common.set_setting("auto_block", "1" if payload.auto_block else "0")
+    if payload.site_title is not None:
+        common.set_setting("site_title", payload.site_title.strip()[:80])
+    return {"ok": True}
+
+
+@router.post("/settings/test-telegram")
+async def test_telegram(request: Request):
+    common.require_full_admin(request)
+    s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
+    if not s["tg_bot_token"]:
+        return {"ok": False, "detail": "尚未配置 Bot Token"}
+    client = TelegramClient(s["tg_bot_token"])
+    try:
+        me_info = await client.get_me()
+    except TelegramError as e:
+        return {"ok": False, "detail": str(e)}
+    result = {
+        "ok": True,
+        "bot_username": me_info.get("username", ""),
+        "bot_name": me_info.get("first_name", ""),
+    }
+    if s["tg_chat_id"]:
+        try:
+            chat = await client.get_chat(s["tg_chat_id"])
+            result["chat_title"] = chat.get("title") or chat.get("username") or chat.get("id", "")
+            result["chat_type"] = chat.get("type", "")
+        except TelegramError as e:
+            result["ok"] = False
+            result["detail"] = f"Bot 已连接，但无法访问存储会话：{e}（请确认 Bot 已被加入该频道/群并设为管理员）"
+    else:
+        result["ok"] = False
+        result["detail"] = "Bot 已连接；尚未填写“媒体存储 Chat ID / 频道”"
+    return result
+
+
+# ---------- 备份到 Telegram ----------
+def build_backup_payload() -> bytes:
+    with db.connect() as conn:
+        posts = [dict(r) for r in conn.execute(
+            "SELECT id, title, slug, content_md, excerpt, status, view_count, created_at, updated_at, published_at FROM posts"
+        ).fetchall()]
+        media = [dict(r) for r in conn.execute(
+            "SELECT id, filename, mime, size, storage, tg_file_id, created_at FROM media"
+        ).fetchall()]
+    doc = {
+        "format": "myblog-backup",
+        "version": APP_VERSION,
+        "exported_at": security.iso_now(),
+        "posts": posts,
+        "media": media,
+    }
+    return json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+@router.get("/backup/download")
+async def backup_download(request: Request):
+    common.require_full_admin(request)
+    payload = build_backup_payload()
+    filename = f"myblog-backup-{security.today_str()}.json"
+    return Response(
+        content=payload,
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/backup")
+async def backup_to_telegram(request: Request):
+    common.require_full_admin(request)
+    s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
+    if not (s["tg_bot_token"] and s["tg_chat_id"]):
+        raise HTTPException(status_code=400, detail="请先在设置中绑定 Telegram Bot 与存储会话")
+    payload = build_backup_payload()
+    filename = f"myblog-backup-{security.today_str()}.json"
+    client = TelegramClient(s["tg_bot_token"])
+    try:
+        await client.send_document_bytes(s["tg_chat_id"], filename, payload, "application/json",
+                                         caption=f"我的博客自动备份 {security.iso_now()} UTC")
+    except TelegramError as e:
+        raise HTTPException(status_code=502, detail=f"备份发送失败：{e}") from e
+    return {"ok": True, "filename": filename, "bytes": len(payload)}
