@@ -145,7 +145,7 @@ def validate(cfg: SiteConfig) -> list[str]:
 
 
 def warnings(cfg: SiteConfig) -> list[str]:
-    """不阻止保存、但需要站长知道的风险提示。"""
+    """不阻止保存、但需要管理员知道的风险提示。"""
     out: list[str] = []
     if cfg.cf_proxy and cfg.tls_mode == "auto":
         out.append("小黄云 + 自动证书：Cloudflare 会挡住 TLS-ALPN 校验，Let's Encrypt 很可能签不下来。建议改成「④ Cloudflare 源站证书 + Full (strict)」，或「② 自签 + Full」。")

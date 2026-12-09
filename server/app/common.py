@@ -11,18 +11,18 @@ COOKIE_NAME = "myblog_session"
 MIN_PASSWORD_LEN = 8
 
 # ---------- 角色与权限 ----------
-# 四个等级：站长（admin）> 管理员（manager）> 编辑（editor）> 只读（viewer）。
+# 四个等级：管理员（admin）> 副管理员（manager）> 编辑（editor）> 只读（viewer）。
 # 权限点按「功能域」划分，后端每个接口都要求对应的点；前端只负责把菜单藏起来，
 # 真正的拦截永远在服务端（直接调接口也会 403）。
 ROLE_LABELS = {
-    "admin": "站长",
-    "manager": "管理员",
+    "admin": "管理员",
+    "manager": "副管理员",
     "editor": "编辑",
     "viewer": "只读",
 }
 ROLE_DESCRIPTIONS = {
-    "admin": "全部权限：账号与权限、站点、网络、备份都在这一级",
-    "manager": "日常运营全部权限（内容、外观、广告、安全、存储、站点、网络），不能管账号",
+    "admin": "管理员：全部权限，账号与权限、站点、网络、备份都在这一级",
+    "manager": "副管理员：日常运营全部权限（内容、外观、广告、安全、存储、站点、网络），不能管账号",
     "editor": "只能管理文章与媒体：写、改、发布、上传、删除",
     "viewer": "只读：能看概览、文章列表与媒体库，不能修改任何东西",
 }
@@ -162,7 +162,7 @@ def require_admin(request: Request) -> dict:
 
 
 def require_full_admin(request: Request) -> dict:
-    """需要账号管理权限（等价于站长）。保留旧名字，避免漏改的接口默认放宽。"""
+    """需要账号管理权限（等价于管理员）。保留旧名字，避免漏改的接口默认放宽。"""
     return require_cap(request, "accounts")
 
 

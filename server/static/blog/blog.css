@@ -244,7 +244,7 @@ body {
 .footer-icp-link { color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; }
 .footer-icp-link:hover { color: var(--md-primary); }
 
-/* —— 广告位（站长自己开，默认不显示） —— */
+/* —— 广告位（管理员自己开，默认不显示） —— */
 .ad-slot { margin: 6px 0 18px; display: grid; place-items: center; }
 .ad-slot[hidden] { display: none; }
 .ad-slot:empty { display: none; }

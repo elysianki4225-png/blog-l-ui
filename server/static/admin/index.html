@@ -44,7 +44,7 @@
       </div>
     </div>
     <details class="boot-log" id="bootLogDetails">
-      <summary>排查日志<span class="boot-log-hint">（展开后可一键复制发给站长）</span></summary>
+      <summary>排查日志<span class="boot-log-hint">（展开后可一键复制发给管理员）</span></summary>
       <pre id="bootLogPre"></pre>
       <div class="boot-log-actions"><button class="btn btn-text btn-sm" id="bootLogCopyBtn"><span data-icon="copy" data-icon-class="sm"></span>复制日志</button></div>
     </details>
@@ -128,7 +128,7 @@
     <div class="nav-spacer"></div>
     <div class="nav-user">
       <span class="avatar" id="navAvatar">管</span>
-      <span class="meta"><b id="navUsername">admin</b><span id="navRole">完整管理员</span></span>
+      <span class="meta"><b id="navUsername">admin</b><span id="navRole">管理员</span></span>
       <button class="icon-btn small" id="logoutBtn" title="退出登录" aria-label="退出登录"><span data-icon="logout" data-icon-class="sm"></span></button>
     </div>
   </aside>
@@ -250,7 +250,7 @@
           <div class="post-custom-body">
             <p class="field-hint">
               自定义 <b>CSS</b> 会自动限定在正文里（直接写 <code class="mono">&</code> 或 <code class="mono">& .类名</code>），不会影响整站。
-              自定义 <b>JS</b> 只有完整管理员能保存，且禁止 <code class="mono">document.cookie</code>、<code class="mono">localStorage</code>、<code class="mono">fetch</code> 等会带走访客数据的 API；保存时会校验。
+              自定义 <b>JS</b> 只有管理员能保存，且禁止 <code class="mono">document.cookie</code>、<code class="mono">localStorage</code>、<code class="mono">fetch</code> 等会带走访客数据的 API；保存时会校验。
             </p>
             <div class="field">
               <label for="postCss">自定义 CSS</label>
@@ -543,7 +543,7 @@
           </div>
 
           <div class="card panel" data-pane="appearance" id="profileCard">
-            <h2><span data-icon="user" data-icon-class="sm"></span>站长个人信息</h2>
+            <h2><span data-icon="user" data-icon-class="sm"></span>管理员信息</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">显示在博客首页侧边栏（手机端顶部）。不填头像时自动使用内置的插画占位头像。</p>
             <div class="profile-editor">
               <div class="profile-avatar-col">
@@ -561,7 +561,7 @@
               <div class="profile-fields">
                 <div class="field">
                   <label for="profileName">名字 / 昵称</label>
-                  <div class="field-box"><input id="profileName" type="text" maxlength="40" placeholder="站长" autocomplete="nickname"></div>
+                  <div class="field-box"><input id="profileName" type="text" maxlength="40" placeholder="管理员" autocomplete="nickname"></div>
                 </div>
                 <div class="field">
                   <label for="profileBio">个人简介</label>
@@ -928,7 +928,7 @@
               </div>
             </div>
             <div class="setting-row" style="align-items:flex-start;border-top:1px solid var(--md-outline-variant);padding-top:14px;margin-top:6px">
-              <div class="lbl"><b>只导出设置</b><span>外观、站长资料、安全开关、存储偏好等，方便换机器或做几套配置备份；<b>不含</b>文章、媒体、密码、Token、代理地址，也不含域名 / 端口</span></div>
+              <div class="lbl"><b>只导出设置</b><span>外观、管理员资料、安全开关、存储偏好等，方便换机器或做几套配置备份；<b>不含</b>文章、媒体、密码、Token、代理地址，也不含域名 / 端口</span></div>
               <div class="btn-row">
                 <button class="btn btn-outlined btn-sm" id="settingsExportBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>导出设置 JSON</button>
                 <label class="btn btn-outlined btn-sm" for="settingsImportFile"><span data-icon="upload" data-icon-class="sm"></span>导入设置 JSON</label>
@@ -947,7 +947,7 @@
             </p>
             <div class="reset-row">
               <select id="resetScope" aria-label="恢复范围">
-                <option value="appearance">外观与资料（站点名 / 站长资料 / 头像框）</option>
+                <option value="appearance">外观与资料（站点名 / 管理员资料 / 头像框）</option>
                 <option value="security">安全与验证（Turnstile / 风控开关）</option>
                 <option value="all">全部设置（外观 + 安全）</option>
               </select>

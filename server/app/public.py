@@ -210,7 +210,7 @@ async def media_proxy(media_id: int, request: Request):
     return _range_response(cache_file, mime, request)
 
 
-DEFAULT_AUTHOR_NAME = "站长"
+DEFAULT_AUTHOR_NAME = "管理员"
 DEFAULT_AUTHOR_BIO = "记录值得记录的事，也记录不想忘记的人。"
 DEFAULT_AUTHOR_AVATAR = "/static/shared/avatar-placeholder.jpg"
 
@@ -249,7 +249,7 @@ def _safe_frame_css(raw: str) -> str:
 
 
 def get_author_profile() -> dict:
-    """站长资料：管理员在面板里设置；留空时回退到内置占位头像与默认文案。"""
+    """管理员资料：管理员在面板里设置；留空时回退到内置占位头像与默认文案。"""
     cfg = common.get_settings_dict([
         "author_name", "author_bio", "author_avatar", "author_frame", "author_frame_css",
     ])
@@ -322,7 +322,7 @@ def get_ads() -> dict:
 
 @router.get("/api/site/meta")
 async def site_meta():
-    """前台启动时抓一次：备案信息、广告配置、站长资料（用于首屏之后的兜底刷新）。"""
+    """前台启动时抓一次：备案信息、广告配置、管理员资料（用于首屏之后的兜底刷新）。"""
     return {
         "site_title": get_site_title(),
         "icp": get_icp(),

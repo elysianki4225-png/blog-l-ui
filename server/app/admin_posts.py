@@ -70,7 +70,7 @@ def _clean_post_js(js: str, user: dict) -> str:
     if not js:
         return ""
     if user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="只有完整管理员可以给文章加自定义 JS（可以用自定义 CSS）")
+        raise HTTPException(status_code=403, detail="只有管理员可以给文章加自定义 JS（可以用自定义 CSS）")
     low = js.lower()
     for bad in JS_FORBIDDEN:
         if bad in low:

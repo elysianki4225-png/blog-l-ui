@@ -137,7 +137,7 @@ async def login(payload: LoginPayload, request: Request, response: Response):
     ip = common.client_ip(request)
     ua = common.ua_of(request)
     username = (payload.username or "").strip()
-    # 同一 IP + 账号连续失败太多：先锁一段时间（防止慢速撞库，也不给别人锁死站长）
+    # 同一 IP + 账号连续失败太多：先锁一段时间（防止慢速撞库，也不给别人锁死管理员）
     if username and _recent_failures(username, ip) >= LOGIN_FAIL_LIMIT:
         _audit_login(username, ip, ua, False, "账号锁定中")
         raise HTTPException(
@@ -740,7 +740,7 @@ def restore_from_bundle(raw: bytes) -> dict:
 
 
 # ---------- 设置单独导出 / 导入（不碰文章与媒体） ----------
-# 只包含「站点行为」类设置：外观、站长资料、安全开关、存储偏好、Xray 下载地址等。
+# 只包含「站点行为」类设置：外观、管理员资料、安全开关、存储偏好、Xray 下载地址等。
 # 刻意不含：管理员密码、Telegram Token / Chat ID、Turnstile Secret、代理地址（里面可能带密码）、
 # 以及博客域名 / 端口（每台机器不同，改了会打不开站点）。
 SETTINGS_EXPORT_KEYS = [

@@ -1,7 +1,7 @@
 """网络出口相关的后台接口：Telegram 机器人代理（SOCKS / HTTP） + 可选 Xray。
 
 约定：
-- 全部接口都要求完整管理员（require_full_admin）。
+- 全部接口都要求网络权限（require_cap network）。
 - Telegram 代理默认关闭（设置项为空 = 直连，行为与以前完全一致）。
 - Xray 默认未安装，只有管理员主动点「安装」并确认免责声明后才会下载；随时可一键卸载。
 """

@@ -43,7 +43,7 @@ BLOCKED_PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 background:#141218;color:#e6e0e9;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
 .card{max-width:420px;padding:40px 32px;border-radius:28px;background:#1d1b20;text-align:center}
 h1{font-size:22px;margin:0 0 12px}p{margin:0;color:#cac4d0;line-height:1.7;font-size:14px}</style>
-</head><body><div class="card"><h1>访问被拒绝</h1><p>该地址已被加入本站的访问限制列表。如果您认为这是误封，请联系站长。</p></div></body></html>"""
+</head><body><div class="card"><h1>访问被拒绝</h1><p>该地址已被加入本站的访问限制列表。如果您认为这是误封，请联系管理员。</p></div></body></html>"""
 
 
 ADMIN_CSP = (
@@ -583,7 +583,7 @@ def serve_spa(full_path: str, request: Request):
     if not index.is_file():
         return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
     if base == BLOG_DIR:
-        # 首页直接带出站长资料 / 头像 / 头像框 / 备案号：首帧就是对的，
+        # 首页直接带出管理员资料 / 头像 / 头像框 / 备案号：首帧就是对的，
         # 不会再出现「先看到默认头像，过几秒才换成真的」那种闪烁。
         return render_blog_index()
     return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
@@ -605,14 +605,14 @@ def _blog_template() -> str:
 
 
 def render_blog_index() -> HTMLResponse:
-    """把站长资料 / 备案信息直接渲染进首页（无闪烁），其余保持原静态页。"""
+    """把管理员资料 / 备案信息直接渲染进首页（无闪烁），其余保持原静态页。"""
     tpl = _blog_template()
     if not tpl:
         return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
     profile = public.get_author_profile()
     icp = public.get_icp()
     title = public.get_site_title()
-    name = _html.escape((profile.get("name") or "站长").strip() or "站长")
+    name = _html.escape((profile.get("name") or "管理员").strip() or "管理员")
     bio = _html.escape(profile.get("bio") or "")
     avatar = _html.escape(profile.get("avatar") or "/static/shared/avatar-placeholder.jpg")
     frame = profile.get("frame") or {}
@@ -621,8 +621,8 @@ def render_blog_index() -> HTMLResponse:
     page = tpl
     page = page.replace("<title>我的博客</title>", f"<title>{_html.escape(title)}</title>", 1)
     page = page.replace("data-site-name>我的博客<", f"data-site-name>{_html.escape(title)}<")
-    page = page.replace('id="authorName">站长<', f'id="authorName">{name}<')
-    page = page.replace('id="aboutName">站长<', f'id="aboutName">{name}<')
+    page = page.replace('id="authorName">管理员<', f'id="authorName">{name}<')
+    page = page.replace('id="aboutName">管理员<', f'id="aboutName">{name}<')
     page = page.replace('id="authorBio">记录值得记录的事，也记录不想忘记的人。<', f'id="authorBio">{bio}<')
     page = page.replace('id="aboutBio">记录值得记录的事，也记录不想忘记的人。<', f'id="aboutBio">{bio}<')
     page = page.replace('src="/static/shared/avatar-placeholder.jpg"', f'src="{avatar}"')

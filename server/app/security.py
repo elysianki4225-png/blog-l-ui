@@ -213,7 +213,7 @@ PREVIEW_UA_SIGNS = (
 )
 
 # 腾讯系（微信 / QQ）链接预览：同一个 UA 家族里既有真人也有一秒抓一次的预览机器人，
-# 只能靠请求特征区分，所以默认不拦，交给站长自己开。
+# 只能靠请求特征区分，所以默认不拦，交给管理员自己开。
 TENCENT_UA_SIGNS = ("micromessenger", "qq/", "qqbrowser", "sqqbrowser", "wechat")
 
 

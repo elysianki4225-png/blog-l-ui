@@ -18,7 +18,7 @@ const state = {
   searchTimer: null,
   currentSlug: null,
   siteTitle: '我的博客',
-  authorName: '站长',
+  authorName: '管理员',
 };
 
 const DEFAULT_BIO = '记录值得记录的事，也记录不想忘记的人。';
@@ -76,7 +76,7 @@ function setText(id, value) { const el = document.getElementById(id); if (el) el
 function setAllText(selector, value) { $$(selector).forEach((el) => { el.textContent = value; }); }
 function showView(view) { views.forEach((v) => { v.hidden = v !== view; }); }
 
-/* ---------- 站点信息 / 站长资料 ---------- */
+/* ---------- 站点信息 / 管理员资料 ---------- */
 function applySiteInfo(s) {
   if (!s) return;
   if (window.AvatarFrame) {
@@ -89,7 +89,7 @@ function applySiteInfo(s) {
     setAllText('[data-site-name]', s.site_title);
   }
   const author = s.author || {};
-  state.authorName = (author.name || '站长').trim() || '站长';
+  state.authorName = (author.name || '管理员').trim() || '管理员';
   const bio = (author.bio || '').trim() || DEFAULT_BIO;
   setText('authorName', state.authorName);
   setText('authorBio', bio);
@@ -154,7 +154,7 @@ async function loadPosts(page) {
     if (!data.items.length) {
       grid.innerHTML = `<div class="empty-state">${icon(state.q ? 'search' : 'inbox', 'lg')}
         <h3>${state.q ? '没有找到相关文章' : '还没有发布文章'}</h3>
-        <p>${state.q ? '换个关键词试试，支持标题与正文全文搜索' : '站长正在努力创作中'}</p></div>`;
+        <p>${state.q ? '换个关键词试试，支持标题与正文全文搜索' : '管理员正在努力创作中'}</p></div>`;
     } else {
       grid.innerHTML = data.items.map(postCardHTML).join('');
     }

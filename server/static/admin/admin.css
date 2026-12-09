@@ -253,7 +253,7 @@
 .passkey-empty { font-size: 13px; color: var(--md-on-surface-variant); line-height: 1.8; padding: 12px; border: 1px dashed var(--md-outline-variant); border-radius: 14px; }
 
 /* ============================================================
-   站长个人信息卡片（设置页）
+   管理员信息卡片（设置页）
    ============================================================ */
 .profile-editor { display: grid; grid-template-columns: 164px minmax(0, 1fr); gap: 22px; align-items: start; }
 .profile-avatar-col { display: flex; flex-direction: column; gap: 10px; align-items: center; }

@@ -127,7 +127,6 @@ function enterSetup() { showView('setup'); }
 function enterApp(user) {
   showView('app');
   $('#navUsername').textContent = user.username;
-  $('#navRole').textContent = user.role === 'admin' ? '完整管理员' : '编辑';
   $('#navAvatar').textContent = (user.username || '管').trim().charAt(0).toUpperCase();
   myCaps = new Set(user.caps || (user.role === 'admin' ? ['content', 'ip', 'settings', 'storage', 'site', 'network', 'backup', 'accounts'] : ['content']));
   $('#navRole').textContent = user.role_label || ROLE_LABELS[user.role] || '管理员';
@@ -203,7 +202,7 @@ $$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', () => act
 $('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('storage'));
 
 /* ---------- 权限：菜单 / 按钮按账号等级显示（真正的拦截在服务端） ---------- */
-const ROLE_LABELS = { admin: '站长', manager: '管理员', editor: '编辑', viewer: '只读' };
+const ROLE_LABELS = { admin: '管理员', manager: '副管理员', editor: '编辑', viewer: '只读' };
 function applyRoleUI() {
   $$('.nav-item[data-cap]').forEach((el) => { el.hidden = !myCaps.has(el.dataset.cap); });
   $$('.nav-admin-only').forEach((el) => { el.hidden = !myCaps.has('accounts'); });
@@ -443,7 +442,7 @@ function updatePostJsHint() {
   const el = $('#postJsHint');
   if (!el) return;
   const n = editorPostJs().length;
-  el.textContent = n ? `${n} / 20000 字符 · 只有完整管理员能保存自定义 JS` : '最多 20000 字符；编辑员账号保存会被拒绝';
+  el.textContent = n ? `${n} / 20000 字符 · 只有管理员能保存自定义 JS` : '最多 20000 字符；编辑员账号保存会被拒绝';
 }
 
 if ($('#postCss')) $('#postCss').addEventListener('input', applyPreviewCss);
@@ -804,8 +803,8 @@ async function loadAccounts() {
         <td><input type="checkbox" class="js-row-check" value="${u.id}" aria-label="选择 ${esc(u.username)}"></td>
         <td><b>${esc(u.username)}</b></td>
         <td><select class="role-select ${u.role === 'admin' ? 'admin' : ''}" data-acc="role" data-id="${u.id}" aria-label="${esc(u.username)} 的角色">
-          <option value="admin"${u.role === 'admin' ? ' selected' : ''}>站长（全部权限）</option>
-          <option value="manager"${u.role === 'manager' ? ' selected' : ''}>管理员（不管账号）</option>
+          <option value="admin"${u.role === 'admin' ? ' selected' : ''}>管理员（全部权限）</option>
+          <option value="manager"${u.role === 'manager' ? ' selected' : ''}>副管理员（不管账号）</option>
           <option value="editor"${u.role === 'editor' ? ' selected' : ''}>编辑（只管内容）</option>
           <option value="viewer"${u.role === 'viewer' ? ' selected' : ''}>只读</option>
         </select></td>
@@ -905,11 +904,11 @@ $('#createAccountBtn').addEventListener('click', () => {
     <div class="field"><label for="naRole">角色</label>
       <div class="field-box"><select id="naRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
         <option value="editor">编辑（只管文章与媒体）</option>
-        <option value="manager">管理员（除账号外全部）</option>
+        <option value="manager">副管理员（除账号外全部）</option>
         <option value="viewer">只读（只能看）</option>
-        <option value="admin">站长（全部权限）</option>
+        <option value="admin">管理员（全部权限）</option>
       </select></div>
-      <span class="field-hint">想少给权限就选「编辑 / 只读」；「管理员」能改设置但动不了账号。</span></div>
+      <span class="field-hint">想少给权限就选「编辑 / 只读」；「副管理员」能改设置但动不了账号。</span></div>
     <div class="dialog-actions">
       <button class="btn btn-text" data-cancel>取消</button>
       <button class="btn btn-filled" data-ok>创建</button>
@@ -938,9 +937,9 @@ $('#bulkCreateBtn').addEventListener('click', () => {
     <div class="field" style="margin-top:12px"><label for="bulkRole">角色</label>
       <div class="field-box"><select id="bulkRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
         <option value="editor">编辑（只管文章与媒体）</option>
-        <option value="manager">管理员（除账号外全部）</option>
+        <option value="manager">副管理员（除账号外全部）</option>
         <option value="viewer">只读（只能看）</option>
-        <option value="admin">站长（全部权限）</option>
+        <option value="admin">管理员（全部权限）</option>
       </select></div></div>
     <div class="dialog-actions">
       <button class="btn btn-text" data-cancel>取消</button>
@@ -1006,7 +1005,7 @@ async function loadStorageInfo() {
     if (hint) hint.textContent = info.telegram_configured
       ? '已绑定 TG：可把媒体在 TG 与服务器磁盘之间一键互迁，成功后来源侧数据会被删除。'
       : '未绑定 TG：所有媒体会保存到服务器磁盘；如需 TG 存储，请先在上方绑定 Bot 与存储频道。';
-  } catch (e) { /* editor/非完整管理员：静默 */ }
+  } catch (e) { /* editor / 非管理员：静默 */ }
 }
 
 $('#mediaManageStorageBtn')?.addEventListener('click', () => activatePage('storage'));
@@ -1279,7 +1278,7 @@ if ($('#tsSecretClear')) {
   });
 }
 
-/* ---------- 站长个人信息（博客侧边栏展示） ---------- */
+/* ---------- 管理员信息（博客侧边栏展示） ---------- */
 const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
 let profileAvatarUrl = '';
 function applyProfileForm(s) {
@@ -2142,14 +2141,14 @@ function showBootError(title, detail) {
 $('#bootLogCopyBtn').addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(bootLog.text());
-    snack('排查日志已复制，直接粘贴发给站长即可');
+    snack('排查日志已复制，直接粘贴发给管理员即可');
   } catch (e) { snack('复制失败，请手动选择复制'); }
 });
 // 看门狗：无论什么原因卡死，加载卡片最终都会变成错误卡片，绝不无限转圈
 setTimeout(() => {
   if (!bootSessionDone && !$('#viewLoading').hidden && $('#bootErrorBox').hidden) {
     bootLog.err('看门狗触发：10 秒内服务器无响应');
-    showBootError('加载超时', '服务器 10 秒内无响应。可能是网络中断或服务异常——展开「排查日志」把内容发给站长即可定位。');
+    showBootError('加载超时', '服务器 10 秒内无响应。可能是网络中断或服务异常——展开「排查日志」把内容发给管理员即可定位。');
   }
 }, 10000);
 (async function boot() {
@@ -2169,7 +2168,7 @@ setTimeout(() => {
     bootLog.info('→ GET /api/admin/me');
     setBootPhase('正在读取账号信息…', 75);
     const user = await api('/api/admin/me');
-    bootLog.ok('← /api/admin/me 响应：' + user.username + '（' + (user.role === 'admin' ? '完整管理员' : '编辑') + '）');
+    bootLog.ok('← /api/admin/me 响应：' + user.username + '（' + (ROLE_LABELS[user.role] || user.role) + '）');
     setBootPhase('正在进入后台…', 95);
     enterApp(user);
     bootLog.ok('后台已进入');
@@ -2179,7 +2178,7 @@ setTimeout(() => {
       // api() 内部已切到登录页——此处只记日志，不再覆盖
       return;
     }
-    showBootError('加载失败', (e && e.message ? e.message : String(e)) + '——展开「排查日志」可一键复制完整信息发给站长。');
+    showBootError('加载失败', (e && e.message ? e.message : String(e)) + '——展开「排查日志」可一键复制完整信息发给管理员。');
   }
 })();
 $('#bootRetryBtn').addEventListener('click', () => location.reload());
