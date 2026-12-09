@@ -1,4 +1,5 @@
 """管理后台 API（二）：文章 CRUD（FTS 秒搜索）、媒体上传（Telegram 落盘）"""
+from typing import Optional
 import re
 import secrets
 from pathlib import Path
@@ -32,13 +33,13 @@ def _gen_slug(title: str) -> str:
 class PostPayload(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     content_md: str = Field(default="", max_length=2_000_000)
-    excerpt: str | None = Field(default=None, max_length=500)
-    status: str | None = None  # draft | published
-    slug: str | None = None
-    cover_media_id: int | None = None
+    excerpt: Optional[str] = Field(default=None, max_length=500)
+    status: Optional[str] = None  # draft | published
+    slug: Optional[str] = None
+    cover_media_id: Optional[int] = None
 
 
-def _normalize_excerpt(excerpt: str | None, content: str) -> str:
+def _normalize_excerpt(excerpt: Optional[str], content: str) -> str:
     if excerpt and excerpt.strip():
         return excerpt.strip()[:500]
     text = re.sub(r"```[\s\S]*?```", " ", content)
@@ -56,7 +57,7 @@ def _row_to_post(r) -> dict:
     }
 
 
-async def _maybe_auto_backup(request: Request, title: str) -> str | None:
+async def _maybe_auto_backup(request: Request, title: str) -> Optional[str]:
     """尽量落 tgbot：发布时自动把文章 JSON 发到存储频道（失败不影响发布）。"""
     try:
         s = common.get_settings_dict(["auto_backup", "tg_bot_token", "tg_chat_id"])

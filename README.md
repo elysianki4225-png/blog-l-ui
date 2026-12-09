@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 
 ### 部署与证书
 - 支持 **Debian 11 / Debian 13（兼容 12）· Ubuntu 22.04（兼容 24.04 / 26.04）· Rocky Linux 8 / 9**
-- **全自动 HTTPS**：Caddy + Let's Encrypt，证书自动签发、自动续期，零手工配置
+- **全自动 HTTPS**：Caddy 按 **Let's Encrypt → BuyPass（免费 CA，无需注册）→ ZeroSSL（可选）** 顺序签发并自动回退，证书自动签发、自动续期；**Let's Encrypt 限流/不可达时自动换 CA，不中断部署**
 - **IP 也能 HTTPS**：不想用域名？回车即用 `<随机前缀>.<你的公网IP>.nip.io`，系统自动分配两个独立域名（博客 + 管理后台），各自独立证书
 - 也可以输入自己的域名（默认 `admin.<你的域名>` 作为管理端，可自定义）
 - 自动探测公网 IP、自动检测 DNS 解析、自动写 Caddyfile、自动配置防火墙（firewalld/ufw）、自动安装 systemd 服务
@@ -84,7 +84,8 @@ curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin
 | `LE_EMAIL` | Let's Encrypt 通知邮箱 |
 | `TG_BOT_TOKEN` / `TG_CHAT_ID` | 安装时预绑定 Telegram 存储 |
 | `MYBLOG_PORT` | 后端端口（默认 `8080`） |
-| `MYBLOG_STATUS_PORT` | 部署进度页端口（默认 `80`；设为 `0` 关闭进度页） |
+| `MYBLOG_STATUS_PORT` | 部署进度页端口（默认 `80`；切换到 Caddy 前自动迁移到 `8088`；设为 `0` 关闭进度页） |
+| `ZEROSSL_EAB_KID` / `ZEROSSL_EAB_HMAC_KEY` | 可选：追加 ZeroSSL 作为第三 ACME 签发源（需先在 ZeroSSL 免费注册获取 EAB） |
 | `MYBLOG_ASSUME_YES=1` | 跳过确认提示 |
 | `MYBLOG_DRY_RUN=1` | 仅演练，不做任何系统改动 |
 | `FORCE_PORTS=1` | 80/443 被占用时自动停用冲突服务（nginx/httpd/apache2/caddy） |
@@ -181,7 +182,7 @@ sudo bash scripts/uninstall.sh --purge  # 卸载（默认保留数据）
 ## 架构说明
 
 ```
-用户 → 443 (Caddy, 全自动 HTTPS, 两域名各一张证书)
+用户 → 443 (Caddy, 全自动 HTTPS：Let's Encrypt → BuyPass 自动回退，两域名各一张证书)
         ├─ blog 域名  → 127.0.0.1:8080 →  FastAPI（博客 SPA + /api + /media 代理）
         └─ admin 域名 → 127.0.0.1:8080 →  FastAPI（管理 SPA + /api/admin）
 ```
@@ -214,8 +215,10 @@ sudo bash scripts/uninstall.sh --purge  # 卸载（默认保留数据）
 
 Rocky 官方源与 EPEL **都没有** Caddy 包（这正是旧版脚本看似「卡死」的原因：`dnf -y install caddy` 报 `No match for argument: caddy`，随后 epel 元数据下载又极慢）。新版脚本的安装顺序是：系统源 → **COPR 官方源 `@caddy/caddy`**（Rocky 官方文档推荐做法）→ **Cloudsmith Caddy 官方 RPM 源** → 清华 TUNA / GitHub 官方二进制兜底，且每一步都有超时限制，不会再无限期悬停。期间请以进度页（`http://<IP>/`）或 `/var/log/myblog-install.log` 为准，不要反复 Ctrl+C。
 
-**Q：证书签发失败？**
-1) 确认域名 A/AAAA 记录已指向本机（`ping 域名`）；2) 云安全组/防火墙放行 80 与 443；3) nip.io 域名依赖 `*.nip.io` DNS，如所在地解析失败可改用自定义域名。Caddy 会持续自动重试。
+**Q：证书签发失败 / Let's Encrypt 限流怎么办？**
+Caddy 会按 **Let's Encrypt → BuyPass →（可选 ZeroSSL）** 顺序自动回退签发：主 CA 报错、限流（HTTP 429 / `rateLimited` / “duplicate certificate” 等）时，**自动改由下一家 CA 签发，部署不会中断**。等待证书期间进度页会实时播报（切换到 Caddy 后进度页自动迁到 `http://<IP>:8088/`）；签发失败时最终页与 `l-ui deploy` 会明确提示原因并附排查命令。
+排查顺序：1) `journalctl -u caddy -n 80 --no-pager` 看具体报错；2) 确认 A/AAAA 记录指向本机（`ping 域名`）；3) 云安全组/防火墙放行 80 与 443；4) nip.io 是多人共用的解析服务，多次重装很容易触发 LE 频率上限（同名 5 张/周、同注册域名 50 张/周），限流后通常 1 小时内自动恢复，也可**直接改用自己的域名**重装；仍失败可设置 `ZEROSSL_EAB_KID` / `ZEROSSL_EAB_HMAC_KEY` 后重跑脚本，追加 ZeroSSL 第三签发源。
+**注意**：这是 Caddy 内置的多机构自动回退，不属于“硬闯限流”；脚本不会、也不应该通过重复注册账号等方式触碰 LE 的限制规则。
 
 **Q：国内访问博客慢/图片打不开？**
 所有图片视频经本机 VPS 中转（`https://你的域名/media/<id>`），不引用 t.me 或任何被墙域名。只要 VPS 能出海即可正常加载。VPS 本身无法连接 `api.telegram.org` 时，请在安装时或后台不填 TG Token —— 媒体自动存服务器磁盘，不受影响。

@@ -1,4 +1,5 @@
 """管理后台 API（三）：访客日志（脱敏）、IP 封禁（单个/CIDR/批量）、账号批量管理"""
+from typing import Optional
 import secrets
 import string
 
@@ -211,7 +212,7 @@ async def list_accounts(request: Request):
 
 class AccountPayload(BaseModel):
     username: str = Field(min_length=2, max_length=32)
-    password: str | None = Field(default=None, min_length=common.MIN_PASSWORD_LEN, max_length=256)
+    password: Optional[str] = Field(default=None, min_length=common.MIN_PASSWORD_LEN, max_length=256)
     role: str = Field(default="editor")
 
 
@@ -237,7 +238,7 @@ async def create_account(payload: AccountPayload, request: Request):
 class AccountBulkPayload(BaseModel):
     text: str = Field(min_length=1, max_length=100_000)
     role: str = Field(default="editor")
-    default_password: str | None = Field(default=None, min_length=common.MIN_PASSWORD_LEN, max_length=256)
+    default_password: Optional[str] = Field(default=None, min_length=common.MIN_PASSWORD_LEN, max_length=256)
 
 
 @router.post("/accounts/bulk")
@@ -279,9 +280,9 @@ async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
 
 
 class AccountUpdatePayload(BaseModel):
-    role: str | None = None
-    disabled: bool | None = None
-    password: str | None = Field(default=None, min_length=common.MIN_PASSWORD_LEN, max_length=256)
+    role: Optional[str] = None
+    disabled: Optional[bool] = None
+    password: Optional[str] = Field(default=None, min_length=common.MIN_PASSWORD_LEN, max_length=256)
 
 
 @router.put("/accounts/{user_id}")
