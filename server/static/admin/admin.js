@@ -128,9 +128,11 @@ function showPasswordsDialog(title, entries) {
 }
 
 /* ---------- 视图切换 ---------- */
-const views = { loading: $('#viewLoading'), bootError: $('#viewBootError'), setup: $('#viewSetup'), login: $('#viewLogin'), app: $('#viewApp') };
+const views = { loading: $('#viewLoading'), setup: $('#viewSetup'), login: $('#viewLogin'), app: $('#viewApp') };
+let bootSessionDone = false;
 function showView(name) {
   Object.entries(views).forEach(([k, el]) => { el.hidden = k !== name; });
+  if (name !== 'loading') bootSessionDone = true;
 }
 function enterLogin(msg) { showView('login'); if (msg) snack(msg); }
 function enterSetup() { showView('setup'); }
@@ -801,32 +803,88 @@ $('#backupTgBtn').addEventListener('click', async () => {
 hydrateIcons(document);
 theme.apply(theme.get());
 hydrateIcons(document);
-function showBootError(detail) {
-  $('#bootErrorMsg').textContent = detail || '无法连接服务器。';
-  showView('bootError');
+/* ---------- 加载卡片：进度条 / 阶段 / 排查日志 ---------- */
+const bootT0 = Date.now();
+const bootTimerEl = $('#bootElapsed');
+setInterval(() => {
+  if (bootSessionDone || !bootTimerEl) return;
+  const s = (Date.now() - bootT0) / 1000;
+  if (s >= 3) bootTimerEl.textContent = '已等待 ' + s.toFixed(1) + ' 秒…';
+}, 400);
+const bootLog = (() => {
+  const pre = $('#bootLogPre');
+  const lines = [];
+  const push = (level, msg) => {
+    const line = `[+${((Date.now() - bootT0) / 1000).toFixed(1)}s] [${level}] ${msg}`;
+    lines.push(line);
+    if (pre) { pre.textContent = lines.join('\n'); pre.scrollTop = pre.scrollHeight; }
+  };
+  push('info', '环境: ' + navigator.userAgent);
+  push('info', '地址: ' + location.href);
+  return {
+    info: (m) => push('info', m),
+    ok:   (m) => push('ok', m),
+    err:  (m) => push('error', m),
+    text: () => lines.join('\n'),
+  };
+})();
+function setBootPhase(phase, pct) {
+  const p = $('#bootPhase');
+  if (p) p.textContent = phase;
+  const bar = $('#bootProgressBar');
+  const wrap = $('#bootProgress');
+  if (bar) bar.style.width = pct + '%';
+  if (wrap) wrap.setAttribute('aria-valuenow', String(pct));
 }
-// 看门狗：无论何种原因（接口僵死、代理超时、JSON 异常……），10 秒后加载视图必须让位，绝不无限转圈
+function showBootError(title, detail) {
+  const box = $('#bootErrorBox');
+  if (box) box.hidden = false;
+  const t = $('#bootErrorTitle'); if (t) t.textContent = title;
+  const m = $('#bootErrorMsg'); if (m) m.textContent = detail;
+  setBootPhase('加载失败', 100);
+  if (bootTimerEl) bootTimerEl.textContent = '';
+}
+$('#bootLogCopyBtn').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(bootLog.text());
+    snack('排查日志已复制，直接粘贴发给站长即可');
+  } catch (e) { snack('复制失败，请手动选择复制'); }
+});
+// 看门狗：无论什么原因卡死，加载卡片最终都会变成错误卡片，绝不无限转圈
 setTimeout(() => {
-  if (!$('#viewLoading').hidden) showBootError('加载超时——服务器 10 秒内无响应。请确认服务在线后重试（可能是网络或证书问题）。');
+  if (!bootSessionDone && !$('#viewLoading').hidden && $('#bootErrorBox').hidden) {
+    bootLog.err('看门狗触发：10 秒内服务器无响应');
+    showBootError('加载超时', '服务器 10 秒内无响应。可能是网络中断或服务异常——展开「排查日志」把内容发给站长即可定位。');
+  }
 }, 10000);
 (async function boot() {
   try {
+    setBootPhase('正在连接服务器…', 15);
+    bootLog.info('→ GET /api/admin/status');
     const s = await api('/api/admin/status');
+    bootLog.ok(`← /api/admin/status 响应：setup_done=${s.setup_done} version=${s.version || '?'} fts=${s.fts_mode || '?'}`);
     // “查看博客首页”：管理域名访问时跳到博客域名（否则就地 /）
     const btn = $('#viewBlogBtn');
     if (btn && s.blog_host) {
       const scheme = (location.protocol === 'https:' || s.blog_host.endsWith('nip.io') || !s.blog_host.includes('local')) ? 'https' : 'http';
       btn.href = location.host === s.blog_host ? '/' : `${scheme}://${s.blog_host}/`;
     }
-    if (!s.setup_done) { enterSetup(); return; }
-    try {
-      const user = await api('/api/admin/me');
-      enterApp(user);
-    } catch (e) {
-      enterLogin();
-    }
+    if (!s.setup_done) { bootLog.info('系统未初始化 → 进入首次设置'); enterSetup(); return; }
+    setBootPhase('正在验证登录态…', 55);
+    bootLog.info('→ GET /api/admin/me');
+    setBootPhase('正在读取账号信息…', 75);
+    const user = await api('/api/admin/me');
+    bootLog.ok('← /api/admin/me 响应：' + user.username + '（' + (user.role === 'admin' ? '完整管理员' : '编辑') + '）');
+    setBootPhase('正在进入后台…', 95);
+    enterApp(user);
+    bootLog.ok('后台已进入');
   } catch (e) {
-    showBootError('无法连接服务器：' + e.message);
+    bootLog.err('✗ ' + (e && e.message ? e.message : String(e)));
+    if (e && e.status === 401) {
+      // api() 内部已切到登录页——此处只记日志，不再覆盖
+      return;
+    }
+    showBootError('加载失败', (e && e.message ? e.message : String(e)) + '——展开「排查日志」可一键复制完整信息发给站长。');
   }
 })();
 $('#bootRetryBtn').addEventListener('click', () => location.reload());
