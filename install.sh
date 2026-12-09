@@ -133,6 +133,7 @@ out = {
         "detail": os.environ.get("CERT_DETAIL", ""),
     },
     "failed_step": failed_step,
+    "failed_msg": os.environ.get("FAILED_MSG", ""),
     "steps": steps,
     "log_file": log_file,
 }
@@ -159,6 +160,22 @@ step() {  # step <key> <pending|running|done|failed> [detail]
   CURRENT_STEP="$key"
   export STEP_STATUS_$key="$st" STEP_DETAIL_$key="${STEP_DETAIL[$key]}" INSTALL_STATE BLOG_HOST ADMIN_HOST CURRENT_STEP
   write_status running
+}
+
+# 从 journal 里抓 caddy 报的最关键一行（进度页/日志里直接说人话）
+journal_caddy_err() {
+  local line msg
+  line=$(journalctl -u caddy -n 80 --no-pager 2>/dev/null | grep -E 'Error:|error:|address already in use|bind:|no space|timeout|refusing|unauthori[sz]ed|denied|connection refused' | tail -1)
+  [ -z "$line" ] && return 0
+  msg=$(printf '%s' "$line" | grep -oE '"msg":"[^"]*"' | tail -1 | sed -E 's/^"msg":"//; s/"$//')
+  if [ -z "$msg" ]; then
+    case "$line" in
+      *Error:*) msg="Error:${line#*Error:}";;
+      *error:*) msg="error:${line#*error:}";;
+      *)        msg=$(printf '%s' "$line" | cut -c1-240);;
+    esac
+  fi
+  printf '%s' "$msg" | head -c 260
 }
 
 # 安装中途失败时，尽力把“上一次还能用的站”救回来：
@@ -460,6 +477,7 @@ log "=========================================="
 start_status_server() {
   if [ "$STATUS_PORT" = "0" ]; then log "进度页已通过 MYBLOG_STATUS_PORT=0 关闭"; return 0; fi
   [ "$DRY_RUN" = "1" ] && return 0
+  sweep_stale_status_pages
   local status_dir
   status_dir=$(mktemp -d /tmp/myblog-status.XXXXXX)
   cat > "$status_dir/server.py" <<'PYEOF'
@@ -489,6 +507,7 @@ h1{font-size:19px;font-weight:600;letter-spacing:.5px}
 .step{display:flex;align-items:center;gap:12px;padding:9px 10px;border-radius:14px;font-size:13.5px}
 .step-name{flex:1;min-width:0}
 .step-detail{font-size:11px;color:#938f99;margin-top:2px;white-space:pre-wrap;word-break:break-all}
+.err-reason{margin:8px 0;padding:10px;border-radius:10px;background:rgba(0,0,0,.35);border:1px solid rgba(255,138,128,.45);color:#ffb4ab;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;word-break:break-all;white-space:pre-wrap}
 .ic{width:26px;height:26px;flex:none;border-radius:50%;display:grid;place-items:center}
 .ic svg{width:16px;height:16px;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .ic.pending{border:1.6px solid #49454f}
@@ -582,7 +601,7 @@ function render(s){
    bigTitle.textContent='部署未完成';
    orbIcon.innerHTML='<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>';
    banner.className='banner err';
-   banner.innerHTML='<b>某一步执行失败</b><br>请截图本页或点击「复制日志」把日志交给站长排查。<br>修复后重新运行安装脚本即可（可安全重跑）。'+(s.failed_step?'<br>失败步骤：'+esc(STEP_NAMES[s.failed_step]||s.failed_step):'');
+   banner.innerHTML='<b>某一步执行失败</b><br>'+(s.failed_msg?'<div class="err-reason">'+esc(s.failed_msg)+'</div>':'')+'修复后重新运行安装脚本即可（可安全重跑）。下方「实时日志」里也有本次完整日志。'+(s.failed_step?'<br>失败步骤：'+esc(STEP_NAMES[s.failed_step]||s.failed_step):'');
    document.title='我的博客 · 部署失败';
  }else{
    stateChip.textContent='部署进行中';stateChip.className='state-chip';
@@ -661,16 +680,44 @@ PY
   fi
   export STATUS_PORT="$port"
   rm -f "$STATUS_PIDFILE"
-  "$PYTHON_BIN" "$status_dir/server.py" "$STATUS_FILE" "$LOG_FILE" "$STATUS_PORT" >/dev/null 2>&1 &
+  # 脚本 trap '' TERM 之后子进程会继承 SIG_IGN —— 否则进度页永远杀不掉、:80 一直被占。
+  # 用子 shell 把信号重置为默认再 exec：python 拿到默认 SIGTERM，kill 就能杀。
+  ( trap - HUP INT TERM PIPE QUIT; exec "$PYTHON_BIN" "$status_dir/server.py" "$STATUS_FILE" "$LOG_FILE" "$STATUS_PORT" ) >/dev/null 2>&1 &
   echo $! > "$STATUS_PIDFILE"
   STATUS_ENABLED=1
   log "部署进度页已上线: http://${DISPLAY_IP}:${STATUS_PORT}/"
 }
 
 stop_status_server() {
-  [ -f "$STATUS_PIDFILE" ] && kill "$(cat "$STATUS_PIDFILE")" 2>/dev/null || true
+  [ -f "$STATUS_PIDFILE" ] || { STATUS_ENABLED=0; return 0; }
+  local old_pid i
+  old_pid=$(cat "$STATUS_PIDFILE" 2>/dev/null || true)
   rm -f "$STATUS_PIDFILE"
+  if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+    kill "$old_pid" 2>/dev/null || true          # TERM（新进度页已重置信号，默认可杀）
+    for i in $(seq 1 12); do                       # 最多等 ~3 秒让它死透
+      kill -0 "$old_pid" 2>/dev/null || break
+      sleep 0.25
+    done
+    if kill -0 "$old_pid" 2>/dev/null; then
+      kill -9 "$old_pid" 2>/dev/null || true       # 老进程（继承 SIG_IGN）只能 KILL
+      for i in $(seq 1 5); do
+        kill -0 "$old_pid" 2>/dev/null || break
+        sleep 0.2
+      done
+    fi
+  fi
   STATUS_ENABLED=0
+}
+
+# 上一次运行遗留的进度页：pidfile 可能已被覆盖，光靠它找不到。按命令行特征扫一遍（只杀我们生成的 server.py）
+sweep_stale_status_pages() {
+  [ "$DRY_RUN" = "1" ] && return 0
+  command -v pgrep >/dev/null 2>&1 || return 0
+  local pid
+  pgrep -f 'myblog-status\.[A-Za-z0-9]*/server\.py' 2>/dev/null | while read -r pid; do
+    [ -n "$pid" ] && [ "$pid" != "$$" ] && kill -9 "$pid" 2>/dev/null || true
+  done
 }
 
 # ============================================================
@@ -681,10 +728,12 @@ if [ -f "$STATUS_PIDFILE" ] && [ "$DRY_RUN" != "1" ]; then
   if [ -n "$old_pid" ] && ps -p "$old_pid" -o args= 2>/dev/null | grep -q 'server.py'; then
     warn "检测到上一次安装残留的进度页（PID $old_pid），已停止"
     kill "$old_pid" 2>/dev/null || true
-    rm -f "$STATUS_PIDFILE"
     sleep 0.5
+    kill -9 "$old_pid" 2>/dev/null || true
+    rm -f "$STATUS_PIDFILE"
   fi
 fi
+sweep_stale_status_pages   # 连 pidfile 都一并失效的僵尸也要清掉，:80 才能腾出来
 
 check_ports() {
   local in_use=0
@@ -1079,7 +1128,9 @@ if [ "$DRY_RUN" != "1" ]; then
       STATUS_PORT=8088
       export STATUS_PORT
       start_status_server >/dev/null 2>&1 || true
-      die "Caddy 启动失败——上面是 journal 原文，按其中原因处理后重跑（可安全重跑）"
+      CADDY_ERR=$(journal_caddy_err)
+      [ -n "$CADDY_ERR" ] && step "$CURRENT_STEP" failed "$CADDY_ERR"
+      die "Caddy 启动失败${CADDY_ERR:+：$CADDY_ERR}"
     fi
   fi
   ok "Caddy 已启动"
@@ -1113,7 +1164,8 @@ if [ "$DRY_RUN" != "1" ]; then
     step verify done "证书已签发，博客可访问"
   else
     CERT_STATE="failed"
-    CERT_DETAIL="约 5 分钟仍未签发；已按 Let's Encrypt → BuyPass${ZEROSSL_EAB_KID:+ → ZeroSSL} 自动回退仍失败"
+    JERR=$(journal_caddy_err)
+    CERT_DETAIL="约 5 分钟仍未签发；已按 Let's Encrypt → BuyPass${ZEROSSL_EAB_KID:+ → ZeroSSL} 自动回退仍失败${JERR:+。Caddy 最后报错：$JERR}"
     warn "HTTPS 证书暂未就绪——服务照常运行，Caddy 会持续在后台自动重试（不需要重装）"
     warn "常见原因：1) Let's Encrypt 限流（同名 5 张/周、同注册域名 50 张/周；nip.io 是多人共用的解析服务，重装多次很容易撞上） 2) 80/443 未对公网开放（云安全组/防火墙） 3) DNS 未指向本机 4) 当前网络连不上 CA 服务器"
     warn "排查：journalctl -u caddy -n 80 --no-pager"
