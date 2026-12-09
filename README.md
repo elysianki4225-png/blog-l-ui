@@ -54,7 +54,10 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
   - 每次发布/更新可**自动把文章备份推送到 TG**（可关）
   - 一键「下载备份 JSON / 发送到 TG」
   - ≤ 20MB 走 Bot API 落 TG；> 20MB 自动切成 16MB 分片落 TG（单文件最大 2GB），访客按需拉取分片 Range 流式重组、全程不落盘（无需额外配置）
-- **网络出口（Telegram 代理 / 可选 Xray，默认关闭）**：Telegram Bot API 被阻断时，可在「设置 → 网络与代理」给机器人单独设置 **SOCKS5 / SOCKS5H / HTTP / HTTPS** 代理（`socks5h://127.0.0.1:10808`、`http://user:pass@host:port`），只影响本站发出的 Telegram 请求（上传媒体、备份、测试连接），不影响访客访问；留空就是直连，行为和以前完全一致。若当地网络受限，还可以**按需安装 Xray**（默认**不安装**、不联网、不占磁盘）：面板里下载安装 → 粘贴自己的 `vless / vmess / trojan / ss` 节点链接 → 启动 → 一键「让 Telegram 走本机 Xray」；只监听 `127.0.0.1`，不对外提供服务，随时可「卸载」把程序和配置一起删干净。安装前必须勾选免责声明。
+- **网络出口（Telegram 代理 / 可选 Xray，默认关闭）**：Telegram Bot API 被阻断时，可在「设置 → 网络与代理」给机器人单独设置 **SOCKS5 / SOCKS5H / HTTP / HTTPS** 代理（`socks5h://127.0.0.1:10808`、`http://user:pass@host:port`），只影响本站发出的 Telegram 请求（上传媒体、备份、测试连接），不影响访客访问；留空就是直连，行为和以前完全一致。若当地网络受限，还可以**按需安装 Xray**（默认**不安装**、不联网、不占磁盘）：面板里下载**官方 latest 版**（可填镜像地址，面板会显示「已安装版本 / 官方最新版」，随时可点「更新到最新版」）→ 粘贴自己的节点 → 启动 → 一键「让 Telegram 走本机 Xray」；只监听 `127.0.0.1`，不对外提供服务，随时可「卸载」把程序和配置一起删干净。安装前必须勾选免责声明。
+  - **节点支持**：`vless://`、`vmess://`、`trojan://`、`ss://`（SIP002 / 2022）、`socks://`、`http(s)://`、`hysteria2://`（`hy2://`）、`wireguard://` 分享链接；也可以直接粘贴 Xray 的 **outbound JSON**（自定义 MASQUE 等高级协议）。
+  - **传输与安全**：RAW、WebSocket、gRPC、HTTPUpgrade、XHTTP（含 splithttp）、mKCP，TLS / REALITY / 无加密，VLESS 的 `flow`（XTLS Vision）与 VLESS Encryption、gRPC multiMode、mKCP seed、hysteria2 认证等参数都会从链接里读出来；QUIC / 旧 h2 这类新版 Xray 已移除的传输会明确提示改用 XHTTP。
+  - 生成配置后会先跑 `xray run -test` 自检，配置不合法直接拒绝导入，不会把坏配置写进运行目录。
   > ⚠️ **免责声明**：代理 / Xray 只用于在 Telegram 机器人 API 或部分网络被阻断时恢复你自己的正常访问。在部分国家和地区，使用代理、VPN 或类似工具可能**违反当地法律**或被限制；是否使用完全由你决定并自行承担全部后果。本项目不提供任何节点、不代理任何第三方流量，也不对因此产生的任何责任负责。
 - **IP 安全中心**（隐私优先）：
   - 访客 IP **脱敏展示**（IPv4 仅显示前两段如 `203.0.*.*`，IPv6 同理），外加每日轮换的匿名访客标记

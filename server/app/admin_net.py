@@ -136,6 +136,7 @@ async def xray_status(request: Request):
     st = _xray_call(xray.status)
     st["disclaimer"] = DISCLAIMER
     st["tg_proxy_masked"] = mask_proxy_url(s["tg_proxy_url"] or "")
+    st["supported_links"] = list(xray.SUPPORTED_LINKS)
     st["tg_uses_xray"] = (s["tg_proxy_url"] or "").strip() in (
         f"socks5h://127.0.0.1:{st['socks_port']}", f"socks5://127.0.0.1:{st['socks_port']}",
         f"http://127.0.0.1:{st['http_port']}",
@@ -159,6 +160,20 @@ async def xray_install(payload: XrayInstallPayload, request: Request):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"安装失败：{e}")
+
+
+@router.post("/xray/update")
+async def xray_update(payload: XrayConfirmPayload, request: Request):
+    """把已安装的 Xray 更新到官方最新版（沿用设置里的下载地址）。"""
+    common.require_full_admin(request)
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail="更新前请确认：会短暂停止代理，下载完成后自动恢复")
+    try:
+        return await xray.install("")
+    except xray.XrayError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"更新失败：{e}")
 
 
 @router.post("/xray/node")

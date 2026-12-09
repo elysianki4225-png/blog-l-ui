@@ -454,15 +454,20 @@
                   </div>
                   <label class="xray-agree"><input type="checkbox" id="xrayAgree"> 我已阅读并理解上面的免责声明，确认在我所在地区使用代理是合法的，一切后果由我自己承担</label>
                   <div class="editor-actions" style="margin-top:10px">
-                    <button class="btn btn-tonal btn-sm" id="xrayInstallBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>下载并安装 Xray</button>
+                    <button class="btn btn-tonal btn-sm" id="xrayInstallBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>下载并安装 Xray（官方 latest）</button>
+                    <span class="field-hint" id="xrayLatestHint"></span>
                   </div>
                 </div>
 
                 <div id="xrayNodeBox" hidden>
+                  <div class="xray-version-row">
+                    <span id="xrayVersionText">版本：–</span>
+                    <button class="btn btn-text btn-sm" id="xrayUpdateBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>更新到最新版</button>
+                  </div>
                   <div class="field" style="margin-bottom:10px">
                     <label for="xrayNodeLink">节点链接 <span style="opacity:.6">（vless / vmess / trojan / ss 分享链接）</span></label>
-                    <div class="field-box"><textarea id="xrayNodeLink" rows="3" placeholder="vless://…&#10;vmess://…&#10;trojan://…&#10;ss://…" spellcheck="false"></textarea></div>
-                    <span class="field-hint">只在本机 <b>127.0.0.1</b> 上开 SOCKS / HTTP 入站，不对外提供服务。节点由你自己提供，本项目不附带任何节点。</span>
+                    <div class="field-box"><textarea id="xrayNodeLink" rows="4" placeholder="vless://…&#10;vmess://…&#10;trojan://…&#10;ss://…&#10;hysteria2://… / wireguard://…&#10;或直接粘贴 outbound JSON" spellcheck="false"></textarea></div>
+                    <span class="field-hint">支持 <b>vless / vmess / trojan / ss / socks / http(s) / hysteria2 / wireguard</b> 分享链接（含 RAW、WebSocket、gRPC、HTTPUpgrade、XHTTP、mKCP、REALITY、TLS），也可以直接粘贴 Xray 的 <b>outbound JSON</b>（MASQUE 等高级写法）。只在本机 <b>127.0.0.1</b> 上开 SOCKS / HTTP 入站，不对外提供服务；节点由你自己提供，本项目不附带任何节点。</span>
                   </div>
                   <div class="xray-ports">
                     <label>SOCKS 端口 <input id="xraySocksPort" type="number" min="1024" max="65535" value="10808"></label>

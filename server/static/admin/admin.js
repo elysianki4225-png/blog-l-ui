@@ -1958,6 +1958,16 @@ $('#passkeyResetBtn')?.addEventListener('click', async () => {
    ============================================================ */
 const netState = { proxyMask: '', xray: null };
 
+function verNewer(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
 function netInputUrl() {
   const v = ($('#tgProxyUrl')?.value || '').trim();
   return v === netState.proxyMask ? '' : v; // 密码打码的回显不算修改
@@ -1979,9 +1989,25 @@ function renderXrayStatus(st) {
   }
   $('#xrayInstallBox').hidden = !!st.installed;
   $('#xrayNodeBox').hidden = !st.installed;
+  const latestHint = st.latest ? `当前官方最新：v${st.latest}` : '当前官方最新：安装时取 GitHub latest（也可以填镜像地址）';
+  if ($('#xrayLatestHint')) $('#xrayLatestHint').textContent = latestHint;
+  if (st.installed && $('#xrayVersionText')) {
+    const ver = st.version ? 'v' + st.version : '版本未知';
+    const canUpdate = !!(st.latest && (st.update_available || verNewer(st.latest, st.version)));
+    const tail = st.latest
+      ? (canUpdate ? ` · 可更新到 v${st.latest}` : ` · 已是最新（v${st.latest}）`)
+      : '';
+    $('#xrayVersionText').textContent = `版本：${ver}${tail}`;
+  }
+  if ($('#xrayUpdateBtn')) {
+    const btn = $('#xrayUpdateBtn');
+    btn.disabled = !st.installed;
+    btn.title = st.latest ? `重新下载官方 latest（v${st.latest}）` : '重新下载官方 latest';
+  }
   if (st.installed) {
     if (st.node && st.node.protocol) {
-      $('#xrayNodeHint').textContent = `当前节点：${st.node.name || ''} ${st.node.protocol} ${st.node.host}:${st.node.port}${st.tg_uses_xray ? ' · Telegram 正在走它' : ''}`;
+      const extra = [st.node.transport, st.node.security].filter(Boolean).join(' · ');
+      $('#xrayNodeHint').textContent = `当前节点：${st.node.name || ''} ${st.node.protocol}${extra ? '（' + extra + '）' : ''} ${st.node.host}:${st.node.port}${st.tg_uses_xray ? ' · Telegram 正在走它' : ''}`;
     } else {
       $('#xrayNodeHint').textContent = '已安装，把一条节点链接贴到上面即可生成配置。';
     }
@@ -2092,6 +2118,21 @@ if ($('#xrayStopBtn')) {
   $('#xrayStopBtn').addEventListener('click', () => netAction($('#xrayStopBtn'), async () => {
     await api('/api/admin/xray/stop', { method: 'POST', body: {} });
     snack('Xray 已停止');
+    await loadNet();
+  }));
+}
+
+if ($('#xrayUpdateBtn')) {
+  $('#xrayUpdateBtn').addEventListener('click', () => netAction($('#xrayUpdateBtn'), async () => {
+    const ok = await confirmDialog({
+      title: '更新 Xray',
+      bodyHTML: '会从官方 latest 重新下载并替换当前版本；如果代理正在运行，会先短暂停止，装好后自动拉起。途中失败的话旧版本不会被删除。确定更新？',
+      confirmLabel: '开始更新',
+    });
+    if (!ok) return;
+    snack('正在下载最新版 Xray…');
+    const r = await api('/api/admin/xray/update', { method: 'POST', body: { confirm: true }, timeout: 240000 });
+    snack(`已更新到 v${r.version || '最新版'}${r.latest ? '（官方 latest v' + r.latest + '）' : ''}`);
     await loadNet();
   }));
 }
