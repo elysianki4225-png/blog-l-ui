@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="我的博客 —— 简单纯粹的个人博客，文章快速全文搜索">
-<meta name="theme-color" content="#6750A4" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
+<meta name="description" content="个人博客 · 文章全文搜索">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#202124" media="(prefers-color-scheme: dark)">
 <title>我的博客</title>
 <script>
 /* 首帧前先定主题（避免亮暗闪烁）：light / dark / system */
@@ -30,16 +30,24 @@
     <span class="brand-name" id="brandName">我的博客</span>
   </a>
   <div class="spacer"></div>
-  <button class="icon-btn" id="themeToggle" data-theme-toggle aria-haspopup="menu" aria-expanded="false" aria-label="主题：跟随设备（点击切换）"><span id="themeIcon" data-theme-icon></span></button>
+  <button class="icon-btn" id="themeToggle" data-theme-toggle aria-label="主题：跟随设备（点击切换）"><span id="themeIcon" data-theme-icon></span></button>
 </header>
 
 <main>
   <!-- ============ 首页视图 ============ -->
   <section id="viewHome">
     <div class="hero anim-fade-up">
-      <h1 id="heroTitle">我的博客</h1>
-      <p class="hero-sub">记录值得记录的事</p>
-      <div class="search-bar card" role="search">
+      <div class="profile-card glass">
+        <img class="profile-avatar" id="authorAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="64" height="64" decoding="async">
+        <div class="profile-meta">
+          <h1 class="profile-name" id="authorName">站长</h1>
+          <p class="profile-bio" id="authorBio">记录值得记录的事，也记录不想忘记的人。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="search-wrap">
+      <div class="search-bar glass" role="search">
         <span class="search-icon" data-icon="search"></span>
         <input type="search" id="searchInput" placeholder="搜索文章标题或内容…" aria-label="搜索文章" autocomplete="off" spellcheck="false">
         <button class="icon-btn" id="searchClear" aria-label="清空搜索" style="display:none"><span data-icon="close"></span></button>
@@ -56,34 +64,13 @@
         </div>
       </div>
       <aside class="home-aside" aria-label="站点侧边栏">
-        <section class="card author-card" aria-label="站长资料">
-          <div class="author-cover" aria-hidden="true"><span class="author-glow"></span></div>
-          <div class="author-main">
-            <img class="author-avatar" id="authorAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="96" height="96" loading="lazy" decoding="async">
-            <div class="author-text">
-              <h2 class="author-name" id="authorName">站长</h2>
-              <p class="author-bio" id="authorBio">记录值得记录的事，也记录不想忘记的人。</p>
-            </div>
-          </div>
-        </section>
-
-        <div class="card side-card side-stats-card">
+        <div class="card side-card side-stats-card glass">
           <h2 class="side-title"><span data-icon="chart" data-icon-class="sm"></span>站点统计</h2>
           <div class="side-stats">
             <div class="side-stat"><b id="statTotal">–</b><span>总访问量</span></div>
             <div class="side-stat"><b id="statToday">–</b><span>今日访问</span></div>
             <div class="side-stat"><b id="statPosts">–</b><span>文章总数</span></div>
           </div>
-        </div>
-
-        <div class="card side-card side-about">
-          <h2 class="side-title"><span data-icon="edit" data-icon-class="sm"></span>关于本站</h2>
-          <p class="side-text">自部署的个人博客：Markdown 写作并自动渲染，自动 HTTPS 签发；图片/视频经 Telegram Bot 存储、由本站中转分发，不暴露第三方链接。</p>
-        </div>
-
-        <div class="card side-card side-tip">
-          <h2 class="side-title"><span data-icon="search" data-icon-class="sm"></span>搜索提示</h2>
-          <p class="side-text">支持<strong>中文全文搜索</strong>：3 个字及以上关键词走 FTS5 trigram 毫秒级返回，短词自动回退模糊匹配。</p>
         </div>
       </aside>
     </div>
@@ -107,8 +94,7 @@
 </main>
 
 <footer class="site-footer">
-  <div><b id="footSiteName">我的博客</b> · 简单纯粹的个人博客</div>
-  <div class="foot-note">自部署 · Markdown · 全文搜索 · 自动 HTTPS</div>
+  <div><b id="footSiteName">我的博客</b></div>
 </footer>
 
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>

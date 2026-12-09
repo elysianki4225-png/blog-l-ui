@@ -63,7 +63,6 @@ function applySiteInfo(s) {
     document.title = s.site_title;
     setText('brandName', s.site_title);
     setText('footSiteName', s.site_title);
-    setText('heroTitle', s.site_title);
   }
   const author = s.author || {};
   const name = (author.name || '站长').trim() || '站长';
