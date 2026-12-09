@@ -45,13 +45,13 @@ def _from_payload(payload: SitePayload) -> site_config.SiteConfig:
 
 @router.get("/site")
 async def get_site(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     return site_config.snapshot()
 
 
 @router.get("/site/caddyfile")
 async def get_caddyfile(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     cfg = site_config.load()
     return Response(
         content=site_config.build_caddyfile(cfg),
@@ -62,7 +62,7 @@ async def get_caddyfile(request: Request):
 
 @router.put("/site")
 async def put_site(payload: SitePayload, request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     cfg = _from_payload(payload)
     errors = site_config.validate(cfg)
     if errors:
@@ -70,7 +70,7 @@ async def put_site(payload: SitePayload, request: Request):
     site_config.save(cfg)
     helper = site_config.helper_installed()
     if helper:
-        site_config.request_apply(common.require_full_admin(request).get("username", "admin"))
+        site_config.request_apply(common.require_cap(request, "site").get("username", "admin"))
     return {
         "ok": True,
         "saved": True,
@@ -89,14 +89,14 @@ class OriginCertPayload(BaseModel):
 
 @router.get("/site/origin-cert")
 async def get_origin_cert(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     return site_config.origin_cert_info()
 
 
 @router.post("/site/origin-cert")
 async def save_origin_cert(payload: OriginCertPayload, request: Request):
     """粘贴 Cloudflare Origin CA 证书 + 私钥（PEM），校验配对后落盘给 Caddy 用。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     try:
         info = site_config.save_origin_cert(payload.cert, payload.key)
     except ValueError as e:
@@ -107,7 +107,7 @@ async def save_origin_cert(payload: OriginCertPayload, request: Request):
 
 @router.delete("/site/origin-cert")
 async def delete_origin_cert(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     site_config.clear_origin_cert()
     cfg = site_config.load()
     detail = ""
@@ -118,7 +118,7 @@ async def delete_origin_cert(request: Request):
 
 @router.post("/site/apply")
 async def apply_site(request: Request):
-    admin = common.require_full_admin(request)
+    admin = common.require_cap(request, "site")
     cfg = site_config.load()
     errors = site_config.validate(cfg)
     if errors:
@@ -229,7 +229,7 @@ async def _check_public(host: str, cfg: site_config.SiteConfig) -> dict:
 @router.post("/site/test")
 async def test_site(payload: SitePayload, request: Request):
     """按当前表单（未保存也可以）做一次连通性体检：DNS、应用、TLS、Caddy 路由、公网。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     cfg = _from_payload(payload)
     errors = site_config.validate(cfg)
     if errors:

@@ -41,7 +41,7 @@ def _hosts() -> list[str]:
 
 @router.get("/cf/status")
 async def cf_status(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     cfg = site_config.load()
     token = _token()
     data = await cloudflare.status([cfg.blog_host, cfg.admin_host], token)
@@ -56,7 +56,7 @@ async def cf_status(request: Request):
 
 @router.get("/cf/token")
 async def cf_token_state(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     token = _token()
     return {"token_set": bool(token), "token_masked": cloudflare.mask(token)}
 
@@ -64,7 +64,7 @@ async def cf_token_state(request: Request):
 @router.put("/cf/token")
 async def cf_save_token(payload: TokenPayload, request: Request):
     """保存 Cloudflare API Token；verify=true 时先调 /user/tokens/verify。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     token = (payload.token or "").strip()
     if token:
         if not token.isascii() or len(token) < 20 or " " in token:
@@ -85,14 +85,14 @@ async def cf_save_token(payload: TokenPayload, request: Request):
 
 @router.delete("/cf/token")
 async def cf_clear_token(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     common.set_setting("cf_api_token", "")
     return {"ok": True, "token_set": False}
 
 
 @router.get("/cf/ip")
 async def cf_public_ip(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     ip = await cloudflare.detect_public_ip()
     return {"ok": bool(ip), "ip": ip,
             "detail": "" if ip else "探测不到公网 IP（服务器可能没有出网）；可以在下面手动填 IP 或 CNAME 目标"}
@@ -101,7 +101,7 @@ async def cf_public_ip(request: Request):
 @router.post("/cf/bind")
 async def cf_bind(payload: BindPayload, request: Request):
     """一键把两个域名指向本机并打开小黄云（可顺手把 Zone 的 SSL 设成 Full (strict)）。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "site")
     token = _token()
     if not token:
         raise HTTPException(status_code=400, detail="还没有保存 Cloudflare API Token，先在上面填好并验证")

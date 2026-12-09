@@ -10,6 +10,41 @@ from .config import DEV_MODE
 COOKIE_NAME = "myblog_session"
 MIN_PASSWORD_LEN = 8
 
+# ---------- 角色与权限 ----------
+# 四个等级：站长（admin）> 管理员（manager）> 编辑（editor）> 只读（viewer）。
+# 权限点按「功能域」划分，后端每个接口都要求对应的点；前端只负责把菜单藏起来，
+# 真正的拦截永远在服务端（直接调接口也会 403）。
+ROLE_LABELS = {
+    "admin": "站长",
+    "manager": "管理员",
+    "editor": "编辑",
+    "viewer": "只读",
+}
+ROLE_DESCRIPTIONS = {
+    "admin": "全部权限：账号与权限、站点、网络、备份都在这一级",
+    "manager": "日常运营全部权限（内容、外观、广告、安全、存储、站点、网络），不能管账号",
+    "editor": "只能管理文章与媒体：写、改、发布、上传、删除",
+    "viewer": "只读：能看概览、文章列表与媒体库，不能修改任何东西",
+}
+CAP_LABELS = {
+    "content": "内容（文章 / 媒体）",
+    "ip": "访问与 IP 封禁",
+    "settings": "站点设置",
+    "storage": "存储与备份",
+    "site": "域名与访问",
+    "network": "网络与代理",
+    "backup": "导出 / 导入 / 恢复",
+    "accounts": "账号与权限",
+}
+_ALL_CAPS = frozenset(CAP_LABELS)
+ROLE_CAPS = {
+    "admin": _ALL_CAPS,
+    "manager": _ALL_CAPS - {"accounts"},
+    "editor": frozenset({"content"}),
+    "viewer": frozenset(),
+}
+ROLES = tuple(ROLE_CAPS)
+
 
 def get_setting(key: str, default: str = "") -> str:
     with db.connect() as conn:
@@ -69,11 +104,11 @@ def session_cookie_secure() -> bool:
     return (CONFIG.get("https") and not DEV_MODE)
 
 
-def make_session(conn, user_id: int, ua: str, days: int = 7) -> tuple[str, str]:
+def make_session(conn, user_id: int, ua: str, days: int = 7, ip: str = "") -> tuple[str, str]:
     token, token_hash = security.new_session_token()
     conn.execute(
-        "INSERT INTO sessions(token_hash, user_id, created_at, expires_at, ua) VALUES (?, ?, ?, ?, ?)",
-        (token_hash, user_id, security.iso_now(), security.iso_in(days=days), ua[:200]),
+        "INSERT INTO sessions(token_hash, user_id, created_at, expires_at, ua, ip) VALUES (?, ?, ?, ?, ?, ?)",
+        (token_hash, user_id, security.iso_now(), security.iso_in(days=days), ua[:200], (ip or "")[:64]),
     )
     return token, token_hash
 
@@ -99,21 +134,36 @@ def current_admin(request: Request) -> dict:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (th,))
             conn.commit()
         raise HTTPException(status_code=401, detail="会话已过期，请重新登录")
-    return {"id": row["id"], "username": row["username"], "role": row["role"]}
+    role = row["role"] if row["role"] in ROLE_CAPS else "viewer"
+    return {"id": row["id"], "username": row["username"], "role": role, "caps": sorted(ROLE_CAPS[role])}
+
+
+def caps_of(user: dict) -> frozenset:
+    role = (user or {}).get("role", "")
+    return ROLE_CAPS.get(role, frozenset())
+
+
+def has_cap(user: dict, cap: str) -> bool:
+    return cap in caps_of(user)
+
+
+def require_cap(request: Request, *caps: str) -> dict:
+    """要求当前账号至少拥有其中任意一个权限点；返回用户（含 caps）。"""
+    user = current_admin(request)
+    owned = caps_of(user)
+    if caps and not any(c in owned for c in caps):
+        raise HTTPException(status_code=403, detail="权限不足：这个功能需要更高等级的管理员账号")
+    return user
 
 
 def require_admin(request: Request) -> dict:
-    user = current_admin(request)
-    if user["role"] not in ("admin", "editor"):
-        raise HTTPException(status_code=403, detail="权限不足")
-    return user
+    """任何已登录后台的账号（含只读）。写操作必须再加 require_cap。"""
+    return current_admin(request)
 
 
 def require_full_admin(request: Request) -> dict:
-    user = current_admin(request)
-    if user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="该操作需要完整管理员权限")
-    return user
+    """需要账号管理权限（等价于站长）。保留旧名字，避免漏改的接口默认放宽。"""
+    return require_cap(request, "accounts")
 
 
 def mask_token(token: str) -> str:

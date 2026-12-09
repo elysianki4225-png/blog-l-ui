@@ -129,11 +129,13 @@ function enterApp(user) {
   $('#navUsername').textContent = user.username;
   $('#navRole').textContent = user.role === 'admin' ? '完整管理员' : '编辑';
   $('#navAvatar').textContent = (user.username || '管').trim().charAt(0).toUpperCase();
-  const isAdmin = user.role === 'admin';
-  $$('.nav-admin-only').forEach(el => { el.style.display = isAdmin ? '' : 'none'; });
+  myCaps = new Set(user.caps || (user.role === 'admin' ? ['content', 'ip', 'settings', 'storage', 'site', 'network', 'backup', 'accounts'] : ['content']));
+  $('#navRole').textContent = user.role_label || ROLE_LABELS[user.role] || '管理员';
+  applyRoleUI();
   activatePage('dashboard');
   loadDashboard();
   // 若上次浏览器关闭时迁移正在进行，服务器仍在跑——这里恢复进度浮层
+  if (!myCaps.has('storage')) return;
   api('/api/admin/storage/migrate/status').then(st => {
     if (st && st.state === 'running') {
       openMigrateOverlay(st.direction);
@@ -145,23 +147,69 @@ function enterApp(user) {
 }
 
 /* ---------- 导航 ---------- */
-const pageTitles = { dashboard: '概览', posts: '文章管理', editor: '写文章', media: '媒体库', ip: '访问与 IP', accounts: '账号管理', settings: '设置' };
+const pageTitles = {
+  dashboard: '概览', posts: '文章管理', editor: '写文章', media: '媒体库',
+  ip: '访问与 IP', accounts: '账号与权限', settings: '设置',
+};
+const paneTitles = {
+  appearance: '外观与资料', site: '站点与访问', ads: '广告与备案',
+  security: '安全与登录', storage: '存储与备份', network: '网络与代理',
+};
+// 左侧菜单 → 页面；带面板的菜单都落在 settings 页里，用 data-pane 切换卡片
+const NAV_PAGE = {
+  dashboard: 'dashboard', posts: 'posts', media: 'media', ip: 'ip', accounts: 'accounts',
+  appearance: 'settings', site: 'settings', ads: 'settings',
+  security: 'settings', storage: 'settings', network: 'settings',
+};
+const NAV_PANE = {
+  appearance: 'appearance', site: 'site', ads: 'ads',
+  security: 'security', storage: 'storage', network: 'network',
+};
 let currentPage = 'dashboard';
+let currentPane = 'appearance';
+let myCaps = new Set();
+
+function applyPane(pane) {
+  if (pane) currentPane = pane;
+  $$('.settings-grid .card[data-pane]').forEach((card) => {
+    card.hidden = card.dataset.pane !== currentPane;
+  });
+}
+
 function activatePage(name) {
-  currentPage = name;
-  $$('.admin-page').forEach(p => p.classList.toggle('active', p.dataset.page === name));
+  const page = NAV_PAGE[name] || name;
+  currentPage = page;
+  $$('.admin-page').forEach(p => p.classList.toggle('active', p.dataset.page === page));
   $$('.nav-item[data-nav]').forEach(n => n.classList.toggle('active', n.dataset.nav === name));
-  $('#pageTitle').textContent = pageTitles[name] || '管理后台';
+  if (page === 'settings') {
+    applyPane(NAV_PANE[name] || currentPane);
+    $('#pageTitle').textContent = paneTitles[currentPane] || '设置';
+  } else {
+    $('#pageTitle').textContent = pageTitles[page] || '管理后台';
+  }
   closeMobileNav();
-  if (name === 'media') loadMedia(1);
-  if (name === 'ip') { loadVisits(1); loadBlocks(); }
-  if (name === 'accounts') loadAccounts();
-  if (name === 'settings') loadSettings();
-  if (name === 'posts') loadPosts(true);
+  if (page === 'media') loadMedia(1);
+  if (page === 'ip') { loadVisits(1); loadBlocks(); }
+  if (page === 'accounts') loadAccounts();
+  if (page === 'settings') {
+    loadSettings();
+    if (currentPane === 'storage') loadStorageInfo();
+    if (currentPane === 'security') { loadSessions(); loadAudit(); }
+  }
+  if (page === 'posts') loadPosts(true);
   window.scrollTo(0, 0);
 }
 $$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', () => activatePage(btn.dataset.nav)));
-$('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('settings'));
+$('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('storage'));
+
+/* ---------- 权限：菜单 / 按钮按账号等级显示（真正的拦截在服务端） ---------- */
+const ROLE_LABELS = { admin: '站长', manager: '管理员', editor: '编辑', viewer: '只读' };
+function applyRoleUI() {
+  $$('.nav-item[data-cap]').forEach((el) => { el.hidden = !myCaps.has(el.dataset.cap); });
+  $$('.nav-admin-only').forEach((el) => { el.hidden = !myCaps.has('accounts'); });
+  $$('[data-needs-cap]').forEach((el) => { el.hidden = !myCaps.has(el.dataset.needsCap); });
+  document.body.classList.toggle('role-viewer', myCaps.size === 0);
+}
 
 const MOBILE_NAV_QUERY = window.matchMedia ? window.matchMedia('(max-width: 1080px)') : null;
 function mobileNavOpen() { return $('#sidenav').classList.contains('open'); }
@@ -315,9 +363,9 @@ function renderPostsTable(items) {
       <td>${fmtNum(p.view_count)}</td>
       <td>${esc(fmtDateTime(p.updated_at))}</td>
       <td>
-        <button class="icon-btn small" data-action="edit" title="编辑" aria-label="编辑">${icon('edit', 'sm')}</button>
-        <button class="icon-btn small" data-action="toggle" title="${p.status === 'published' ? '转为草稿' : '发布'}" aria-label="${p.status === 'published' ? '转为草稿' : '发布'}">${icon(p.status === 'published' ? 'archive' : 'send', 'sm')}</button>
-        <button class="icon-btn small danger" data-action="delete" title="删除" aria-label="删除">${icon('trash', 'sm')}</button>
+        <button class="icon-btn small needs-content" data-action="edit" title="编辑" aria-label="编辑">${icon('edit', 'sm')}</button>
+        <button class="icon-btn small needs-content" data-action="toggle" title="${p.status === 'published' ? '转为草稿' : '发布'}" aria-label="${p.status === 'published' ? '转为草稿' : '发布'}">${icon(p.status === 'published' ? 'archive' : 'send', 'sm')}</button>
+        <button class="icon-btn small danger needs-content" data-action="delete" title="删除" aria-label="删除">${icon('trash', 'sm')}</button>
       </td>
     </tr>`).join('');
 }
@@ -585,7 +633,7 @@ async function loadMedia(page) {
         ${thumb}
         <div class="media-meta">
           <div class="name" title="${esc(m.filename)}">${esc(m.filename)}</div>
-          <div class="sub"><span>${fmtBytes(m.size)}</span><span class="storage-tag ${m.storage === 'local' ? 'local' : ''}">${m.storage === 'telegram' ? 'TG' : '磁盘'}</span><button class="icon-btn small danger" data-media-delete aria-label="删除">${icon('trash', 'sm')}</button></div>
+          <div class="sub"><span>${fmtBytes(m.size)}</span><span class="storage-tag ${m.storage === 'local' ? 'local' : ''}">${m.storage === 'telegram' ? 'TG' : '磁盘'}</span><button class="icon-btn small danger needs-content" data-media-delete aria-label="删除">${icon('trash', 'sm')}</button></div>
         </div>
       </div>`;
     }).join('');
@@ -755,7 +803,12 @@ async function loadAccounts() {
       <tr>
         <td><input type="checkbox" class="js-row-check" value="${u.id}" aria-label="选择 ${esc(u.username)}"></td>
         <td><b>${esc(u.username)}</b></td>
-        <td><span class="role-pill ${u.role === 'admin' ? 'admin' : ''}">${u.role === 'admin' ? '完整管理员' : '编辑'}</span></td>
+        <td><select class="role-select ${u.role === 'admin' ? 'admin' : ''}" data-acc="role" data-id="${u.id}" aria-label="${esc(u.username)} 的角色">
+          <option value="admin"${u.role === 'admin' ? ' selected' : ''}>站长（全部权限）</option>
+          <option value="manager"${u.role === 'manager' ? ' selected' : ''}>管理员（不管账号）</option>
+          <option value="editor"${u.role === 'editor' ? ' selected' : ''}>编辑（只管内容）</option>
+          <option value="viewer"${u.role === 'viewer' ? ' selected' : ''}>只读</option>
+        </select></td>
         <td><span class="status-dot ${u.disabled ? 'off' : ''}">${u.disabled ? '已禁用' : '正常'}</span></td>
         <td class="mono">${esc(String(u.created_at).replace('T', ' ').slice(0, 16))}</td>
         <td>
@@ -771,7 +824,16 @@ function updateBulkBar() {
   $('#bulkCount').textContent = `已选 ${selectedAccounts.size} 项`;
   $('#bulkBar').classList.toggle('show', selectedAccounts.size > 0);
 }
-$('#accountsTbody').addEventListener('change', (e) => {
+$('#accountsTbody').addEventListener('change', async (e) => {
+  const sel = e.target.closest('.role-select');
+  if (sel) {
+    try {
+      await api(`/api/admin/accounts/${sel.dataset.id}`, { method: 'PUT', body: { role: sel.value } });
+      snack('角色已更新');
+      loadAccounts();
+    } catch (err) { snack(err.message); loadAccounts(); }
+    return;
+  }
   const box = e.target.closest('.js-row-check');
   if (!box) return;
   const id = Number(box.value);
@@ -842,9 +904,12 @@ $('#createAccountBtn').addEventListener('click', () => {
       <div class="field-box"><input id="naPass" type="text" placeholder="至少 8 位" autocomplete="off"></div></div>
     <div class="field"><label for="naRole">角色</label>
       <div class="field-box"><select id="naRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
-        <option value="editor">编辑（仅内容）</option>
-        <option value="admin">完整管理员</option>
-      </select></div></div>
+        <option value="editor">编辑（只管文章与媒体）</option>
+        <option value="manager">管理员（除账号外全部）</option>
+        <option value="viewer">只读（只能看）</option>
+        <option value="admin">站长（全部权限）</option>
+      </select></div>
+      <span class="field-hint">想少给权限就选「编辑 / 只读」；「管理员」能改设置但动不了账号。</span></div>
     <div class="dialog-actions">
       <button class="btn btn-text" data-cancel>取消</button>
       <button class="btn btn-filled" data-ok>创建</button>
@@ -872,8 +937,10 @@ $('#bulkCreateBtn').addEventListener('click', () => {
     <textarea id="bulkUsersText" rows="9" spellcheck="false" style="width:100%;margin-top:12px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:12px 14px;background:var(--md-surface-container-low);outline:none;font-family:var(--mono);font-size:12px" placeholder="editor01&#10;editor02&#10;ops03:自定义密码123&#10;# 注释行忽略"></textarea>
     <div class="field" style="margin-top:12px"><label for="bulkRole">角色</label>
       <div class="field-box"><select id="bulkRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
-        <option value="editor">编辑（仅内容）</option>
-        <option value="admin">完整管理员</option>
+        <option value="editor">编辑（只管文章与媒体）</option>
+        <option value="manager">管理员（除账号外全部）</option>
+        <option value="viewer">只读（只能看）</option>
+        <option value="admin">站长（全部权限）</option>
       </select></div></div>
     <div class="dialog-actions">
       <button class="btn btn-text" data-cancel>取消</button>
@@ -906,6 +973,13 @@ async function loadSettings() {
     $('#autoBackupSwitch').checked = !!s.auto_backup;
     $('#autoBlockSwitch').checked = !!s.auto_block;
     $('#siteTitle').value = s.site_title || '我的博客';
+    if ($('#adsEnabled')) $('#adsEnabled').checked = !!s.ads_enabled;
+    if ($('#adsSlotTop')) $('#adsSlotTop').value = s.ads_slot_top || '';
+    if ($('#adsSlotPost')) $('#adsSlotPost').value = s.ads_slot_post || '';
+    if ($('#adsScript')) $('#adsScript').value = s.ads_script || '';
+    if ($('#adblockBlock')) $('#adblockBlock').checked = !!s.adblock_block;
+    if ($('#icpEnabled')) $('#icpEnabled').checked = !!s.icp_enabled;
+    if ($('#icpNumber')) $('#icpNumber').value = s.icp_number || '';
     applyProfileForm(s);
     $('#infoBlogHost').textContent = s.blog_host || '（当前由安装脚本写入的域名生效）';
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
@@ -935,7 +1009,7 @@ async function loadStorageInfo() {
   } catch (e) { /* editor/非完整管理员：静默 */ }
 }
 
-$('#mediaManageStorageBtn')?.addEventListener('click', () => activatePage('settings'));
+$('#mediaManageStorageBtn')?.addEventListener('click', () => activatePage('storage'));
 $('#storageSaveBtn').addEventListener('click', async () => {
   const pref = ($('input[name="mediaStoragePref"]:checked') || {}).value || 'auto';
   try {
@@ -1051,7 +1125,7 @@ async function startMigration(direction) {
         <button class="btn btn-filled" id="noPlanSettingsBtn">去设置绑定</button>
       </div>`);
     box.querySelector('#noPlanCancelBtn').addEventListener('click', () => closeDialog(false));
-    box.querySelector('#noPlanSettingsBtn').addEventListener('click', () => { closeDialog(true); activatePage('settings'); setTimeout(() => $('#tgToken')?.focus(), 250); });
+    box.querySelector('#noPlanSettingsBtn').addEventListener('click', () => { closeDialog(true); activatePage('storage'); setTimeout(() => $('#tgToken')?.focus(), 250); });
     return;
   }
   const ok = await confirmDialog({
@@ -1100,7 +1174,7 @@ function maybePromptTgBinding() {
     box.querySelector('#tgBindGoBtn').addEventListener('click', () => {
       localStorage.setItem('myblog-tg-bind-asked', '1');
       closeDialog();
-      activatePage('settings');
+      activatePage('storage');
       setTimeout(() => $('#tgToken')?.focus(), 250);
     });
   }).catch(() => {});
@@ -1512,6 +1586,126 @@ if ($('#siteSaveBtn')) {
     } catch (e) { snack(e.message); }
     btn.disabled = false;
   });
+}
+
+/* ---------- 广告与备案 ---------- */
+async function saveAds() {
+  const btn = $('#adsSaveBtn');
+  if (btn) btn.disabled = true;
+  const hint = $('#adsHint');
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: {
+      verify: false,
+      ads_enabled: !!$('#adsEnabled').checked,
+      ads_slot_top: $('#adsSlotTop').value,
+      ads_slot_post: $('#adsSlotPost').value,
+      ads_script: $('#adsScript').value,
+      adblock_block: !!$('#adblockBlock').checked,
+    } });
+    if (hint) { hint.textContent = '已保存，刷新博客首页就能看到'; hint.style.color = ''; }
+    snack('广告设置已保存');
+  } catch (e) {
+    if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+    snack(e.message);
+  }
+  if (btn) btn.disabled = false;
+}
+$('#adsSaveBtn')?.addEventListener('click', saveAds);
+
+async function saveIcp() {
+  const btn = $('#icpSaveBtn');
+  if (btn) btn.disabled = true;
+  const hint = $('#icpHint');
+  const number = ($('#icpNumber').value || '').trim();
+  const enabled = !!$('#icpEnabled').checked;
+  if (enabled && !number) { snack('先填备案号再开启'); if (btn) btn.disabled = false; return; }
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: {
+      verify: false, icp_enabled: enabled, icp_number: number,
+    } });
+    if (hint) { hint.textContent = enabled ? '已保存，博客页脚会显示备案号' : '已关闭，页脚不再显示备案号'; hint.style.color = ''; }
+    snack('备案信息已保存');
+  } catch (e) {
+    if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+    snack(e.message);
+  }
+  if (btn) btn.disabled = false;
+}
+$('#icpSaveBtn')?.addEventListener('click', saveIcp);
+
+/* ---------- 登录设备 / 最近登录 ---------- */
+function deviceLabel(ua) {
+  const s = String(ua || '');
+  const browser = /Edg\//.test(s) ? 'Edge' : /Chrome\//.test(s) ? 'Chrome' : /Firefox\//.test(s) ? 'Firefox'
+    : /Safari\//.test(s) ? 'Safari' : /curl|python|httpx/i.test(s) ? '脚本 / 命令行' : '未知浏览器';
+  const os = /Android/.test(s) ? 'Android' : /iPhone|iPad|iOS/.test(s) ? 'iOS'
+    : /Windows/.test(s) ? 'Windows' : /Mac OS X/.test(s) ? 'macOS' : /Linux/.test(s) ? 'Linux' : '';
+  return os ? `${browser} · ${os}` : browser;
+}
+
+async function loadSessions() {
+  const box = $('#sessionsList');
+  if (!box) return;
+  try {
+    const d = await api('/api/admin/sessions');
+    const items = d.items || [];
+    if (!items.length) { box.innerHTML = '<p class="field-hint" style="margin:0">没有其它会话。</p>'; return; }
+    box.innerHTML = items.map((it) => `
+      <div class="session-row${it.current ? ' current' : ''}">
+        <div class="session-main">
+          <b>${esc(deviceLabel(it.ua))}${it.current ? '<span class="chip primary" style="margin-left:6px">当前设备</span>' : ''}</b>
+          <span class="field-hint">${esc(it.ip || '未知 IP')} · 登录于 ${esc(String(it.created_at).replace('T', ' ').slice(0, 16))} · 到期 ${esc(String(it.expires_at).replace('T', ' ').slice(0, 10))}</span>
+        </div>
+        ${it.current ? '' : `<button class="btn btn-text btn-sm" data-session-revoke="${it.id}" type="button">下线</button>`}
+      </div>`).join('');
+  } catch (e) {
+    box.innerHTML = `<p class="field-hint" style="margin:0">${esc(e.message)}</p>`;
+  }
+}
+$('#sessionsList')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-session-revoke]');
+  if (!btn) return;
+  const ok = await confirmDialog({ title: '下线这台设备', bodyHTML: '该设备会立即退出登录，确定？', confirmLabel: '下线', danger: true });
+  if (!ok) return;
+  try {
+    await api(`/api/admin/sessions/${btn.dataset.sessionRevoke}`, { method: 'DELETE' });
+    snack('已下线');
+    loadSessions();
+  } catch (err) { snack(err.message); }
+});
+$('#sessionsRefreshBtn')?.addEventListener('click', loadSessions);
+$('#sessionsRevokeOthersBtn')?.addEventListener('click', async () => {
+  const ok = await confirmDialog({
+    title: '下线其它所有设备',
+    bodyHTML: '除了当前浏览器，其它设备上的后台会话都会被清除（它们需要重新登录），确定？',
+    confirmLabel: '全部下线', danger: true,
+  });
+  if (!ok) return;
+  try {
+    const r = await api('/api/admin/sessions/revoke-others', { method: 'POST' });
+    snack(`已下线 ${r.removed} 个会话`);
+    loadSessions();
+  } catch (e) { snack(e.message); }
+});
+
+async function loadAudit() {
+  const box = $('#auditList');
+  if (!box) return;
+  try {
+    const d = await api('/api/admin/security/audit?limit=15');
+    const items = d.items || [];
+    if (!items.length) { box.innerHTML = '<p class="field-hint" style="margin:0">还没有登录记录。</p>'; return; }
+    box.innerHTML = items.map((it) => `
+      <div class="audit-row ${it.ok ? 'ok' : 'bad'}">
+        <span class="dot ${it.ok ? 'ok' : 'bad'}"></span>
+        <div class="audit-main">
+          <b>${it.ok ? '登录成功' : '登录失败'} · ${esc(it.username || '(空用户名)')}</b>
+          <span class="field-hint">${esc(String(it.ts).replace('T', ' ').slice(0, 19))} · ${esc(it.ip || '未知 IP')}${it.reason ? ' · ' + esc(it.reason) : ''}</span>
+        </div>
+      </div>`).join('');
+  } catch (e) {
+    box.innerHTML = `<p class="field-hint" style="margin:0">${esc(e.message)}</p>`;
+  }
 }
 
 /* ---------- Cloudflare 源站证书（Origin CA） ---------- */

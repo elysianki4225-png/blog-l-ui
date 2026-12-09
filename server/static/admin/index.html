@@ -115,10 +115,16 @@
     <button class="nav-item active" data-nav="dashboard"><span data-icon="grid"></span>概览</button>
     <button class="nav-item" data-nav="posts"><span data-icon="fileText"></span>文章</button>
     <button class="nav-item" data-nav="media"><span data-icon="image"></span>媒体库</button>
-    <div class="nav-label">运维与安全</div>
-    <button class="nav-item" data-nav="ip"><span data-icon="shield"></span>访问与 IP</button>
-    <button class="nav-item nav-admin-only" data-nav="accounts"><span data-icon="users"></span>账号管理</button>
-    <button class="nav-item nav-admin-only" data-nav="settings"><span data-icon="settings"></span>设置</button>
+    <div class="nav-label">外观与广告</div>
+    <button class="nav-item" data-cap="settings" data-nav="appearance"><span data-icon="user"></span>外观与资料</button>
+    <button class="nav-item" data-cap="settings" data-nav="ads"><span data-icon="megaphone"></span>广告与备案</button>
+    <div class="nav-label">站点与运维</div>
+    <button class="nav-item" data-cap="site" data-nav="site"><span data-icon="globe"></span>站点与访问</button>
+    <button class="nav-item" data-cap="settings" data-nav="security"><span data-icon="lock"></span>安全与登录</button>
+    <button class="nav-item" data-cap="settings" data-nav="storage"><span data-icon="database"></span>存储与备份</button>
+    <button class="nav-item" data-cap="network" data-nav="network"><span data-icon="server"></span>网络与代理</button>
+    <button class="nav-item" data-cap="ip" data-nav="ip"><span data-icon="shield"></span>访问与 IP</button>
+    <button class="nav-item" data-cap="accounts" data-nav="accounts"><span data-icon="users"></span>账号与权限</button>
     <div class="nav-spacer"></div>
     <div class="nav-user">
       <span class="avatar" id="navAvatar">管</span>
@@ -178,7 +184,7 @@
           <button class="filter-chip" data-status="published">已发布</button>
           <button class="filter-chip" data-status="draft">草稿</button>
           <div class="spacer"></div>
-          <button class="btn btn-filled" id="newPostBtn"><span data-icon="plus"></span>写新文章</button>
+          <button class="btn btn-filled" id="newPostBtn" data-needs-cap="content"><span data-icon="plus"></span>写新文章</button>
         </div>
         <div class="table-wrap">
           <table class="data">
@@ -266,7 +272,7 @@
         <div class="toolbar">
           <span class="chip" id="mediaCountChip">共 0 个文件</span>
           <div class="spacer"></div>
-          <button class="btn btn-filled" id="mediaUploadBtn"><span data-icon="upload"></span>上传媒体</button>
+          <button class="btn btn-filled" id="mediaUploadBtn" data-needs-cap="content"><span data-icon="upload"></span>上传媒体</button>
           <input type="file" id="mediaFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden multiple>
         </div>
         <div class="media-grid" id="mediaGrid"></div>
@@ -398,7 +404,7 @@
       <!-- ========== 设置 ========== -->
       <section class="admin-page" data-page="settings" aria-label="设置">
         <div class="settings-grid">
-          <div class="card panel">
+          <div class="card panel" data-pane="storage">
             <h2><span data-icon="send" data-icon-class="sm"></span>Telegram 机器人 · 存储绑定</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">绑定后，博客的图片/视频/文件都会落到 TG 存储会话（不占 VPS 磁盘）；「备份」可把全部文章 JSON 也推送到 TG。访客读取时由 VPS 中转，绝不暴露 t.me 链接。</p>
             <div class="tg-status"><span class="dot" id="tgDot"></span><span id="tgStatusText">未配置</span></div>
@@ -418,7 +424,7 @@
             </div>
           </div>
 
-          <div class="card panel net-card" id="netCard">
+          <div class="card panel net-card" id="netCard" data-pane="network">
             <h2><span data-icon="globe" data-icon-class="sm"></span>网络与代理（Telegram / Xray）</h2>
             <p class="net-intro">Telegram 机器人 API 被阻断时，可以给 Bot 单独设置代理。支持 <b>SOCKS5 / SOCKS5H / HTTP / HTTPS</b>；<b>不填就是直连</b>，和以前完全一样。</p>
 
@@ -489,7 +495,7 @@
             </details>
           </div>
 
-          <div class="card panel">
+          <div class="card panel" data-pane="storage">
             <h2><span data-icon="settings" data-icon-class="sm"></span>存储与缓存</h2>
             <div class="setting-row">
               <div class="lbl"><b>代理缓存容量</b><span>VPS 磁盘缓存上限（MB），LRU 自动淘汰最旧文件；设为 0 表示不缓存</span></div>
@@ -506,7 +512,7 @@
             <div class="editor-actions"><button class="btn btn-filled" id="generalSaveBtn"><span data-icon="save"></span>保存</button></div>
           </div>
 
-          <div class="card panel" id="storagePrefCard">
+          <div class="card panel" data-pane="storage" id="storagePrefCard">
             <h2><span data-icon="image" data-icon-class="sm"></span>媒体存储位置</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">选择新上传的媒体（图片/视频/文件）存到哪里；也支持把已有媒体<b>一键互相迁移</b>。迁移成功后<b>来源侧数据会被删除</b>（本地文件删除 / TG 消息尽力删除并汇报结果），失败的文件保留在来源侧。</p>
             <div class="storage-pref-list" role="radiogroup" aria-label="媒体存储位置">
@@ -536,7 +542,7 @@
             </div>
           </div>
 
-          <div class="card panel" id="profileCard">
+          <div class="card panel" data-pane="appearance" id="profileCard">
             <h2><span data-icon="user" data-icon-class="sm"></span>站长个人信息</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">显示在博客首页侧边栏（手机端顶部）。不填头像时自动使用内置的插画占位头像。</p>
             <div class="profile-editor">
@@ -610,7 +616,7 @@
             </div>
           </div>
 
-          <div class="card panel" id="siteCard">
+          <div class="card panel" data-pane="site" id="siteCard">
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点与访问</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
               博客域名和后台域名<b>各自独立</b>，改一个不会动另一个。支持套 Cloudflare 小黄云，也支持不套；端口可以改到别的值。
@@ -723,7 +729,7 @@
             </details>
           </div>
 
-          <div class="card panel" id="cfCard">
+          <div class="card panel" data-pane="site" id="cfCard">
             <h2><span data-icon="globe" data-icon-class="sm"></span>Cloudflare 域名绑定（小黄云）</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
               填一个 Cloudflare API Token，后台就能帮你把「博客域名 / 后台域名」指向这台服务器并打开小黄云，还能顺手把 Zone 的 SSL 设成 Full (strict)。
@@ -786,7 +792,7 @@
             <p class="field-hint" id="cfBindHint">绑定前会弹确认；只改上面「站点与访问」里那两个域名，成功后会顺手刷新站点测试结果。</p>
           </div>
 
-          <div class="card panel">
+          <div class="card panel" data-pane="site">
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点信息</h2>
             <div class="setting-row">
               <div class="lbl"><b>博客名称</b><span>显示在首页、页脚与浏览器标题</span></div>
@@ -799,7 +805,7 @@
             </div>
           </div>
 
-          <div class="card panel" id="tsCard">
+          <div class="card panel" data-pane="security" id="tsCard">
             <h2><span data-icon="shield" data-icon-class="sm"></span>人机验证与风控</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">
               Cloudflare Turnstile 是免费的「点一下就好」验证，不用做拼图。密钥在 Cloudflare 控制台
@@ -863,7 +869,7 @@
             <div class="editor-actions"><button class="btn btn-filled" id="tsSaveBtn"><span data-icon="save"></span>保存验证与风控设置</button></div>
           </div>
 
-          <div class="card panel">
+          <div class="card panel" data-pane="security">
             <h2><span data-icon="lock" data-icon-class="sm"></span>修改我的密码</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">仅修改当前登录账号的密码；修改后其他设备 / 浏览器会自动退出，当前会话保留。忘记密码可在服务器执行 <code class="mono">l-ui</code> →「修改管理员密码」重置。</p>
             <div class="field" style="margin-bottom:12px">
@@ -885,7 +891,7 @@
             </div>
           </div>
 
-          <div class="card panel" id="passkeyCard">
+          <div class="card panel" data-pane="security" id="passkeyCard">
             <h2><span data-icon="key" data-icon-class="sm"></span>安全密钥 · 免密登录</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">像 Google / 微软账号一样：用指纹、面容、Windows Hello 或 USB 安全钥匙登录，<b>手机和电脑都能用</b>；密钥不出你的设备，钓鱼网站也偷不走。注册后，登录页会出现「使用安全密钥登录」。</p>
             <div class="passkey-list" id="passkeyList"></div>
@@ -898,7 +904,7 @@
             <div class="field-hint">服务器只保存<b>公钥</b>和一个计数器，无法推算私钥；删除这里的记录即让该密钥失效。</div>
           </div>
 
-          <div class="card panel" id="backupCard">
+          <div class="card panel" data-pane="storage" id="backupCard">
             <h2><span data-icon="archive" data-icon-class="sm"></span>备份与数据</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
               导出<b>全站数据</b>：文章、媒体索引、站点设置、访问统计、IP 封禁。<b>不含</b>管理员密码、Telegram Token、Turnstile 密钥。
@@ -934,7 +940,7 @@
             <p class="field-hint" id="importHint">支持本仓库导出的 <code class="mono">myblog-backup-*.json</code>；导入会覆盖文章、媒体索引、封禁和统计，管理员账号与密码不会被动。</p>
           </div>
 
-          <div class="card panel" id="resetCard">
+          <div class="card panel" data-pane="storage" id="resetCard">
             <h2><span data-icon="refresh" data-icon-class="sm"></span>恢复默认设置</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
               只清站点配置，<b>不会动</b>管理员账号、文章、媒体和封禁记录。清掉后回到安装时的默认值。
@@ -948,6 +954,79 @@
               <button class="btn btn-outlined" id="resetBtn" type="button"><span data-icon="refresh"></span>恢复默认</button>
             </div>
           </div>
+          <div class="card panel" data-pane="ads" id="adsCard">
+            <h2><span data-icon="megaphone" data-icon-class="sm"></span>博客广告</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
+              自己写广告（任意 HTML）或接入第三方联盟（把对方的脚本贴进「全站第三方脚本」）。关掉总开关后前台一个广告都不加载，也不会留下空位。
+            </p>
+            <div class="setting-row">
+              <div class="lbl"><b>开启广告</b><span>关闭时前台完全不加载广告代码，也不会执行第三方脚本</span></div>
+              <label class="switch"><input type="checkbox" id="adsEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="field" style="margin:12px 0 10px">
+              <label for="adsSlotTop">列表页广告位（HTML）</label>
+              <div class="field-box"><textarea id="adsSlotTop" rows="4" maxlength="8000" spellcheck="false" placeholder="放在文章列表上方，例如：&#10;&lt;a href=&quot;https://…&quot;&gt;&lt;img src=&quot;/media/12&quot; alt=&quot;广告&quot;&gt;&lt;/a&gt;"></textarea></div>
+              <span class="field-hint">可以直接写 HTML（含 &lt;ins&gt; / &lt;iframe&gt; 等第三方广告位），也可以写 &lt;script&gt;，保存后会执行。</span>
+            </div>
+            <div class="field" style="margin:0 0 10px">
+              <label for="adsSlotPost">文章页广告位（HTML）</label>
+              <div class="field-box"><textarea id="adsSlotPost" rows="4" maxlength="8000" spellcheck="false" placeholder="放在文章正文下方"></textarea></div>
+            </div>
+            <div class="field" style="margin:0 0 12px">
+              <label for="adsScript">全站第三方脚本（可选）</label>
+              <div class="field-box"><textarea id="adsScript" rows="4" maxlength="8000" spellcheck="false" placeholder="例如 Google AdSense 的 &lt;script async src=&quot;…&quot;&gt;&lt;/script&gt;"></textarea></div>
+              <span class="field-hint">只在广告总开关打开时加载，只加载一次；粘整段 &lt;script&gt; 即可。</span>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><b>阻止广告拦截器</b><span>检测到访客装了 AdBlock / uBlock 时，用一层提示挡住内容，直到关闭或把本站加白名单</span></div>
+              <label class="switch"><input type="checkbox" id="adblockBlock"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="editor-actions" style="margin-top:12px">
+              <button class="btn btn-filled" id="adsSaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存广告设置</button>
+              <span class="field-hint" id="adsHint" style="margin:0"></span>
+            </div>
+          </div>
+
+          <div class="card panel" data-pane="ads" id="icpCard">
+            <h2><span data-icon="flag" data-icon-class="sm"></span>备案信息（中国大陆）</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
+              服务器在中国大陆时，按规定需要在页脚展示 ICP 备案号。开启并填好后，博客页脚会自动出现备案号，点击跳转工信部备案系统；关闭则完全不显示。
+            </p>
+            <div class="setting-row">
+              <div class="lbl"><b>显示备案号</b><span>只在首页 / 文章页的页脚展示，后台不显示</span></div>
+              <label class="switch"><input type="checkbox" id="icpEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="field" style="margin:12px 0 12px">
+              <label for="icpNumber">ICP 备案号</label>
+              <div class="field-box"><input id="icpNumber" type="text" maxlength="60" spellcheck="false" placeholder="京ICP备12345678号-1"></div>
+              <span class="field-hint">按工信部给的原文填写即可（含「-1」这类序号）。</span>
+            </div>
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-filled" id="icpSaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存备案信息</button>
+              <span class="field-hint" id="icpHint" style="margin:0"></span>
+            </div>
+          </div>
+
+          <div class="card panel" data-pane="security" id="sessionsCard">
+            <h2><span data-icon="monitor" data-icon-class="sm"></span>登录设备</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
+              这里列出当前账号还登录着的设备。发现不认识的设备就立刻下线，并顺手改一次密码。
+            </p>
+            <div id="sessionsList" class="session-list"></div>
+            <div class="editor-actions" style="margin-top:12px">
+              <button class="btn btn-outlined" id="sessionsRefreshBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>刷新</button>
+              <button class="btn btn-text" id="sessionsRevokeOthersBtn" type="button">下线其它所有设备</button>
+            </div>
+          </div>
+
+          <div class="card panel" data-pane="security" id="auditCard">
+            <h2><span data-icon="activity" data-icon-class="sm"></span>最近登录记录</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
+              含失败的尝试（撞库会在这里留下痕迹）。同一 IP + 账号连续失败 6 次会被自动锁 15 分钟。
+            </p>
+            <div id="auditList" class="audit-list"></div>
+          </div>
+
         </div>
       </section>
 

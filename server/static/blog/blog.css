@@ -165,7 +165,31 @@ body {
 }
 .pager-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--md-primary) 12%, transparent); color: var(--md-primary); }
 .pager-btn:disabled { opacity: .32; }
-.pager-num { min-width: 62px; text-align: center; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
+.pager-num { min-width: 54px; text-align: center; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .3px; color: var(--md-on-surface-variant); }
+.pager-pages { display: flex; align-items: center; gap: 2px; }
+.pager-page {
+  min-width: 34px; height: 34px; padding: 0 8px; border: none; border-radius: var(--r-full);
+  background: transparent; color: var(--md-on-surface-variant);
+  font: inherit; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+.pager-page:hover { background: color-mix(in srgb, var(--md-primary) 12%, transparent); color: var(--md-primary); }
+.pager-page.active { background: var(--md-primary); color: var(--md-on-primary); box-shadow: 0 2px 8px color-mix(in srgb, var(--md-primary) 32%, transparent); }
+.pager-gap { min-width: 20px; text-align: center; color: var(--md-on-surface-variant); opacity: .7; font-size: 12px; }
+.pager-jump { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--md-on-surface-variant); padding-left: 6px; }
+.pager-jump input {
+  width: 46px; height: 30px; padding: 0 6px; text-align: center;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 70%, transparent);
+  border-radius: 10px; background: color-mix(in srgb, var(--md-surface) 70%, transparent);
+  color: var(--md-on-surface); font: inherit; font-size: 12px;
+}
+.pager-jump input::-webkit-outer-spin-button,
+.pager-jump input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+@media (max-width: 640px) {
+  .pager { gap: 2px; padding: 5px; max-width: calc(100vw - 24px); flex-wrap: wrap; }
+  .pager-page { min-width: 30px; height: 30px; font-size: 12px; }
+  .pager-jump, .pager-num { display: none; }
+}
 
 /* —— 关于 —— */
 .about-card { padding: 26px; border-radius: 28px; }
@@ -216,6 +240,34 @@ body {
 /* —— 页脚 —— */
 .site-footer { max-width: 1120px; margin: 0 auto; padding: 40px 20px 34px; text-align: center; font-size: 12px; color: var(--md-on-surface-variant); }
 .site-footer b { font-weight: 600; color: var(--md-on-surface); }
+.footer-icp { color: var(--md-on-surface-variant); }
+.footer-icp-link { color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; }
+.footer-icp-link:hover { color: var(--md-primary); }
+
+/* —— 广告位（站长自己开，默认不显示） —— */
+.ad-slot { margin: 6px 0 18px; display: grid; place-items: center; }
+.ad-slot[hidden] { display: none; }
+.ad-slot:empty { display: none; }
+.ad-slot > * { max-width: 100%; }
+.ads-script-host { display: none; }
+
+/* —— 广告拦截提示（后台可关） —— */
+.adblock-overlay {
+  position: fixed; inset: 0; z-index: 200;
+  display: grid; place-items: center; padding: 20px;
+  background: color-mix(in srgb, #141218 62%, transparent);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
+.adblock-overlay[hidden] { display: none; }
+.adblock-card {
+  max-width: 440px; padding: 34px 30px; border-radius: 28px; text-align: center;
+  background: var(--md-surface); border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  box-shadow: 0 30px 70px rgba(0, 0, 0, .28);
+}
+.adblock-ic { display: inline-grid; place-items: center; width: 56px; height: 56px; margin-bottom: 14px; border-radius: 20px; background: color-mix(in srgb, var(--md-primary) 14%, transparent); color: var(--md-primary); }
+.adblock-card h2 { font-size: 20px; margin: 0 0 10px; }
+.adblock-card p { margin: 0 0 20px; font-size: 13px; line-height: 1.9; color: var(--md-on-surface-variant); }
+.adblock-lock { overflow: hidden; }
 
 /* ============================================================
    浮层控件

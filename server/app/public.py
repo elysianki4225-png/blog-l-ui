@@ -219,7 +219,8 @@ def _safe_avatar_url(url: str) -> bool:
     return url.startswith("/media/") or url.startswith("/static/") or url.startswith("http://") or url.startswith("https://")
 
 
-BUILTIN_FRAMES = {"none", "halo", "glow", "dashed", "sticker", "orbit", "aurora"}
+BUILTIN_FRAMES = {"none", "halo", "glow", "dashed", "sticker", "orbit", "aurora",
+                  "gold", "hologram", "sakura", "glass"}
 
 
 def _safe_frame_id(raw: str) -> str:
@@ -286,6 +287,48 @@ async def public_stats():
 
 def get_site_title() -> str:
     return common.get_setting("site_title", "我的博客") or "我的博客"
+
+
+ICP_LINK = "https://beian.miit.gov.cn/"
+
+
+def get_icp() -> dict:
+    """备案信息：开关 + 备案号（只在开启且填了号码时显示）。"""
+    s = common.get_settings_dict(["icp_enabled", "icp_number"])
+    number = (s["icp_number"] or "").strip()
+    enabled = s["icp_enabled"] == "1" and bool(number)
+    return {"enabled": enabled, "number": number if enabled else "", "link": ICP_LINK}
+
+
+def get_ads() -> dict:
+    """博客广告配置：开关、两个广告位、第三方脚本、广告拦截器拦截开关。
+
+    只在开启时返回具体代码，避免关掉之后还往页面里塞东西。
+    """
+    s = common.get_settings_dict([
+        "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+    ])
+    enabled = s["ads_enabled"] == "1"
+    if not enabled:
+        return {"enabled": False, "top": "", "post": "", "script": "", "block_adblock": False}
+    return {
+        "enabled": True,
+        "top": s["ads_slot_top"] or "",
+        "post": s["ads_slot_post"] or "",
+        "script": s["ads_script"] or "",
+        "block_adblock": s["adblock_block"] == "1",
+    }
+
+
+@router.get("/api/site/meta")
+async def site_meta():
+    """前台启动时抓一次：备案信息、广告配置、站长资料（用于首屏之后的兜底刷新）。"""
+    return {
+        "site_title": get_site_title(),
+        "icp": get_icp(),
+        "ads": get_ads(),
+        "author": get_author_profile(),
+    }
 
 
 @router.get("/api/posts")
