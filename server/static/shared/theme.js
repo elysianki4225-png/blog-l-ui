@@ -90,13 +90,9 @@
     }
     toastEl.innerHTML = iconOf(ICON_NAMES[mode]) + '<span>' + LABELS[mode] + '</span>';
     toastEl.classList.remove('out');
-    // 锚定右上角按钮下方，手机上也不会盖住顶栏
-    var btn = document.querySelector('[data-theme-toggle]');
-    if (btn) {
-      var rect = btn.getBoundingClientRect();
-      toastEl.style.top = Math.round(rect.bottom + 10) + 'px';
-      toastEl.style.right = Math.max(10, Math.round(window.innerWidth - rect.right)) + 'px';
-    }
+    // 固定出现在右上角（与扩散起点同一侧），不依赖按钮位置
+    toastEl.style.top = '64px';
+    toastEl.style.right = '12px';
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () {
       toastEl.classList.add('out');
