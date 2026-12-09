@@ -206,9 +206,23 @@
             <span class="chip outline mono" style="height:30px">链接 /<input type="text" class="slug-input" id="editorSlug" placeholder="自动生成" maxlength="82" autocomplete="off" spellcheck="false"></span>
             <span class="chip outline" id="editorWordCount">0 字</span>
           </div>
+
+          <div class="cover-row">
+            <div class="cover-preview" id="coverPreview" hidden><img id="coverPreviewImg" alt="封面预览"></div>
+            <div class="cover-meta">
+              <b>封面图</b>
+              <span class="field-hint">显示在文章列表卡片和正文开头；不设也完全没问题。</span>
+              <div class="btn-row" style="justify-content:flex-start">
+                <button class="btn btn-outlined btn-sm" id="coverPickBtn" type="button"><span data-icon="image" data-icon-class="sm"></span>选择封面</button>
+                <button class="btn btn-text btn-sm" id="coverClearBtn" type="button"><span data-icon="close" data-icon-class="sm"></span>移除</button>
+              </div>
+            </div>
+          </div>
           <div class="editor-actions">
             <button class="btn btn-outlined" id="editorUploadBtn"><span data-icon="image"></span>插入图片/视频</button>
             <input type="file" id="editorFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden>
+            <button class="btn btn-text btn-sm" id="insertBiliBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>B站</button>
+            <button class="btn btn-text btn-sm" id="insertYtBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>YouTube</button>
             <div class="spacer"></div>
             <button class="btn btn-tonal" id="saveDraftBtn"><span data-icon="save"></span>保存草稿</button>
             <button class="btn btn-filled" id="publishBtn"><span data-icon="send"></span>发布</button>
@@ -217,13 +231,33 @@
         <div class="editor-layout">
           <div class="card editor-pane">
             <div class="pane-head"><span data-icon="edit" data-icon-class="sm"></span>Markdown</div>
-            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 链接" spellcheck="false"></textarea>
+            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 链接&#10;视频：单独一行贴 B站 / YouTube 链接，点图上的播放按钮即可内嵌播放" spellcheck="false"></textarea>
           </div>
           <div class="card editor-pane">
             <div class="pane-head"><span data-icon="eye" data-icon-class="sm"></span>实时预览</div>
             <div class="preview-pane md-body" id="editorPreview"></div>
           </div>
         </div>
+
+        <details class="post-custom" id="postCustomPanel">
+          <summary>进阶：这一篇的自定义 CSS / JS（可选）</summary>
+          <div class="post-custom-body">
+            <p class="field-hint">
+              自定义 <b>CSS</b> 会自动限定在正文里（直接写 <code class="mono">&</code> 或 <code class="mono">& .类名</code>），不会影响整站。
+              自定义 <b>JS</b> 只有完整管理员能保存，且禁止 <code class="mono">document.cookie</code>、<code class="mono">localStorage</code>、<code class="mono">fetch</code> 等会带走访客数据的 API；保存时会校验。
+            </p>
+            <div class="field">
+              <label for="postCss">自定义 CSS</label>
+              <div class="field-box"><textarea id="postCss" rows="5" maxlength="8000" spellcheck="false" placeholder="& .callout { padding: 12px 16px; border-radius: 12px; background: #E8F0FE; }"></textarea></div>
+              <span class="field-hint">最多 8000 字符</span>
+            </div>
+            <div class="field">
+              <label for="postJs">自定义 JS</label>
+              <div class="field-box"><textarea id="postJs" rows="5" maxlength="20000" spellcheck="false" placeholder="// 例如：& 里的代码块加一键复制按钮"></textarea></div>
+              <span class="field-hint" id="postJsHint">最多 20000 字符；编辑员账号保存会被拒绝</span>
+            </div>
+          </div>
+        </details>
       </section>
 
       <!-- ========== 媒体库 ========== -->
@@ -753,6 +787,21 @@
   <div class="dialog" id="dialogBox"></div>
 </div>
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
+
+<!-- 封面选择器 -->
+<div class="picker-scrim" id="coverPicker" hidden>
+  <div class="picker-card" role="dialog" aria-modal="true" aria-label="选择封面">
+    <div class="picker-head">
+      <h3>选择封面</h3>
+      <div class="spacer" style="flex:1"></div>
+      <button class="btn btn-text btn-sm" id="coverUploadBtn" type="button"><span data-icon="upload" data-icon-class="sm"></span>上传新图</button>
+      <input type="file" id="coverUploadFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+      <button class="icon-btn" id="coverPickerClose" type="button" aria-label="关闭"><span data-icon="close"></span></button>
+    </div>
+    <div class="picker-grid" id="coverPickerGrid"></div>
+    <p class="field-hint" id="coverPickerHint">只显示图片文件；点一张即设为封面。</p>
+  </div>
+</div>
 
 <script src="/static/shared/icons.js"></script>
 <script src="/static/shared/theme.js"></script>

@@ -30,6 +30,17 @@ def _gen_slug(title: str) -> str:
     return f"p-{security.today_str().replace('-', '')}-{suffix}"
 
 
+MAX_POST_CSS = 8000
+MAX_POST_JS = 20000
+# 自定义 JS 的「安全红线」：这些 API 一旦写在文章里，可能把访客的登录态/数据带出去
+JS_FORBIDDEN = (
+    "document.cookie", "localstorage", "sessionstorage", "indexeddb",
+    "fetch(", "xmlhttprequest", "websocket", "sendbeacon",
+    "eval(", "new function", "import(", "window.open", "document.write",
+    "document.domain", "serviceworker",
+)
+
+
 class PostPayload(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     content_md: str = Field(default="", max_length=2_000_000)
@@ -37,6 +48,49 @@ class PostPayload(BaseModel):
     status: Optional[str] = None  # draft | published
     slug: Optional[str] = None
     cover_media_id: Optional[int] = None
+    post_css: str = Field(default="", max_length=MAX_POST_CSS)
+    post_js: str = Field(default="", max_length=MAX_POST_JS)
+
+
+def _clean_post_css(css: str) -> str:
+    css = (css or "").strip()
+    if not css:
+        return ""
+    if "</" in css:
+        raise HTTPException(status_code=400, detail="自定义 CSS 里不能出现「</」")
+    if "@import" in css:
+        raise HTTPException(status_code=400, detail="自定义 CSS 不支持 @import")
+    if css.count("{") != css.count("}"):
+        raise HTTPException(status_code=400, detail="自定义 CSS 的花括号不配平")
+    return css
+
+
+def _clean_post_js(js: str, user: dict) -> str:
+    js = (js or "").strip()
+    if not js:
+        return ""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="只有完整管理员可以给文章加自定义 JS（可以用自定义 CSS）")
+    low = js.lower()
+    for bad in JS_FORBIDDEN:
+        if bad in low:
+            raise HTTPException(status_code=400, detail=f"自定义 JS 里不允许出现 {bad}（防止把访客登录态或数据带出去）")
+    if "</" in js:
+        raise HTTPException(status_code=400, detail="自定义 JS 里不能出现「</」")
+    return js
+
+
+def _clean_cover(media_id):
+    """封面必须是媒体库里的图片；传 None 表示不设封面。"""
+    if not media_id:
+        return None
+    with db.connect() as conn:
+        row = conn.execute("SELECT id, mime FROM media WHERE id = ?", (media_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=400, detail="封面图片不存在（可能已被删除），请重新选择")
+    if not str(row["mime"] or "").startswith("image/"):
+        raise HTTPException(status_code=400, detail="封面必须是图片文件")
+    return media_id
 
 
 def _normalize_excerpt(excerpt: Optional[str], content: str) -> str:
@@ -97,6 +151,8 @@ async def get_post(post_id: int, request: Request):
         raise HTTPException(status_code=404, detail="文章不存在")
     data = _row_to_post(row)
     data["content_md"] = row["content_md"]
+    data["post_css"] = row["post_css"] or ""
+    data["post_js"] = row["post_js"] or ""
     return data
 
 
@@ -115,10 +171,13 @@ async def create_post(payload: PostPayload, request: Request):
         now = security.iso_now()
         published_at = now if status == "published" else None
         excerpt = _normalize_excerpt(payload.excerpt, payload.content_md)
+        post_css = _clean_post_css(payload.post_css)
+        post_js = _clean_post_js(payload.post_js, user)
+        cover_id = _clean_cover(payload.cover_media_id)
         cur = conn.execute(
-            "INSERT INTO posts(title, slug, content_md, excerpt, status, cover_media_id, created_at, updated_at, published_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (payload.title.strip(), slug, payload.content_md, excerpt, status, payload.cover_media_id, now, now, published_at),
+            "INSERT INTO posts(title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, created_at, updated_at, published_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (payload.title.strip(), slug, payload.content_md, excerpt, status, cover_id, post_css, post_js, now, now, published_at),
         )
         post_id = cur.lastrowid
         db.fts_sync(conn, post_id, payload.title.strip(), excerpt, payload.content_md)
@@ -129,7 +188,7 @@ async def create_post(payload: PostPayload, request: Request):
 
 @router.put("/posts/{post_id}")
 async def update_post(post_id: int, payload: PostPayload, request: Request):
-    common.require_admin(request)
+    user = common.require_admin(request)
     status = payload.status if payload.status in ("draft", "published") else None
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM posts WHERE id = ?", (post_id,)).fetchone()
@@ -147,10 +206,14 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
         if new_status == "published" and not published_at:
             published_at = now
         excerpt = _normalize_excerpt(payload.excerpt, payload.content_md)
+        post_css = _clean_post_css(payload.post_css)
+        post_js = _clean_post_js(payload.post_js, user)
+        cover_id = _clean_cover(payload.cover_media_id)
         conn.execute(
-            "UPDATE posts SET title=?, slug=?, content_md=?, excerpt=?, status=?, cover_media_id=?, updated_at=?, published_at=? "
-            "WHERE id=?",
-            (payload.title.strip(), slug, payload.content_md, excerpt, new_status, payload.cover_media_id, now, published_at, post_id),
+            "UPDATE posts SET title=?, slug=?, content_md=?, excerpt=?, status=?, cover_media_id=?, "
+            "post_css=?, post_js=?, updated_at=?, published_at=? WHERE id=?",
+            (payload.title.strip(), slug, payload.content_md, excerpt, new_status, cover_id,
+             post_css, post_js, now, published_at, post_id),
         )
         db.fts_sync(conn, post_id, payload.title.strip(), excerpt, payload.content_md)
         conn.commit()

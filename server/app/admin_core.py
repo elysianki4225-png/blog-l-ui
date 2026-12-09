@@ -482,7 +482,8 @@ def build_backup_payload() -> bytes:
     settings = common.get_settings_dict(safe_settings)
     with db.connect() as conn:
         posts = [dict(r) for r in conn.execute(
-            "SELECT id, title, slug, content_md, excerpt, status, view_count, created_at, updated_at, published_at FROM posts"
+            "SELECT id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
+            "view_count, created_at, updated_at, published_at FROM posts"
         ).fetchall()]
         media = [dict(r) for r in conn.execute(
             "SELECT id, filename, mime, size, storage, tg_file_id, created_at FROM media"
@@ -571,12 +572,16 @@ def restore_from_bundle(raw: bytes) -> dict:
             conn.execute("DELETE FROM stats_daily")
             for p in posts:
                 conn.execute(
-                    "INSERT INTO posts(id, title, slug, content_md, excerpt, status, view_count, created_at, updated_at, published_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO posts(id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
+                    "view_count, created_at, updated_at, published_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         val(p, "id"), str(val(p, "title", "无标题"))[:200], str(val(p, "slug", "post"))[:200],
                         str(val(p, "content_md", "")), str(val(p, "excerpt", ""))[:500],
                         "published" if val(p, "status") == "published" else "draft",
+                        val(p, "cover_media_id"),
+                        str(val(p, "post_css", ""))[:8000],
+                        str(val(p, "post_js", ""))[:20000],
                         int(val(p, "view_count", 0) or 0),
                         str(val(p, "created_at", security.iso_now())), str(val(p, "updated_at", security.iso_now())),
                         val(p, "published_at"),

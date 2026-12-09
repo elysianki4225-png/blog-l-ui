@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS posts (
   excerpt TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published')),
   cover_media_id INTEGER,
+  post_css TEXT NOT NULL DEFAULT '',
+  post_js TEXT NOT NULL DEFAULT '',
   view_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -165,11 +167,21 @@ def _migrate_media_message_ids(conn) -> None:
             conn.execute("ALTER TABLE media_parts ADD COLUMN message_id INTEGER")
 
 
+def _migrate_post_custom(conn) -> None:
+    """老库升级：每篇文章的自定义 CSS / JS（仅管理员可写 JS）。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(posts)").fetchall()}
+    if "post_css" not in cols:
+        conn.execute("ALTER TABLE posts ADD COLUMN post_css TEXT NOT NULL DEFAULT ''")
+    if "post_js" not in cols:
+        conn.execute("ALTER TABLE posts ADD COLUMN post_js TEXT NOT NULL DEFAULT ''")
+
+
 def init_db() -> None:
     global _fts_mode
     with _lock, connect() as conn:
         conn.executescript(SCHEMA)
         _migrate_media_message_ids(conn)
+        _migrate_post_custom(conn)
         for mode, ddl in (("trigram", FTS_TRIGRAM), ("unicode61", FTS_UNICODE), ("plain", FTS_PLAIN)):
             try:
                 conn.execute(ddl)

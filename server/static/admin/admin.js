@@ -310,7 +310,7 @@ function renderPostsTable(items) {
   }
   tbody.innerHTML = items.map(p => `
     <tr data-id="${p.id}">
-      <td><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div></td>
+      <td><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div></div></div></td>
       <td>${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
       <td>${fmtNum(p.view_count)}</td>
       <td>${esc(fmtDateTime(p.updated_at))}</td>
@@ -352,7 +352,7 @@ $('#postsNext').addEventListener('click', () => { if (postsState.page < postsSta
 $('#newPostBtn').addEventListener('click', () => openEditor(null));
 
 /* ---------- 编辑器 ---------- */
-const editorState = { postId: null, previewTimer: null };
+const editorState = { postId: null, previewTimer: null, coverId: null };
 const editorBody = $('#editorBody');
 const editorTitle = $('#editorTitle');
 const editorSlug = $('#editorSlug');
@@ -360,7 +360,111 @@ const editorPreview = $('#editorPreview');
 const wordCountEl = $('#editorWordCount');
 
 function updateWordCount() { wordCountEl.textContent = fmtNum(editorBody.value.replace(/\s+/g, '').length) + ' 字'; }
-function renderPreview() { editorPreview.innerHTML = MyBlogMarkdown.renderMarkdown(editorBody.value || ''); }
+
+function applyPreviewCss() {
+  let el = document.getElementById('editorCustomCss');
+  if (!el) { el = document.createElement('style'); el.id = 'editorCustomCss'; document.head.appendChild(el); }
+  const css = ($('#postCss') && $('#postCss').value || '').trim();
+  // 和前台一致：用 CSS 嵌套把自定义样式关在预览区里
+  el.textContent = css ? '#editorPreview {\n' + css + '\n}' : '';
+}
+
+function renderPreview() {
+  editorPreview.innerHTML = MyBlogMarkdown.renderMarkdown(editorBody.value || '');
+  applyPreviewCss();
+  if (MyBlogMarkdown.bindEmbeds) MyBlogMarkdown.bindEmbeds();
+}
+
+function renderCover() {
+  const box = $('#coverPreview');
+  const img = $('#coverPreviewImg');
+  if (!box || !img) return;
+  if (editorState.coverId) {
+    img.src = '/media/' + editorState.coverId;
+    box.hidden = false;
+  } else {
+    box.hidden = true;
+    img.removeAttribute('src');
+  }
+}
+
+function editorPostCss() { return $('#postCss') ? $('#postCss').value : ''; }
+function editorPostJs() { return $('#postJs') ? $('#postJs').value : ''; }
+
+function updatePostJsHint() {
+  const el = $('#postJsHint');
+  if (!el) return;
+  const n = editorPostJs().length;
+  el.textContent = n ? `${n} / 20000 字符 · 只有完整管理员能保存自定义 JS` : '最多 20000 字符；编辑员账号保存会被拒绝';
+}
+
+if ($('#postCss')) $('#postCss').addEventListener('input', applyPreviewCss);
+if ($('#postJs')) $('#postJs').addEventListener('input', updatePostJsHint);
+
+/* ---------- 封面选择器 ---------- */
+async function openCoverPicker() {
+  const dlg = $('#coverPicker');
+  const grid = $('#coverPickerGrid');
+  if (!dlg || !grid) return;
+  dlg.hidden = false;
+  grid.innerHTML = '<div class="picker-empty">正在加载媒体库…</div>';
+  try {
+    const r = await api('/api/admin/media?per_page=48');
+    const imgs = (r.items || []).filter((m) => /^image\//.test(m.mime || ''));
+    if (!imgs.length) {
+      grid.innerHTML = '<div class="picker-empty">媒体库里还没有图片，点右上角「上传新图」。</div>';
+      return;
+    }
+    grid.innerHTML = imgs.map((m) =>
+      `<button type="button" class="picker-item" data-media-id="${m.id}" title="${esc(m.filename)}"><img src="${esc(m.url)}" alt="" loading="lazy"></button>`
+    ).join('');
+  } catch (e) {
+    grid.innerHTML = `<div class="picker-empty">${esc(e.message)}</div>`;
+  }
+}
+
+function closeCoverPicker() {
+  const dlg = $('#coverPicker');
+  if (dlg) dlg.hidden = true;
+}
+
+if ($('#coverPickBtn')) $('#coverPickBtn').addEventListener('click', openCoverPicker);
+if ($('#coverClearBtn')) $('#coverClearBtn').addEventListener('click', () => { editorState.coverId = null; renderCover(); });
+if ($('#coverPickerClose')) $('#coverPickerClose').addEventListener('click', closeCoverPicker);
+if ($('#coverPicker')) {
+  $('#coverPicker').addEventListener('click', (e) => {
+    if (e.target === $('#coverPicker')) { closeCoverPicker(); return; }
+    const item = e.target.closest ? e.target.closest('.picker-item') : null;
+    if (!item) return;
+    editorState.coverId = Number(item.getAttribute('data-media-id')) || null;
+    renderCover();
+    closeCoverPicker();
+  });
+}
+if ($('#coverUploadBtn')) {
+  $('#coverUploadBtn').addEventListener('click', () => $('#coverUploadFile').click());
+  $('#coverUploadFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^image\//.test(file.type || '')) { snack('请选择图片文件'); return; }
+    if (file.size > 8 * 1024 * 1024) { snack('图片不要超过 8MB'); return; }
+    const fd = new FormData();
+    fd.append('file', file, file.name || 'cover.png');
+    try {
+      snack('正在上传封面…');
+      const up = await api('/api/admin/media', { method: 'POST', body: fd, timeout: 60000 });
+      editorState.coverId = up.id || null;
+      if (!editorState.coverId) {
+        const m = String(up.url || '').match(/\/media\/(\d+)/);
+        editorState.coverId = m ? Number(m[1]) : null;
+      }
+      renderCover();
+      closeCoverPicker();
+      snack('封面已选好，记得保存文章');
+    } catch (err) { snack(err.message); }
+  });
+}
 editorBody.addEventListener('input', () => {
   updateWordCount();
   clearTimeout(editorState.previewTimer);
@@ -378,13 +482,21 @@ async function openEditor(postId) {
       editorTitle.value = p.title;
       editorSlug.value = p.slug;
       editorBody.value = p.content_md || '';
+      editorState.coverId = p.cover_media_id || null;
+      if ($('#postCss')) $('#postCss').value = p.post_css || '';
+      if ($('#postJs')) $('#postJs').value = p.post_js || '';
     } catch (e) { snack(e.message); return; }
   } else {
     editorTitle.value = '';
     editorSlug.value = '';
     editorBody.value = '';
+    editorState.coverId = null;
+    if ($('#postCss')) $('#postCss').value = '';
+    if ($('#postJs')) $('#postJs').value = '';
   }
   updateWordCount();
+  updatePostJsHint();
+  renderCover();
   renderPreview();
   setTimeout(() => editorTitle.focus(), 50);
 }
@@ -398,6 +510,9 @@ async function savePost(status) {
     content_md: editorBody.value,
     status,
     slug: editorSlug.value.trim() || null,
+    cover_media_id: editorState.coverId || null,
+    post_css: editorPostCss(),
+    post_js: editorPostJs(),
   };
   try {
     let r;
@@ -412,6 +527,16 @@ $('#saveDraftBtn').addEventListener('click', () => savePost('draft'));
 $('#publishBtn').addEventListener('click', () => savePost('published'));
 
 $('#editorUploadBtn').addEventListener('click', () => $('#editorFileInput').click());
+if ($('#insertBiliBtn')) $('#insertBiliBtn').addEventListener('click', () => {
+  insertAtCursor(editorBody, '\n@bilibili()\n');
+  snack('把括号里的 BV 号填上，例如 @bilibili(BV1xx411c7mD)');
+  renderPreview();
+});
+if ($('#insertYtBtn')) $('#insertYtBtn').addEventListener('click', () => {
+  insertAtCursor(editorBody, '\n@youtube()\n');
+  snack('把括号里的视频 ID 填上，例如 @youtube(dQw4w9WgXcQ)');
+  renderPreview();
+});
 $('#editorFileInput').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
