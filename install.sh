@@ -5,6 +5,8 @@
 #  能力: 自动探测公网 IP · 自动 nip.io 子域名（或自定义域名）· 全自动 HTTPS（Let's Encrypt）
 #        · 博客前台 + 管理后台（首次进入设置管理员账号密码）
 #        · Telegram Bot 媒体落盘（VPS 中转图片/视频，绝不暴露 t.me 链接）
+#        · 【部署进度页】确认开始后自动忽略 SIGHUP 并在 80 端口提供实时进度页，
+#          关闭浏览器 / 断开 SSH 都不会中断部署，进度页可随时刷新查看
 #  用法:
 #    curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo bash
 #    或先下载再执行: sudo bash install.sh
@@ -15,20 +17,53 @@
 #    LE_EMAIL                     Let's Encrypt 通知邮箱
 #    TG_BOT_TOKEN / TG_CHAT_ID    安装时预绑定 Telegram 存储
 #    MYBLOG_PORT                  后端端口（默认 8080）
+#    MYBLOG_STATUS_PORT           部署进度页端口（默认 80，部署完成后自动释放给 Caddy）
 #    MYBLOG_ASSUME_YES=1          跳过所有确认
 #    MYBLOG_DRY_RUN=1             只演练不执行（不做任何系统改动）
+#    MYBLOG_RAW_URL               管道模式下缓存脚本的地址（默认本仓库 raw 地址）
 #    FORCE_PORTS=1                80/443 被占用时自动停止冲突服务（nginx/httpd/apache2/caddy）
 #    REPO_TARBALL                 自定义代码包地址（默认本仓库 main 分支）
 #    PIP_INDEX_URL                自定义 PyPI 镜像（默认官方源，失败自动回退清华源）
+#    CADDY_VERSION                强制指定 Caddy 版本（默认自动取最新版）
 # ============================================================================
 set -euo pipefail
+
+# ============================================================
+#  断线保护第一步：检测「管道模式」（curl | bash）。
+#  管道里的脚本随 SSH 连接流动——连接断开后 bash 读到 EOF 就会停在当前命令，
+#  后面的部署步骤永远收不到。解决：先把脚本完整下载到临时文件，再 exec 重新执行，
+#  之后与普通「bash install.sh」行为一致，可见、可断线。
+# ============================================================
+if [ -z "${MYBLOG_REEXECED:-}" ] && [ ! -f "${0:-}" ]; then
+  MYBLOG_RAW_URL="${MYBLOG_RAW_URL:-https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh}"
+  _tmp="$(mktemp /tmp/myblog-install.XXXXXX.sh 2>/dev/null)" || _tmp=""
+  if [ -n "$_tmp" ] && command -v curl >/dev/null 2>&1 && curl -fsSL --max-time 60 -o "$_tmp" "$MYBLOG_RAW_URL"; then
+    chmod 700 "$_tmp"
+    printf '[*] 检测到管道模式，已缓存安装脚本至 %s —— 断开 SSH 也不会中断部署\n' "$_tmp" >&2
+    export MYBLOG_REEXECED=1
+    exec bash "$_tmp" "$@"
+  elif [ -n "$_tmp" ] && command -v wget >/dev/null 2>&1 && wget -q -T 60 -O "$_tmp" "$MYBLOG_RAW_URL"; then
+    chmod 700 "$_tmp"
+    printf '[*] 检测到管道模式，已缓存安装脚本至 %s —— 断开 SSH 也不会中断部署\n' "$_tmp" >&2
+    export MYBLOG_REEXECED=1
+    exec bash "$_tmp" "$@"
+  else
+    [ -n "$_tmp" ] && rm -f "$_tmp"
+    printf '[!] 无法缓存安装脚本（网络或 curl/wget 不可用），继续以管道模式运行；断线可能导致部署中断\n' >&2
+  fi
+fi
 
 REPO_TARBALL="${REPO_TARBALL:-https://codeload.github.com/elysianki4225-png/blog-l-ui/tar.gz/refs/heads/main}"
 INSTALL_DIR="${MYBLOG_HOME:-/opt/myblog}"
 APP_PORT="${MYBLOG_PORT:-8080}"
+STATUS_PORT="${MYBLOG_STATUS_PORT:-80}"
 DRY_RUN="${MYBLOG_DRY_RUN:-0}"
 ASSUME_YES="${MYBLOG_ASSUME_YES:-0}"
 LOG_FILE="/var/log/myblog-install.log"
+STATUS_FILE="/tmp/myblog-install-status.json"
+STATUS_PIDFILE="/tmp/myblog-install-status.pid"
+INSTALL_STARTED=$(date +%s)
+INSTALL_VERSION="1.1.0"
 
 # ---------- 输出 ----------
 if [ -t 1 ]; then
@@ -36,11 +71,104 @@ if [ -t 1 ]; then
 else
   C_RESET=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_BLUE=""; C_BOLD=""
 fi
-log()  { printf '%s[*]%s %s\n' "$C_BLUE" "$C_RESET" "$*" | tee -a "$LOG_FILE" 2>/dev/null || printf '[*] %s\n' "$*"; }
-ok()   { printf '%s[+]%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
-warn() { printf '%s[!]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
-die()  { printf '%s[x]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; printf '详情见日志: %s\n' "$LOG_FILE" >&2; exit 1; }
+LOG_IS_STDOUT=0   # 断线保护接管后 stdout 就是日志文件，此后不再重复写
+log()  { local m; m=$(printf '%s[*]%s %s\n' "$C_BLUE" "$C_RESET" "$*"); printf '%s\n' "$m"; [ "$LOG_IS_STDOUT" = "1" ] || printf '[*] %s\n' "$*" >> "$LOG_FILE" 2>/dev/null || true; }
+ok()   { local m; m=$(printf '%s[+]%s %s\n' "$C_GREEN" "$C_RESET" "$*"); printf '%s\n' "$m"; [ "$LOG_IS_STDOUT" = "1" ] || printf '[+] %s\n' "$*" >> "$LOG_FILE" 2>/dev/null || true; }
+warn() { local m; m=$(printf '%s[!]%s %s\n' "$C_YELLOW" "$C_RESET" "$*"); printf '%s\n' "$m" >&2; [ "$LOG_IS_STDOUT" = "1" ] || printf '[!] %s\n' "$*" >> "$LOG_FILE" 2>/dev/null || true; }
+
+# ---------- 部署状态（供进度页轮询） ----------
+declare -a STEP_KEYS=(sysdeps caddy app venv config services verify)
+declare -A STEP_NAME=([sysdeps]="安装系统依赖" [caddy]="安装 Caddy（自动 HTTPS）" [app]="获取应用代码" [venv]="Python 环境与依赖" [config]="站点配置 / 域名 / HTTPS 证书" [services]="systemd 服务与防火墙" [verify]="启动服务并验证")
+declare -A STEP_STATUS=() STEP_DETAIL=()
+for k in "${STEP_KEYS[@]}"; do STEP_STATUS[$k]="pending"; STEP_DETAIL[$k]=""; done
+CURRENT_STEP=""
+INSTALL_STATE="pending"   # pending|running|done|failed
+STATUS_ENABLED=0
+BLOG_HOST=""
+ADMIN_HOST=""
+
+_json_escape() { python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'; }
+
+write_status() {
+  # 汇总步骤状态写入 STATUS_FILE；任何出错都不影响安装主流程
+  [ "$DRY_RUN" = "1" ] && return 0
+  local state="${1:-$INSTALL_STATE}" failed_step="${2:-}"
+  INSTALL_STATE="$state"
+  BLOG_HOST="$BLOG_HOST" ADMIN_HOST="$ADMIN_HOST" CURRENT_STEP="$CURRENT_STEP" \
+  python3 - "$STATUS_FILE" "$LOG_FILE" "$INSTALL_STARTED" "$INSTALL_VERSION" "$failed_step" "${STEP_KEYS[*]}" <<'PY' || true
+import json, os, sys, time
+path, log_file, started, version, failed_step = sys.argv[1:6]
+keys = sys.argv[6].split()
+def load():
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+doc = load()
+steps = []
+prev = {s["key"]: s for s in doc.get("steps", [])}
+for k in keys:
+    steps.append({
+        "key": k,
+        "status": os.environ.get(f"STEP_STATUS_{k}", prev.get(k, {}).get("status", "pending")),
+        "detail": os.environ.get(f"STEP_DETAIL_{k}", prev.get(k, {}).get("detail", "")),
+    })
+out = {
+    "state": os.environ.get("INSTALL_STATE", "running"),
+    "version": version,
+    "started_at": int(started),
+    "finished_at": (int(time.time()) if os.environ.get("INSTALL_STATE") in ("done", "failed") else None),
+    "blog_host": os.environ.get("BLOG_HOST", ""),
+    "admin_host": os.environ.get("ADMIN_HOST", ""),
+    "failed_step": failed_step,
+    "steps": steps,
+    "log_file": log_file,
+}
+# 进度日志尾巴
+try:
+    with open(log_file, "rb") as f:
+        f.seek(0, os.SEEK_END); size = f.tell(); f.seek(max(0, size - 4096))
+        tail = f.read().decode("utf-8", "ignore")
+    out["log_tail"] = tail[-1500:]
+except OSError:
+    out["log_tail"] = ""
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(out, f, ensure_ascii=False, indent=1)
+PY
+}
+
+step() {  # step <key> <pending|running|done|failed> [detail]
+  local key="$1" st="$2" detail="${3:-}"
+  if [ "$st" = "running" ]; then
+    [ "$LOG_IS_STDOUT" = "1" ] || printf '\n▸ [%s] %s\n' "$key" "${STEP_NAME[$key]}" >> "$LOG_FILE" 2>/dev/null || true
+  fi
+  STEP_STATUS[$key]="$st"
+  if [ -n "$detail" ]; then STEP_DETAIL[$key]=$(printf '%s' "$detail" | tr -d '|\n\r' | head -c 300); fi
+  CURRENT_STEP="$key"
+  export STEP_STATUS_$key="$st" STEP_DETAIL_$key="${STEP_DETAIL[$key]}" INSTALL_STATE BLOG_HOST ADMIN_HOST CURRENT_STEP
+  write_status running
+}
+
+die() {
+  local msg="$*"
+  printf '%s[x]%s %s\n' "$C_RED" "$C_RESET" "$msg" >&2
+  [ "$LOG_IS_STDOUT" = "1" ] || printf '[x] %s\n' "$msg" >> "$LOG_FILE"
+  [ -n "${C_RESET:-}" ] && printf '%s[x]%s %s\n' "$C_RED" "$C_RESET" "$msg" >&3 2>/dev/null || true
+  [ -n "$CURRENT_STEP" ] && step "$CURRENT_STEP" failed "$msg" || true
+  INSTALL_STATE="failed"
+  export INSTALL_STATE FAILED_MSG="$msg"
+  write_status failed "$CURRENT_STEP"
+  if [ "${STATUS_PORT:-80}" != "0" ]; then
+    printf '\n  部署未完成。进度页（如未被本脚本停止）: http://<本机IP>:%s/  —— 其中包含完整日志。\n  修复后重新运行本脚本即可（可安全重跑，安装过程幂等）。\n' "$STATUS_PORT" >&2
+  else
+    printf '\n  部署未完成。完整日志见: %s\n  修复后重新运行本脚本即可（可安全重跑，安装过程幂等）。\n' "$LOG_FILE" >&2
+  fi
+  exit 1
+}
+
 run()  { if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] %s\n' "$*"; else bash -c "$*"; fi; }
+prun() { local t="$1"; shift; if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] %s\n' "$*"; return 0; else timeout "$t" bash -c "$*"; fi; }
 
 # ---------- 前置检查 ----------
 [ "$DRY_RUN" = "1" ] || [ "${EUID:-$(id -u)}" -eq 0 ] || die "请使用 root 运行（sudo bash install.sh）"
@@ -78,14 +206,81 @@ case "$OS_ID" in
     elif [[ "$OS_LIKE" == *rhel* ]]; then PKG_FAMILY="dnf"; PYTHON_PREF="python3"
     else die "不支持的系统: $OS_ID ($OS_VER)。支持 Debian 11/13、Ubuntu 22.04/26.04、Rocky Linux 8/9"; fi;;
 esac
-ok "检测到系统: $PRETTY_NAME（包管理器: $PKG_FAMILY）"
+ok "检测到系统: ${PRETTY_NAME:-$OS_ID $OS_VER}（包管理器: $PKG_FAMILY）"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
-  x86_64|amd64) CADDY_ARCH=amd64;;
-  aarch64|arm64) CADDY_ARCH=arm64;;
+  x86_64|amd64) CADDY_ARCH=amd64; RPM_ARCH=x86_64;;
+  aarch64|arm64) CADDY_ARCH=arm64; RPM_ARCH=aarch64;;
   *) die "不支持的架构: $ARCH（仅 x86_64 / arm64）";;
 esac
+
+print_banner() {
+  cat <<'EOF'
+┌──────────────────────────────────────────────┐
+│          我的博客 · 一键部署安装程序          │
+│   Debian 11/13 · Ubuntu 22.04/26.04 · Rocky  │
+└──────────────────────────────────────────────┘
+EOF
+}
+print_banner
+log "开始安装。任何一步失败都会给出明确提示。"
+
+# ============================================================
+#  步骤 1：系统依赖（curl / python3 / venv / pip / openssl …）
+#  放在交互提示之前，确保后续检测与进度页都有依赖可用
+# ============================================================
+step sysdeps running "正在安装系统依赖…"
+install_base() {
+  if [ "$PKG_FAMILY" = "apt" ]; then
+    prun 420 'apt-get update -y'
+    prun 600 'DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates tar gzip openssl python3 python3-venv python3-pip sqlite3'
+  else
+    prun 600 'dnf -y install curl ca-certificates tar gzip openssl sqlite which python3-setuptools'
+    local installed=0
+    for py in $PYTHON_PREF; do
+      if prun 420 "dnf -y install $py ${py}-pip"; then installed=1; break; fi
+    done
+    [ "$installed" = "1" ] || die "未能安装 Python3（Rocky 8 需要 AppStream 仓库可用）"
+  fi
+  # 磁盘空间提醒（小 VPS 友好）
+  local free_mb
+  free_mb=$(df -Pm / 2>/dev/null | awk 'NR==2{print $4}') || free_mb=999999
+  if [ "${free_mb:-999999}" -lt 800 ]; then
+    warn "根分区剩余空间不足 800MB（当前约 ${free_mb}MB），建议先清理后再部署"
+  fi
+}
+log "安装系统依赖……"
+install_base
+PYTHON_BIN=""
+for py in python3.13 python3.12 python3.11 python3.10 python3.9 python3; do
+  if command -v "$py" >/dev/null 2>&1; then PYTHON_BIN=$(command -v "$py"); break; fi
+done
+[ -n "$PYTHON_BIN" ] || die "未找到 python3"
+PY_VER=$("$PYTHON_BIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+ok "Python: $PYTHON_BIN ($PY_VER)"
+"$PYTHON_BIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || die "Python 版本过低（需要 ≥ 3.9）"
+"$PYTHON_BIN" -c 'import venv' 2>/dev/null || {
+  if [ "$PKG_FAMILY" = "apt" ]; then run "DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip"; fi
+}
+step sysdeps done "Python $PY_VER 就绪"
+
+# ---------- 公网 IP 探测 ----------
+detect_public_ip() {
+  local ip=""
+  local -a endpoints=(
+    "https://api.ipify.org"
+    "https://checkip.amazonaws.com"
+    "https://ifconfig.me/ip"
+    "https://ip.sb/ip"
+    "https://myip.ipip.net"
+  )
+  for url in "${endpoints[@]}"; do
+    ip=$(curl -fs4 --max-time 6 "$url" 2>/dev/null | tr -d ' \n\r' || true)
+    if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then echo "$ip"; return 0; fi
+  done
+  return 1
+}
 
 # ---------- 交互输入 ----------
 read_input() {
@@ -105,34 +300,6 @@ confirm() {
   if [ "$ASSUME_YES" = "1" ]; then return 0; fi
   answer=$(read_input "$prompt" "$default")
   case "$answer" in [Yy]*|"") return 0;; *) return 1;; esac
-}
-
-print_banner() {
-  cat <<'EOF'
-┌──────────────────────────────────────────────┐
-│          我的博客 · 一键部署安装程序          │
-│   Debian 11/13 · Ubuntu 22.04/26.04 · Rocky  │
-└──────────────────────────────────────────────┘
-EOF
-}
-print_banner
-log "开始安装。任何一步失败都会给出明确提示。"
-
-# ---------- 公网 IP 探测 ----------
-detect_public_ip() {
-  local ip=""
-  local -a endpoints=(
-    "https://api.ipify.org"
-    "https://checkip.amazonaws.com"
-    "https://ifconfig.me/ip"
-    "https://ip.sb/ip"
-    "https://myip.ipip.net"
-  )
-  for url in "${endpoints[@]}"; do
-    ip=$(curl -fs4 --max-time 6 "$url" 2>/dev/null | tr -d ' \n\r' || true)
-    if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then echo "$ip"; return 0; fi
-  done
-  return 1
 }
 
 BLOG_DOMAIN="${BLOG_DOMAIN:-}"
@@ -161,17 +328,16 @@ else
   ADMIN_HOST="$ADMIN_DOMAIN"
 fi
 
-# 域名格式粗校验
 DOMAIN_RE='^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$'
 [[ "$BLOG_HOST" =~ $DOMAIN_RE ]] || die "博客域名格式不正确: $BLOG_HOST"
 [[ "$ADMIN_HOST" =~ $DOMAIN_RE ]] || die "管理域名格式不正确: $ADMIN_HOST"
 [ "$BLOG_HOST" != "$ADMIN_HOST" ] || die "博客域名与管理域名不能相同（需要分开部署两个证书）"
+export BLOG_HOST ADMIN_HOST
 
 if [[ "$BLOG_HOST" == *nip.io ]]; then
-  log "nip.io 地址无需手动配置 DNS，解析自动指向 $PUBLIC_IP"
+  log "nip.io 地址无需手动配置 DNS，解析自动指向 ${PUBLIC_IP:-本机IP}"
 else
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$BLOG_HOST" "$ADMIN_HOST" <<'PY' || true
+  python3 - "$BLOG_HOST" "$ADMIN_HOST" <<'PY' || true
 import socket, sys
 for host in sys.argv[1:]:
     try:
@@ -180,7 +346,6 @@ for host in sys.argv[1:]:
     except Exception as e:
         print(f"[!] DNS {host} 暂无法解析（{e}）。请先将 A/AAAA 记录指向本服务器，否则 HTTPS 证书签发会失败。安装将继续。")
 PY
-  fi
 fi
 
 LE_EMAIL="${LE_EMAIL:-}"
@@ -196,6 +361,8 @@ if [ -z "$TG_BOT_TOKEN" ] && [ "$ASSUME_YES" != "1" ]; then
   fi
 fi
 
+DISPLAY_IP="${PUBLIC_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+
 cat <<EOF
 ${C_BOLD}
 即将部署：
@@ -204,16 +371,258 @@ ${C_BOLD}
   安装目录           $INSTALL_DIR
   后端端口           127.0.0.1:$APP_PORT
   证书               Let's Encrypt 自动签发 / 到期自动续期
+  部署进度页         http://${DISPLAY_IP}/  （确认后自动上线，断开 SSH 也能看）
 ${C_RESET}
 EOF
 confirm "开始安装？[Y/n] " "Y" || die "已取消"
 
-# ---------- 端口检查 ----------
+# ============================================================
+#  断线保护：从这里开始忽略 SIGHUP / SIGPIPE，并把输出重定向到日志文件。
+#  之后关闭窗口 / 断开 SSH 都不会中断部署；进度由 80 端口的进度页呈现。
+# ============================================================
+trap '' HUP PIPE INT TERM QUIT
+exec 3>&1 4>&2
+exec >>"$LOG_FILE" 2>&1 </dev/null
+LOG_IS_STDOUT=1
+# 此后 stdout 是日志文件：去掉颜色，日志与网页面板都保持纯文本
+C_RESET= C_RED= C_GREEN= C_YELLOW= C_BLUE= C_BOLD=
+
+log "=========================================="
+log " 部署开始 $(date '+%Y-%m-%d %H:%M:%S')  — 断线保护已启用"
+log " 进度页将在 http://${DISPLAY_IP}:${STATUS_PORT}/ 上线"
+log "=========================================="
+
+# ============================================================
+#  部署进度页（Python3 标准库，零依赖；独立会话运行，不受安装进程影响）
+# ============================================================
+start_status_server() {
+  if [ "$STATUS_PORT" = "0" ]; then log "进度页已通过 MYBLOG_STATUS_PORT=0 关闭"; return 0; fi
+  [ "$DRY_RUN" = "1" ] && return 0
+  local status_dir
+  status_dir=$(mktemp -d /tmp/myblog-status.XXXXXX)
+  cat > "$status_dir/server.py" <<'PYEOF'
+#!/usr/bin/env python3
+import os, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+STATUS_FILE, LOG_FILE, PORT = sys.argv[1], sys.argv[2], int(sys.argv[3])
+HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow"><title>我的博客 · 正在部署</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:#141218;color:#e6e0e9;display:flex;flex-direction:column;align-items:center;padding:28px 16px 44px}
+.brand{display:flex;align-items:center;gap:10px;font-size:15px;color:#cac4d0;letter-spacing:1px;margin-bottom:26px}
+.brand .shield{width:30px;height:30px;border-radius:9px;background:#4f378b;display:grid;place-items:center}
+.card{width:min(680px,100%);background:#211f26;border-radius:28px;padding:26px 22px;box-shadow:0 8px 32px rgba(0,0,0,.45)}
+.orb-wrap{display:flex;flex-direction:column;align-items:center;gap:16px;padding:6px 0 18px;border-bottom:1px solid #49454f}
+.orb{width:86px;height:86px;border-radius:26px;position:relative;display:grid;place-items:center;background:#2b2930}
+.orb .ring{position:absolute;inset:-9px;border-radius:34px;border:2px solid #d0bcff;opacity:.55;animation:pulse 2.2s ease-in-out infinite}
+@keyframes pulse{0%,100%{transform:scale(.94);opacity:.65}50%{transform:scale(1.05);opacity:.25}}
+.orb svg{width:40px;height:40px;stroke:#d0bcff;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+h1{font-size:19px;font-weight:600;letter-spacing:.5px}
+.sub{font-size:12.5px;color:#cac4d0;margin-top:6px;font-variant-numeric:tabular-nums}
+.state-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:999px;font-size:11.5px;font-weight:600;background:#4a4458;color:#e8def8;margin-top:12px}
+.state-chip.done{background:#1d5a2b;color:#a9e5b7}.state-chip.failed{background:#8c1d18;color:#f2b8b5}
+.steps{list-style:none;margin:18px 0 4px;display:flex;flex-direction:column;gap:4px}
+.step{display:flex;align-items:center;gap:12px;padding:9px 10px;border-radius:14px;font-size:13.5px}
+.step-name{flex:1;min-width:0}
+.step-detail{font-size:11px;color:#938f99;margin-top:2px;white-space:pre-wrap;word-break:break-all}
+.ic{width:26px;height:26px;flex:none;border-radius:50%;display:grid;place-items:center}
+.ic svg{width:16px;height:16px;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.ic.pending{border:1.6px solid #49454f}
+.ic.running{border:none}.ic.running svg{stroke:#d0bcff;animation:spin 1.1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.ic.done{background:#1d5a2b}.ic.done svg{stroke:#a9e5b7}
+.ic.failed{background:#8c1d18}.ic.failed svg{stroke:#f2b8b5}
+.step.running{background:#2b2930}
+.foot{width:min(680px,100%);margin-top:16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:#938f99}
+.btn{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 18px;border-radius:999px;border:none;font-size:13px;font-weight:600;cursor:pointer;background:#d0bcff;color:#381e72;text-decoration:none}
+.btn:active{transform:scale(.96)}
+.btn.ghost{background:transparent;color:#d0bcff;border:1px solid #49454f}
+.banner{display:none;margin-top:18px;border-radius:18px;padding:16px;font-size:13px;line-height:1.8}
+.banner.ok{display:block;background:#1d5a2b;color:#c4f0cf}
+.banner.err{display:block;background:#8c1d18;color:#f9dedc}
+.banner b{font-size:14px}
+.banner a{color:inherit;font-weight:700}
+details{margin-top:16px;background:#1d1b20;border-radius:16px;overflow:hidden}
+summary{cursor:pointer;padding:12px 16px;font-size:12.5px;color:#cac4d0;user-select:none}
+pre{max-height:220px;overflow:auto;padding:0 16px 14px;font-size:10.5px;line-height:1.7;color:#b9b2c4;font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<div class="brand"><span class="shield"><svg viewBox="0 0 24 24" width="17" height="17" stroke="#d0bcff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/></svg></span>我的博客 · 部署进度</div>
+
+<div class="card">
+  <div class="orb-wrap">
+    <div class="orb" id="orb"><div class="ring"></div>
+      <svg id="orbIcon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+    </div>
+    <div style="text-align:center">
+      <h1 id="bigTitle">正在部署我的博客</h1>
+      <div class="sub" id="bigSub">准备中…</div>
+      <span class="state-chip" id="stateChip">部署进行中</span>
+    </div>
+  </div>
+
+  <ul class="steps" id="steps"></ul>
+
+  <div class="banner" id="banner"></div>
+
+  <details open>
+    <summary>实时日志（自动刷新）<span id="logPath" style="opacity:.6"></span></summary>
+    <pre id="logBox">（等待日志…）</pre>
+  </details>
+
+  <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+    <button class="btn ghost" id="copyBtn"><svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>复制日志</button>
+    <a class="btn" id="openBlogBtn" href="#" style="display:none"><svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>打开博客</a>
+  </div>
+</div>
+
+<div class="foot"><span>部署完成后此地址将由你的博客自动接管</span><span id="hostEcho"></span></div>
+
+<script>
+var stepsEl=document.getElementById('steps'),logBox=document.getElementById('logBox'),bigTitle=document.getElementById('bigTitle'),bigSub=document.getElementById('bigSub'),stateChip=document.getElementById('stateChip'),banner=document.getElementById('banner'),orbIcon=document.getElementById('orbIcon'),openBlog=document.getElementById('openBlogBtn'),copyBtn=document.getElementById('copyBtn');
+document.getElementById('hostEcho').textContent='当前地址: '+location.host;
+var ICONS={
+ pending:'<span class="ic pending"></span>',
+ running:'<span class="ic running"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-opacity=".25"/><path d="M21 12a9 9 0 0 0-9-9"/></svg></span>',
+ done:'<span class="ic done"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 10"/></svg></span>',
+ failed:'<span class="ic failed"><svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></span>'};
+var STEP_NAMES={sysdeps:'安装系统依赖',caddy:'安装 Caddy（自动 HTTPS）',app:'获取应用代码',venv:'Python 环境与依赖',config:'站点配置 / 域名 / HTTPS 证书',services:'systemd 服务与防火墙',verify:'启动服务并验证'};
+var lastLog='',lastState='';
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function fmtElapsed(a,b){var s=Math.max(0,(b||Math.floor(Date.now()/1000))-a);var m=Math.floor(s/60);return (m?m+' 分 ':'')+(s%60)+' 秒';}
+function render(s){
+ lastState=s.state;
+ var html='';
+ (s.steps||[]).forEach(function(st){
+   html+='<li class="step '+esc(st.status)+'">'+(ICONS[st.status]||ICONS.pending)+'<span class="step-name">'+esc(STEP_NAMES[st.key]||st.key)+(st.detail?'<div class="step-detail">'+esc(st.detail)+'</div>':'')+'</span></li>';
+ });
+ stepsEl.innerHTML=html||'<li class="step"><span class="step-name" style="color:#938f99">正在初始化…</span></li>';
+ bigSub.textContent='已用时 '+fmtElapsed(s.started_at||Math.floor(Date.now()/1000), s.state==='running'?null:s.finished_at)+' · 版本 '+(s.version||'');
+ if(s.state==='done'){
+   stateChip.textContent='部署完成';stateChip.className='state-chip done';
+   bigTitle.textContent='部署完成';
+   orbIcon.innerHTML='<polyline points="20 6 9 17 4 10"/>';
+   banner.className='banner ok';
+   banner.innerHTML='<b>博客已上线</b><br>博客前台：<a href="https://'+esc(s.blog_host)+'/">https://'+esc(s.blog_host)+'/</a><br>管理后台：<a href="https://'+esc(s.admin_host)+'/">https://'+esc(s.admin_host)+'/</a><br>首次进入管理后台会要求设置管理员账号密码。';
+   if(s.blog_host){openBlog.href='https://'+s.blog_host+'/';openBlog.style.display='inline-flex';}
+   document.title='我的博客 · 部署完成';
+ }else if(s.state==='failed'){
+   stateChip.textContent='部署失败';stateChip.className='state-chip failed';
+   bigTitle.textContent='部署未完成';
+   orbIcon.innerHTML='<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>';
+   banner.className='banner err';
+   banner.innerHTML='<b>某一步执行失败</b><br>请截图本页或点击「复制日志」把日志交给站长排查。<br>修复后重新运行安装脚本即可（可安全重跑）。'+(s.failed_step?'<br>失败步骤：'+esc(STEP_NAMES[s.failed_step]||s.failed_step):'');
+   document.title='我的博客 · 部署失败';
+ }else{
+   stateChip.textContent='部署进行中';stateChip.className='state-chip';
+   document.title='我的博客 · 正在部署';
+ }
+ if(s.log_file){document.getElementById('logPath').textContent=' · '+s.log_file;}
+}
+function tick(){
+ fetch('/status.json',{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){
+   render(s);
+   fetch('/log',{cache:'no-store'}).then(function(r){return r.text();}).then(function(t){
+     var lines=t.split('\n');var tail=lines.slice(-40).join('\n');
+     if(tail!==lastLog){lastLog=tail;logBox.textContent=tail;logBox.scrollTop=logBox.scrollHeight;}
+   }).catch(function(){});
+ }).catch(function(){bigSub.textContent='状态读取失败，正在重试…';});
+}
+copyBtn.addEventListener('click',function(){
+ var text='我的博客 · 部署日志\n\n'+lastLog;
+ function fallback(){var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();try{document.execCommand('copy');copyBtn.textContent='已复制到剪贴板';}catch(e){copyBtn.textContent='复制失败，请手动选择下方日志';}document.body.removeChild(ta);}
+ if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){copyBtn.textContent='已复制到剪贴板';},fallback);}else{fallback();}
+ setTimeout(function(){copyBtn.innerHTML='<svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>复制日志';},2600);
+});
+setInterval(tick,2000);tick();
+</script></body></html>"""
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _send(self, body, ctype="text/html; charset=utf-8", code=200):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        if self.path == "/" or self.path.startswith("/index"):
+            self._send(HTML)
+        elif self.path == "/status.json":
+            try:
+                with open(STATUS_FILE, "rb") as f: data = f.read()
+            except OSError:
+                data = b'{"state":"running","steps":[],"started_at":0,"version":""}'
+            self._send(data, "application/json; charset=utf-8")
+        elif self.path == "/log":
+            try:
+                with open(LOG_FILE, "rb") as f:
+                    f.seek(0, os.SEEK_END); size = f.tell(); f.seek(max(0, size - 65536)); data = f.read()
+            except OSError:
+                data = b"(log not ready)"
+            self._send(data, "text/plain; charset=utf-8")
+        else:
+            self._send("Not Found", "text/plain; charset=utf-8", 404)
+ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+PYEOF
+  # 端口被占用就换 8081，再不行就放弃进度页（不影响安装）
+  local port="$STATUS_PORT"
+  if ! "$PYTHON_BIN" - "$port" <<'PY'
+import socket, sys
+s = socket.socket()
+try:
+    s.bind(("0.0.0.0", int(sys.argv[1])))
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+  then
+    warn "端口 $port 被占用，进度页改用 8081；若 8081 也被占用则跳过进度页"
+    port=8081
+    "$PYTHON_BIN" - "$port" <<'PY' || { warn "进度页启动失败（不影响安装本体）"; return 0; }
+import socket, sys
+s = socket.socket()
+s.bind(("0.0.0.0", int(sys.argv[1])))
+PY
+  fi
+  export STATUS_PORT="$port"
+  rm -f "$STATUS_PIDFILE"
+  "$PYTHON_BIN" "$status_dir/server.py" "$STATUS_FILE" "$LOG_FILE" "$STATUS_PORT" >/dev/null 2>&1 &
+  echo $! > "$STATUS_PIDFILE"
+  STATUS_ENABLED=1
+  log "部署进度页已上线: http://${DISPLAY_IP}:${STATUS_PORT}/"
+}
+
+stop_status_server() {
+  [ -f "$STATUS_PIDFILE" ] && kill "$(cat "$STATUS_PIDFILE")" 2>/dev/null || true
+  rm -f "$STATUS_PIDFILE"
+  STATUS_ENABLED=0
+}
+
+# ============================================================
+#  端口检查（先杀掉上一次运行残留的进度页，再查 80/443）
+# ============================================================
+if [ -f "$STATUS_PIDFILE" ] && [ "$DRY_RUN" != "1" ]; then
+  old_pid=$(cat "$STATUS_PIDFILE" 2>/dev/null || true)
+  if [ -n "$old_pid" ] && ps -p "$old_pid" -o args= 2>/dev/null | grep -q 'server.py'; then
+    warn "检测到上一次安装残留的进度页（PID $old_pid），已停止"
+    kill "$old_pid" 2>/dev/null || true
+    rm -f "$STATUS_PIDFILE"
+    sleep 0.5
+  fi
+fi
+
 check_ports() {
   local in_use=0
   if command -v ss >/dev/null 2>&1; then
-    if ss -ltn "sport = :80" 2>/dev/null | grep -q LISTEN || ss -ltn 2>/dev/null | grep -qE '[:.]80[[:space:]]'; then in_use=1; fi
-    if ss -ltn "sport = :443" 2>/dev/null | grep -q LISTEN || ss -ltn 2>/dev/null | grep -qE '[:.]443[[:space:]]'; then in_use=1; fi
+    ss -ltn 2>/dev/null | grep -qE '[:.]80[[:space:]]' && in_use=1
+    ss -ltn 2>/dev/null | grep -qE '[:.]443[[:space:]]' && in_use=1
   fi
   [ "$in_use" = "0" ] && return 0
   warn "80/443 端口已被占用"
@@ -223,95 +632,133 @@ check_ports() {
     return 0
   fi
   ss -ltnp 2>/dev/null | grep -E '[:.](80|443)\b' || true
-  die "请先释放 80/443 端口（或用 FORCE_PORTS=1 自动停用冲突服务）"
+  die "请先释放 80/443 端口（或用 FORCE_PORTS=1 自动停用冲突服务；若是上次部署残留的进度页，本脚本会自动清理）"
 }
 check_ports
 
-# ---------- 安装基础依赖 ----------
-install_base() {
-  if [ "$PKG_FAMILY" = "apt" ]; then
-    run "apt-get update -y"
-    run "DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates tar gzip openssl python3 python3-venv python3-pip sqlite3"
-  else
-    run "dnf -y install curl ca-certificates tar gzip openssl sqlite which"
-    local installed=0
-    for py in $PYTHON_PREF; do
-      if run "dnf -y install $py ${py}-pip"; then installed=1; break; fi
-    done
-    [ "$installed" = "1" ] || die "未能安装 Python3（Rocky 8 需要 AppStream 仓库可用）"
+# 启动进度页（失败不影响安装本体）
+start_status_server
+write_status running
+
+# ============================================================
+#  步骤 2：安装 Caddy（自动 HTTPS）—— 国内 VPS 优化
+# ============================================================
+step caddy running "正在安装 Caddy（系统源 → COPR/Cloudsmith 官方源 → TUNA/GitHub 二进制兜底）…"
+CURL_OPTS="-fL --retry 3 --connect-timeout 10"
+
+caddy_binary_from_urls() {
+  local version="$1"
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  local -a urls=(
+    "https://mirrors.tuna.tsinghua.edu.cn/github-release/caddyserver/caddy/v${version}/caddy_${version}_linux_${CADDY_ARCH}.tar.gz"
+    "https://mirrors.tuna.tsinghua.edu.cn/github-release/caddyserver/caddy/caddy_${version}_linux_${CADDY_ARCH}.tar.gz"
+    "https://github.com/caddyserver/caddy/releases/download/v${version}/caddy_${version}_linux_${CADDY_ARCH}.tar.gz"
+  )
+  local url
+  for url in "${urls[@]}"; do
+    log "尝试下载 Caddy v${version}: $url"
+    if curl $CURL_OPTS --max-time 300 -o "$tmpdir/caddy.tar.gz" "$url" && tar -xzf "$tmpdir/caddy.tar.gz" -C "$tmpdir" caddy 2>/dev/null; then
+      install -m 0755 "$tmpdir/caddy" /usr/local/bin/caddy
+      rm -rf "$tmpdir"
+      return 0
+    fi
+    warn "下载失败，尝试下一个源……"
+  done
+  rm -rf "$tmpdir"
+  return 1
+}
+
+install_caddy_cloudsmith() {
+  # Caddy 官方 RPM 仓库（Cloudsmith CDN），Rocky/RHEL 8/9 通用
+  local major="${OS_VER%%.*}"
+  log "配置 Caddy 官方 RPM 源（Cloudsmith，el${major:-9}）…"
+  if ! curl -1sLf $CURL_OPTS --max-time 60 -o /etc/yum.repos.d/caddy-stable.repo \
+      "https://dl.cloudsmith.io/public/caddy/stable/rpm/el/${major:-9}/${RPM_ARCH}/caddy.repo"; then
+    warn "Cloudsmith caddy.repo 下载失败"
+    return 1
   fi
-}
-log "安装系统依赖……"
-install_base
-
-# 选择可用的 python3
-PYTHON_BIN=""
-for py in python3.13 python3.12 python3.11 python3.10 python3.9 python3; do
-  if command -v "$py" >/dev/null 2>&1; then PYTHON_BIN=$(command -v "$py"); break; fi
-done
-[ -n "$PYTHON_BIN" ] || die "未找到 python3"
-PY_VER=$("$PYTHON_BIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
-ok "Python: $PYTHON_BIN ($PY_VER)"
-"$PYTHON_BIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || die "Python 版本过低（需要 ≥ 3.9）"
-# venv 可用性
-"$PYTHON_BIN" -c 'import venv' 2>/dev/null || {
-  if [ "$PKG_FAMILY" = "apt" ]; then run "DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip"; fi
+  # 预导入 GPG key（.repo 里也声明了 gpgkey，双保险）
+  rpm --import "https://dl.cloudsmith.io/public/caddy/stable/gpg.key" 2>/dev/null || true
+  if prun 300 'dnf -y install caddy'; then
+    log "已通过 Caddy 官方 RPM 源安装"
+    return 0
+  fi
+  rm -f /etc/yum.repos.d/caddy-stable.repo
+  return 1
 }
 
-# ---------- 安装 Caddy（自动 HTTPS） ----------
 install_caddy() {
-  if command -v caddy >/dev/null 2>&1; then ok "Caddy 已存在: $(caddy version | head -1)"; return 0; fi
+  if [ "$DRY_RUN" = "1" ]; then
+    printf '[dry-run] 安装 Caddy：系统包 → COPR 官方源（@caddy/caddy）→ Cloudsmith 官方 RPM 源 → TUNA/GitHub 二进制兜底\n'
+    CADDY_FROM_BINARY=0
+    return 0
+  fi
+  if command -v caddy >/dev/null 2>&1; then ok "Caddy 已存在: $(caddy version 2>/dev/null | head -1)"; return 0; fi
   log "安装 Caddy……"
   if [ "$PKG_FAMILY" = "apt" ]; then
-    if run "DEBIAN_FRONTEND=noninteractive apt-get install -y caddy"; then
+    if prun 420 'apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y caddy'; then
       systemctl enable caddy >/dev/null 2>&1 || true
       ok "Caddy 已通过系统包安装"
       return 0
     fi
-    warn "系统仓库中没有可用的 Caddy，改用官方二进制"
+    warn "系统仓库中没有可用的 Caddy，改用镜像二进制……"
   else
-    if run "dnf -y install caddy"; then systemctl enable caddy >/dev/null 2>&1 || true; ok "Caddy 已通过系统包安装"; return 0; fi
-    warn "系统仓库中没有 Caddy，尝试启用 EPEL…"
-    if run "dnf -y install epel-release" && run "dnf -y install caddy"; then
+    # Rocky / RHEL：系统源 → COPR 官方源 → Cloudsmith 官方 RPM 源 → 二进制兜底
+    if prun 240 'dnf -y install caddy'; then
       systemctl enable caddy >/dev/null 2>&1 || true
-      ok "Caddy 已通过 EPEL 安装"
+      ok "Caddy 已通过系统包安装"
       return 0
     fi
-    warn "EPEL 也不可用，改用官方二进制"
+    warn "系统仓库中没有 Caddy，改用 COPR 官方源（Rocky 官方文档做法）……"
+    if prun 420 "dnf -y install 'dnf-command(copr)' || dnf -y install dnf-plugins-core" \
+       && prun 180 'dnf copr enable -y @caddy/caddy' \
+       && prun 300 'dnf -y install caddy'; then
+      systemctl enable caddy >/dev/null 2>&1 || true
+      ok "Caddy 已通过 COPR 官方源安装"
+      return 0
+    fi
+    warn "COPR 安装失败，改用 Caddy 官方 RPM 源（Cloudsmith）……"
+    if install_caddy_cloudsmith; then
+      systemctl enable caddy >/dev/null 2>&1 || true
+      ok "Caddy 已通过 Caddy 官方 RPM 源安装"
+      return 0
+    fi
+    warn "DNF 途径全部失败，改用二进制镜像（TUNA 清华镜像 → GitHub 官方）……"
   fi
-  # 官方二进制兜底：https://github.com/caddyserver/caddy/releases
-  local tag version tmpdir
-  tag=$(curl -fsSL --max-time 15 https://api.github.com/repos/caddyserver/caddy/releases/latest 2>/dev/null | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v[0-9.]+"' | grep -oE '[0-9.]+' | head -1 || true)
-  version="${tag:-2.8.4}"
-  tmpdir=$(mktemp -d)
-  local url="https://github.com/caddyserver/caddy/releases/download/v${version}/caddy_${version}_linux_${CADDY_ARCH}.tar.gz"
-  log "下载 $url"
-  run "curl -fL --retry 3 --max-time 300 -o '$tmpdir/caddy.tar.gz' '$url'"
-  run "tar -xzf '$tmpdir/caddy.tar.gz' -C '$tmpdir' caddy"
-  run "install -m 0755 '$tmpdir/caddy' /usr/local/bin/caddy"
-  run "rm -rf '$tmpdir'"
-  command -v caddy >/dev/null 2>&1 || [ "$DRY_RUN" = "1" ] || die "Caddy 二进制安装失败"
+  # 二进制兜底：TUNA 清华镜像 → 官方 GitHub
+  local version="${CADDY_VERSION:-}"
+  if [ -z "$version" ]; then
+    version=$(curl $CURL_OPTS --max-time 20 https://api.github.com/repos/caddyserver/caddy/releases/latest 2>/dev/null | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v[0-9.]+"' | grep -oE '[0-9.]+' | head -1 || true)
+  fi
+  version="${version:-2.11.9}"
+  caddy_binary_from_urls "$version" || die "Caddy 安装失败。请手动安装后重跑本脚本：Rocky 见 https://docs.rockylinux.org/9/guides/web/caddy/ ，或设置 CADDY_VERSION 后重试"
   CADDY_FROM_BINARY=1
-  systemctl enable caddy >/dev/null 2>&1 || true
   ok "Caddy v${version} 已安装到 /usr/local/bin/caddy"
 }
 CADDY_FROM_BINARY=0
 install_caddy
+# 系统包自动拉起的 caddy 会占用 80 端口，先停掉（最终步骤统一拉起）
+if command -v systemctl >/dev/null 2>&1; then systemctl stop caddy >/dev/null 2>&1 || true; fi
+step caddy done "$(command -v caddy >/dev/null 2>&1 && caddy version 2>/dev/null | head -1 || echo '将安装 Caddy')"
 
-# ---------- 获取应用代码 ----------
+# ============================================================
+#  步骤 3：获取应用代码
+# ============================================================
+step app running "正在获取应用代码…"
 fetch_app() {
   if [ -f "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/server/requirements.txt" ]; then
     SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     log "使用脚本旁的本地代码: $SCRIPT_DIR"
     run "mkdir -p '$INSTALL_DIR'"
-    if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] cp -a %s/. %s\n' "$SCRIPT_DIR" "$INSTALL_DIR"; return 0; fi
+    if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] tar 复制 %s → %s\n' "$SCRIPT_DIR" "$INSTALL_DIR"; return 0; fi
     ( cd "$SCRIPT_DIR" && tar --exclude='./.git' --exclude='./data' --exclude='./venv' -cf - . ) | tar -xf - -C "$INSTALL_DIR"
     return 0
   fi
   log "下载应用代码: $REPO_TARBALL"
   local tmpdir
   tmpdir=$(mktemp -d)
-  run "curl -fL --retry 3 --max-time 600 -o '$tmpdir/src.tar.gz' '$REPO_TARBALL'"
+  run "curl $CURL_OPTS --max-time 600 -o '$tmpdir/src.tar.gz' '$REPO_TARBALL'"
   run "mkdir -p '$INSTALL_DIR'"
   run "tar -xzf '$tmpdir/src.tar.gz' -C '$tmpdir'"
   if [ "$DRY_RUN" != "1" ]; then
@@ -323,24 +770,31 @@ fetch_app() {
 }
 fetch_app
 [ "$DRY_RUN" = "1" ] || [ -f "$INSTALL_DIR/server/requirements.txt" ] || die "应用代码获取失败（缺少 server/requirements.txt）"
+step app done "代码已就位: $INSTALL_DIR"
 
-# ---------- Python 虚拟环境 + 依赖 ----------
+# ============================================================
+#  步骤 4：Python 虚拟环境 + 依赖（官方 PyPI 失败自动回退清华镜像）
+# ============================================================
+step venv running "正在创建虚拟环境并安装依赖…"
 log "创建虚拟环境并安装 Python 依赖……"
 run "rm -rf '$INSTALL_DIR/venv'"
 run "'$PYTHON_BIN' -m venv '$INSTALL_DIR/venv'"
 PIP_INDEX="${PIP_INDEX_URL:-https://pypi.org/simple}"
-if ! run "'$INSTALL_DIR/venv/bin/pip' install --disable-pip-version-check --no-input -i '$PIP_INDEX' -r '$INSTALL_DIR/server/requirements.txt'"; then
+if ! prun 600 "'$INSTALL_DIR/venv/bin/pip' install --disable-pip-version-check --no-input -i '$PIP_INDEX' -r '$INSTALL_DIR/server/requirements.txt'"; then
   warn "官方 PyPI 安装失败，回退清华镜像……"
-  run "'$INSTALL_DIR/venv/bin/pip' install --disable-pip-version-check --no-input -i https://pypi.tuna.tsinghua.edu.cn/simple -r '$INSTALL_DIR/server/requirements.txt'" || die "Python 依赖安装失败（可设置 PIP_INDEX_URL 指定镜像）"
+  prun 600 "'$INSTALL_DIR/venv/bin/pip' install --disable-pip-version-check --no-input -i https://pypi.tuna.tsinghua.edu.cn/simple -r '$INSTALL_DIR/server/requirements.txt'" || die "Python 依赖安装失败（可设置 PIP_INDEX_URL 指定镜像）"
 fi
+step venv done "依赖安装完成"
 
-# ---------- 运行用户与数据目录 ----------
+# ============================================================
+#  步骤 5：运行用户 / config.json / Caddyfile / myblog.service
+# ============================================================
+step config running "正在写入站点配置与 Caddyfile…"
 if ! id myblog >/dev/null 2>&1; then run "useradd --system --no-create-home --shell /sbin/nologin myblog || useradd --system --no-create-home --shell /usr/sbin/nologin myblog"; fi
 run "mkdir -p '$INSTALL_DIR/data'"
 run "chown -R myblog:myblog '$INSTALL_DIR/data'"
 run "chmod 700 '$INSTALL_DIR/data'"
 
-# ---------- 写入 config.json ----------
 log "写入站点配置……"
 if [ "$DRY_RUN" != "1" ]; then
   python3 - "$INSTALL_DIR/config.json" "$BLOG_HOST" "$ADMIN_HOST" "$TG_BOT_TOKEN" "$TG_CHAT_ID" <<'PY'
@@ -364,37 +818,6 @@ PY
   chown myblog:myblog "$INSTALL_DIR/config.json"
 fi
 
-# ---------- myblog.service ----------
-log "安装 systemd 服务……"
-if [ "$DRY_RUN" != "1" ]; then
-  cat > /etc/systemd/system/myblog.service <<EOF
-[Unit]
-Description=MyBlog (我的博客) backend
-After=network-online.target caddy.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=myblog
-Group=myblog
-Environment=MYBLOG_HOME=$INSTALL_DIR
-ExecStart=$INSTALL_DIR/venv/bin/uvicorn app.main:app --app-dir $INSTALL_DIR/server --host 127.0.0.1 --port $APP_PORT
-Restart=always
-RestartSec=3
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectSystem=full
-ProtectHome=yes
-ReadWritePaths=$INSTALL_DIR/data
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-EOF
-fi
-
-# ---------- Caddyfile（双域名，两个独立证书，全自动 HTTPS） ----------
-log "写入 Caddyfile……"
 if [ "$DRY_RUN" != "1" ]; then
   mkdir -p /etc/caddy
   if [ -f /etc/caddy/Caddyfile ]; then
@@ -450,8 +873,39 @@ WantedBy=multi-user.target
 EOF
   fi
 fi
+step config done "域名与 HTTPS 配置已写入"
 
-# ---------- 防火墙 ----------
+# ============================================================
+#  步骤 6：myblog.service + 防火墙
+# ============================================================
+step services running "正在注册 systemd 服务并放行防火墙…"
+if [ "$DRY_RUN" != "1" ]; then
+  cat > /etc/systemd/system/myblog.service <<EOF
+[Unit]
+Description=MyBlog (我的博客) backend
+After=network-online.target caddy.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=myblog
+Group=myblog
+Environment=MYBLOG_HOME=$INSTALL_DIR
+ExecStart=$INSTALL_DIR/venv/bin/uvicorn app.main:app --app-dir $INSTALL_DIR/server --host 127.0.0.1 --port $APP_PORT
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+ReadWritePaths=$INSTALL_DIR/data
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+fi
+
 log "配置防火墙（放行 80/443）……"
 if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
   run "firewall-cmd --permanent --add-service=http --add-service=https"
@@ -464,39 +918,61 @@ elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status
 else
   log "未检测到启用的 firewalld/ufw，跳过（请确认云安全组已放行 80/443）"
 fi
-
-# ---------- 启动服务 ----------
-log "启动服务……"
 run "systemctl daemon-reload"
 run "systemctl enable myblog"
+step services done
+
+# ============================================================
+#  步骤 7：启动 + 健康检查 + 证书签发
+# ============================================================
+step verify running "正在启动服务并等待 HTTPS 证书签发…"
 run "systemctl restart myblog"
 if [ "$DRY_RUN" != "1" ]; then
-  systemctl reload caddy 2>/dev/null || systemctl restart caddy
-  ok "Caddy 已启动"
-fi
-
-# ---------- 健康检查 ----------
-if [ "$DRY_RUN" != "1" ]; then
   sleep 2
-  if curl -fsS --max-time 10 "http://127.0.0.1:$APP_PORT/healthz" >/dev/null; then
-    ok "后端健康检查通过（127.0.0.1:$APP_PORT）"
-  else
-    die "后端启动失败，请查看: journalctl -u myblog -n 50 --no-pager"
+  ok_flag=0
+  for i in $(seq 1 15); do
+    if curl -fsS --max-time 10 "http://127.0.0.1:$APP_PORT/healthz" >/dev/null 2>&1; then ok_flag=1; break; fi
+    sleep 2
+  done
+  [ "$ok_flag" = "1" ] || die "后端启动失败，请查看: journalctl -u myblog -n 50 --no-pager"
+  ok "后端健康检查通过（127.0.0.1:$APP_PORT）"
+
+  # 先放掉 80 端口给 Caddy（进度页已完成使命，保留最后状态的截图即可）
+  write_status running
+  log "正在切换到 Caddy（部署进度页即将关闭）……"
+  stop_status_server
+  systemctl enable caddy >/dev/null 2>&1 || true
+  if ! systemctl reload caddy 2>/dev/null; then
+    if ! systemctl restart caddy; then
+      start_status_server >/dev/null 2>&1 || true
+      die "Caddy 启动失败，请查看: journalctl -u caddy -n 50 --no-pager"
+    fi
   fi
+  ok "Caddy 已启动"
+
   log "等待 Caddy 签发证书（首次约 10–60 秒）……"
   CERT_OK=0
-  for i in $(seq 1 24); do
+  for i in $(seq 1 36); do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://$BLOG_HOST/healthz" 2>/dev/null || echo 000)
     if [ "$code" = "200" ]; then CERT_OK=1; break; fi
     sleep 5
   done
-  if [ "$CERT_OK" = "1" ]; then ok "HTTPS 证书签发成功"; else
-    warn "证书暂未就绪（Caddy 会持续重试）。若 5 分钟后仍失败：确认 DNS 已指向本机、80/443 可达、且域名未触发 Let's Encrypt 限流。"
+  if [ "$CERT_OK" = "1" ]; then
+    ok "HTTPS 证书签发成功"
+    step verify done "证书已签发，博客可访问"
+  else
+    warn "证书暂未就绪（Caddy 会持续重试）。确认 DNS 已指向本机、80/443 可达、且域名未触发 Let's Encrypt 限流。"
+    step verify done "服务已启动，证书签发中（Caddy 会自动重试）"
   fi
+  INSTALL_STATE="done"
+  export INSTALL_STATE
+  write_status done
+else
+  step verify done "演练完成"
 fi
 
 # ---------- 完成 ----------
-cat <<EOF
+cat >&3 <<EOF
 
 ${C_GREEN}${C_BOLD}  部署完成${C_RESET}
 
@@ -518,3 +994,4 @@ ${C_GREEN}${C_BOLD}  部署完成${C_RESET}
   更新：sudo bash scripts/update.sh
 
 EOF
+log "部署完成: https://$BLOG_HOST （后台 https://$ADMIN_HOST）"

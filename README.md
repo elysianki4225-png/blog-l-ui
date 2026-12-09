@@ -84,11 +84,24 @@ curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin
 | `LE_EMAIL` | Let's Encrypt 通知邮箱 |
 | `TG_BOT_TOKEN` / `TG_CHAT_ID` | 安装时预绑定 Telegram 存储 |
 | `MYBLOG_PORT` | 后端端口（默认 `8080`） |
+| `MYBLOG_STATUS_PORT` | 部署进度页端口（默认 `80`；设为 `0` 关闭进度页） |
 | `MYBLOG_ASSUME_YES=1` | 跳过确认提示 |
 | `MYBLOG_DRY_RUN=1` | 仅演练，不做任何系统改动 |
 | `FORCE_PORTS=1` | 80/443 被占用时自动停用冲突服务（nginx/httpd/apache2/caddy） |
 | `PIP_INDEX_URL` | 自定义 PyPI 源（官方源失败时自动回退清华镜像） |
 | `REPO_TARBALL` | 自定义代码包地址（可指向 fork/分支） |
+
+### 部署进度页（断线也能看）
+
+脚本对断线做了双层保护：
+
+1. **管道模式自动落盘**：如果你是用 `curl … | sudo bash` 的方式安装，检测到是管道时，脚本会先把自身完整下载到 `/tmp/myblog-install.*.sh` 再 `exec` 重新执行——之后即使 SSH 中断，脚本也已经「站在磁盘上」，不会因管道断流而停止。
+2. **确认后彻底忽略挂断信号**：确认「开始安装」后，脚本启动一个独立的进度页（默认占用 80 端口），并忽略 SIGHUP/SIGPIPE/SIGINT/SIGTERM/SIGQUIT——之后关闭终端、断开 SSH（包括手机 SSH）都不会中断部署，只是终端里看不到输出；部署过程照常写入 `/var/log/myblog-install.log`。
+
+- 打开 `http://<你的服务器IP>/`（端口见上方确认页，默认 `80`；若 80 被占用自动改用 `8081`）即可看到实时进度：当前步骤、每步状态、已用时、完整日志，失败时显示红色原因、成功时直接出现「打开博客」按钮。
+- 进度页是零依赖的 Python 标准库小服务，断线保护与安装主流程无关；**部署成功后它会自动关闭，端口交给 Caddy**；失败时会保留以便查看原因（修复后重跑脚本即可，重跑会自动清理残留进度页）。
+- 手机 SSH 断线后想确认部署是否还在：直接用手机浏览器打开上面的地址刷新即可，或 `cat /var/log/myblog-install.log`。
+- 说明：进度页无需登录，知道 IP 即可打开；部署完成后即失效，不会长期暴露。如果你非常在意，也可以用 `MYBLOG_STATUS_PORT=0 sudo bash install.sh` 关闭它。
 
 ### 安装完成后
 
@@ -142,6 +155,10 @@ sudo bash scripts/uninstall.sh --purge  # 卸载（默认保留数据）
 ---
 
 ## 常见问题
+
+### Rocky / RHEL 上卡在安装 Caddy？
+
+Rocky 官方源与 EPEL **都没有** Caddy 包（这正是旧版脚本看似「卡死」的原因：`dnf -y install caddy` 报 `No match for argument: caddy`，随后 epel 元数据下载又极慢）。新版脚本的安装顺序是：系统源 → **COPR 官方源 `@caddy/caddy`**（Rocky 官方文档推荐做法）→ **Cloudsmith Caddy 官方 RPM 源** → 清华 TUNA / GitHub 官方二进制兜底，且每一步都有超时限制，不会再无限期悬停。期间请以进度页（`http://<IP>/`）或 `/var/log/myblog-install.log` 为准，不要反复 Ctrl+C。
 
 **Q：证书签发失败？**
 1) 确认域名 A/AAAA 记录已指向本机（`ping 域名`）；2) 云安全组/防火墙放行 80 与 443；3) nip.io 域名依赖 `*.nip.io` DNS，如所在地解析失败可改用自定义域名。Caddy 会持续自动重试。
