@@ -161,6 +161,49 @@ step() {  # step <key> <pending|running|done|failed> [detail]
   write_status running
 }
 
+# 安装中途失败时，尽力把“上一次还能用的站”救回来：
+# 第 2 步会主动停掉 Caddy 给进度页让 80，若中途失败而不恢复，站点会一直下线。
+restore_previous_web() {
+  [ "$DRY_RUN" = "1" ] && return 0
+  local CADDY_DIR="${CADDY_DIR:-/etc/caddy}"
+  # 本次运行如果重写过 Caddyfile，则从“本次重写之前生成的最新备份”还原
+  if [ "${CADDYFILE_REWRITTEN:-0}" = "1" ]; then
+    local backed_up
+    backed_up=$(ls -1t "$CADDY_DIR"/Caddyfile.bak.* 2>/dev/null | head -1 || true)
+    if [ -n "$backed_up" ]; then
+      if cp -f "$backed_up" "$CADDY_DIR/Caddyfile" 2>/dev/null; then
+        log "已还原 Caddyfile（来自 $backed_up）"
+      fi
+    fi
+  fi
+  # 腾出 :80：如果进度页还占着，先迁到 8088（与部署成功时的切换流程一致）
+  if [ "${STATUS_ENABLED:-0}" = "1" ] && [ "${STATUS_PORT:-}" = "80" ]; then
+    stop_status_server
+    STATUS_PORT=8088
+    export STATUS_PORT
+    start_status_server >/dev/null 2>&1 || true
+  fi
+  local restored=0
+  if systemctl cat caddy.service >/dev/null 2>&1 || command -v caddy >/dev/null 2>&1; then
+    if systemctl reload caddy >/dev/null 2>&1 || systemctl restart caddy >/dev/null 2>&1; then
+      ok "已恢复上一次正常运行的 Caddy（站点重新可用）"
+      restored=1
+    else
+      warn "Caddy 未能自动恢复——请查看: journalctl -u caddy -n 50 --no-pager"
+    fi
+  fi
+  if systemctl cat myblog.service >/dev/null 2>&1; then
+    if systemctl restart myblog >/dev/null 2>&1; then
+      ok "myblog 后端已恢复"
+      restored=1
+    else
+      warn "myblog 未能自动恢复——请查看: journalctl -u myblog -n 50 --no-pager"
+    fi
+  fi
+  [ "$restored" = "0" ] && log "未检测到可恢复的旧部署（全新安装属正常）"
+  return 0
+}
+
 die() {
   local msg="$*"
   printf '%s[x]%s %s\n' "$C_RED" "$C_RESET" "$msg" >&2
@@ -170,6 +213,7 @@ die() {
   INSTALL_STATE="failed"
   export INSTALL_STATE FAILED_MSG="$msg"
   write_status failed "$CURRENT_STEP"
+  restore_previous_web
   if [ "${STATUS_PORT:-80}" != "0" ]; then
     printf '\n  部署未完成。进度页（如未被本脚本停止）: http://<本机IP>:%s/  —— 其中包含完整日志。\n  修复后重新运行本脚本即可（可安全重跑，安装过程幂等）。\n' "$STATUS_PORT" >&2
   else
@@ -896,6 +940,7 @@ $TLS_ISSUERS
 	}
 }
 EOF
+  CADDYFILE_REWRITTEN=1
   if [ "$CADDY_FROM_BINARY" = "1" ]; then
     cat > /etc/systemd/system/caddy.service <<'EOF'
 [Unit]
