@@ -17,7 +17,11 @@
 #    LE_EMAIL                     Let's Encrypt 通知邮箱
 #    TG_BOT_TOKEN / TG_CHAT_ID    安装时预绑定 Telegram 存储
 #    MYBLOG_PORT                  后端端口（默认 8080）
-#    MYBLOG_STATUS_PORT           部署进度页端口（默认 80，部署完成后自动释放给 Caddy）
+#    MYBLOG_STATUS_PORT           部署进度页端口（默认 80，切换到 Caddy 前自动迁移到 8088）
+#    ZEROSSL_EAB_KID / ZEROSSL_EAB_HMAC_KEY
+#                                 可选：追加 ZeroSSL 作为第三 ACME 签发源（需先在 ZeroSSL 注册获取 EAB）
+#    证书策略（自动）：Caddy 按 Let's Encrypt → BuyPass（免费 CA，无需注册）→ ZeroSSL（可选）
+#                      顺序签发；Let's Encrypt 限流/不可达时自动回退，部署不会中断
 #    MYBLOG_ASSUME_YES=1          跳过所有确认
 #    MYBLOG_DRY_RUN=1             只演练不执行（不做任何系统改动）
 #    MYBLOG_RAW_URL               管道模式下缓存脚本的地址（默认本仓库 raw 地址）
@@ -124,6 +128,10 @@ out = {
     "admin_host": os.environ.get("ADMIN_HOST", ""),
     "display_ip": os.environ.get("DISPLAY_IP", ""),
     "status_port": os.environ.get("STATUS_PORT", ""),
+    "cert": {
+        "state": os.environ.get("CERT_STATE", ""),
+        "detail": os.environ.get("CERT_DETAIL", ""),
+    },
     "failed_step": failed_step,
     "steps": steps,
     "log_file": log_file,
@@ -373,7 +381,7 @@ ${C_BOLD}
   管理后台（HTTPS）  https://$ADMIN_HOST
   安装目录           $INSTALL_DIR
   后端端口           127.0.0.1:$APP_PORT
-  证书               Let's Encrypt 自动签发 / 到期自动续期
+  证书               Let's Encrypt → BuyPass 自动签发（限流时自动换 CA）/ 到期自动续期
   部署进度页         http://${DISPLAY_IP}/  （确认后自动上线，断开 SSH 也能看）
 ${C_RESET}
 EOF
@@ -509,7 +517,13 @@ function render(s){
    bigTitle.textContent='部署完成';
    orbIcon.innerHTML='<polyline points="20 6 9 17 4 10"/>';
    banner.className='banner ok';
-   banner.innerHTML='<b>博客已上线</b><br>博客前台：<a href="https://'+esc(s.blog_host)+'/">https://'+esc(s.blog_host)+'/</a><br>管理后台：<a href="https://'+esc(s.admin_host)+'/">https://'+esc(s.admin_host)+'/</a><br>首次进入管理后台会要求设置管理员账号密码。<br>SSH 里输入 <b>l-ui</b>（大小写均可）打开管理菜单：启动 / 停止 / 重启 / 日志 / 更新 / 重置密码。';
+   var certHtml='';
+   if(s.cert&&s.cert.state==='failed'){
+     certHtml='<div style="margin-top:10px;padding:10px;border-radius:10px;background:rgba(255,82,82,.22);line-height:1.7"><b>⚠️ HTTPS 证书未签发成功，网站暂时打不开</b><br>'+esc(s.cert.detail)+'<br>排查：SSH 执行 <b>journalctl -u caddy -n 80 --no-pager</b><br>Caddy 会持续在后台自动重试；恢复后会自动可用，无需重装。<br>也可以稍后运行 <b>l-ui deploy</b> 查看证书状态。</div>';
+   }else if(s.cert&&s.cert.state==='ok'&&s.cert.detail){
+     certHtml='<div style="margin-top:8px;opacity:.95">ℹ️ '+esc(s.cert.detail)+'</div>';
+   }
+   banner.innerHTML='<b>博客已上线</b><br>博客前台：<a href="https://'+esc(s.blog_host)+'/">https://'+esc(s.blog_host)+'/</a><br>管理后台：<a href="https://'+esc(s.admin_host)+'/">https://'+esc(s.admin_host)+'/</a><br>首次进入管理后台会要求设置管理员账号密码。<br>SSH 里输入 <b>l-ui</b>（大小写均可）打开管理菜单：启动 / 停止 / 重启 / 日志 / 更新 / 重置密码。'+certHtml;
    if(s.blog_host){openBlog.href='https://'+s.blog_host+'/';openBlog.style.display='inline-flex';}
    document.title='我的博客 · 部署完成';
  }else if(s.state==='failed'){
@@ -822,6 +836,18 @@ PY
 fi
 
 if [ "$DRY_RUN" != "1" ]; then
+  # ACME 签发源（按序自动回退）：Let's Encrypt → BuyPass（免费、无需注册）→ ZeroSSL（可选 EAB）
+  # 任何一家报错/限流，Caddy 自动尝试下一家，绝不中断部署
+  build_tls_issuers() {
+    printf '\ttls {\n'
+    printf '\t\tissuer acme {\n\t\t\tdir https://acme-v02.api.letsencrypt.org/directory\n\t\t}\n'
+    printf '\t\tissuer acme {\n\t\t\tdir https://api.buypass.com/acme/directory\n\t\t}\n'
+    if [ -n "${ZEROSSL_EAB_KID:-}" ] && [ -n "${ZEROSSL_EAB_HMAC_KEY:-}" ]; then
+      printf '\t\tissuer acme {\n\t\t\tdir https://acme.zerossl.com/v2/DV90\n\t\t\teab %s %s\n\t\t}\n' "$ZEROSSL_EAB_KID" "$ZEROSSL_EAB_HMAC_KEY"
+    fi
+    printf '\t}\n'
+  }
+  TLS_ISSUERS="$(build_tls_issuers)"
   mkdir -p /etc/caddy
   if [ -f /etc/caddy/Caddyfile ]; then
     cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%Y%m%d%H%M%S)"
@@ -833,6 +859,7 @@ $( [ -n "$LE_EMAIL" ] && printf '\temail %s\n' "$LE_EMAIL" || printf '' )
 }
 
 $BLOG_HOST {
+$TLS_ISSUERS
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:$APP_PORT
 	header {
@@ -845,6 +872,7 @@ $BLOG_HOST {
 }
 
 $ADMIN_HOST {
+$TLS_ISSUERS
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:$APP_PORT
 	header {
@@ -948,33 +976,68 @@ if [ "$DRY_RUN" != "1" ]; then
   [ "$ok_flag" = "1" ] || die "后端启动失败，请查看: journalctl -u myblog -n 50 --no-pager"
   ok "后端健康检查通过（127.0.0.1:$APP_PORT）"
 
-  # 先放掉 80 端口给 Caddy（进度页已完成使命，保留最后状态的截图即可）
+  # 放掉 80 端口给 Caddy：默认 80 端口的进度页迁移到 8088 继续实时播报；
+  # 用户自定义 STATUS_PORT（含 0=关闭进度页）时保持原样不动
   write_status running
-  log "正在切换到 Caddy（部署进度页即将关闭）……"
-  stop_status_server
+  STATUS_PORT_OLD="$STATUS_PORT"
+  if [ "$STATUS_PORT_OLD" = "80" ]; then
+    log "正在切换到 Caddy（部署进度页迁移到 8088 端口继续播报）……"
+    stop_status_server
+    STATUS_PORT=8088
+    export STATUS_PORT
+    start_status_server || true
+  else
+    log "正在切换到 Caddy……"
+  fi
   systemctl enable caddy >/dev/null 2>&1 || true
   if ! systemctl reload caddy 2>/dev/null; then
     if ! systemctl restart caddy; then
+      stop_status_server
+      STATUS_PORT="${STATUS_PORT_OLD:-80}"
+      export STATUS_PORT
       start_status_server >/dev/null 2>&1 || true
       die "Caddy 启动失败，请查看: journalctl -u caddy -n 50 --no-pager"
     fi
   fi
   ok "Caddy 已启动"
 
-  log "等待 Caddy 签发证书（首次约 10–60 秒）……"
-  CERT_OK=0
-  for i in $(seq 1 36); do
+  log "等待 Caddy 自动签发 HTTPS 证书（主用 Let's Encrypt，受限时自动回退 BuyPass，通常 10–90 秒）……"
+  CERT_OK=0 CERT_STATE="pending" CERT_DETAIL="" RL_SEEN=0
+  export CERT_STATE CERT_DETAIL
+  for i in $(seq 1 60); do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://$BLOG_HOST/healthz" 2>/dev/null || echo 000)
     if [ "$code" = "200" ]; then CERT_OK=1; break; fi
+    # 每 10 秒扫描一次 Caddy 日志，识别限流/拒绝信号（只记录，不中断）
+    if [ $((i % 2)) -eq 0 ]; then
+      clog=$(journalctl -u caddy --no-pager -n 100 2>/dev/null || true)
+      if printf '%s' "$clog" | grep -qiE 'ratelimited|rate limit|429|too many certificates|duplicate certificate|too many failed authorizations|acme: error|challenge failed'; then
+        if [ "$RL_SEEN" = "0" ]; then
+          RL_SEEN=1
+          log "检测到证书机构限流/拒绝信号：Caddy 将按 Let's Encrypt → BuyPass${ZEROSSL_EAB_KID:+ → ZeroSSL} 顺序自动回退签发，部署不会中断……"
+        fi
+      fi
+    fi
     sleep 5
   done
   if [ "$CERT_OK" = "1" ]; then
+    if [ "$RL_SEEN" = "1" ]; then
+      CERT_STATE="ok"; CERT_DETAIL="主 CA 受限/不可达，已自动改由备用 CA（BuyPass）签发成功"
+      warn "HTTPS 证书已由备用 CA 签发（Let's Encrypt 受限时自动回退，无需手动处理）"
+    else
+      CERT_STATE="ok"; CERT_DETAIL=""
+    fi
     ok "HTTPS 证书签发成功"
     step verify done "证书已签发，博客可访问"
   else
-    warn "证书暂未就绪（Caddy 会持续重试）。确认 DNS 已指向本机、80/443 可达、且域名未触发 Let's Encrypt 限流。"
-    step verify done "服务已启动，证书签发中（Caddy 会自动重试）"
+    CERT_STATE="failed"
+    CERT_DETAIL="约 5 分钟仍未签发；已按 Let's Encrypt → BuyPass${ZEROSSL_EAB_KID:+ → ZeroSSL} 自动回退仍失败"
+    warn "HTTPS 证书暂未就绪——服务照常运行，Caddy 会持续在后台自动重试（不需要重装）"
+    warn "常见原因：1) Let's Encrypt 限流（同名 5 张/周、同注册域名 50 张/周；nip.io 是多人共用的解析服务，重装多次很容易撞上） 2) 80/443 未对公网开放（云安全组/防火墙） 3) DNS 未指向本机 4) 当前网络连不上 CA 服务器"
+    warn "排查：journalctl -u caddy -n 80 --no-pager"
+    warn "解决：限流等 1 小时后会自动好；或改用自有域名重装；或设置 ZEROSSL_EAB_KID / ZEROSSL_EAB_HMAC_KEY 重跑脚本，追加 ZeroSSL 第三签发源"
+    step verify done "服务已启动；HTTPS 证书签发中（Caddy 持续自动重试）"
   fi
+  export CERT_STATE CERT_DETAIL
   INSTALL_STATE="done"
   export INSTALL_STATE
   write_status done
@@ -991,7 +1054,7 @@ ${C_GREEN}${C_BOLD}  部署完成${C_RESET}
   管理后台（HTTPS）   https://$ADMIN_HOST
 
   首次打开管理后台时，会要求你设置管理员用户名与密码（仅此一次）。
-
+$( [ "${CERT_STATE:-}" = "failed" ] && printf '\n  ⚠️  HTTPS 证书尚未签发（网站暂时打不开）：Caddy 会持续在后台自动重试，\n      限流通常 1 小时内自动好转；排查 journalctl -u caddy -n 80 --no-pager\n      或稍后运行 l-ui deploy 查看证书状态，无需重装。\n' )
   管理台：终端输入 l-ui 打开（大小写均可），包含 启动/停止/重启/日志/更新/
           重置密码/卸载/重装 等全部运维操作。
 
@@ -1010,3 +1073,10 @@ ${C_GREEN}${C_BOLD}  部署完成${C_RESET}
 
 EOF
 log "部署完成: https://$BLOG_HOST （后台 https://$ADMIN_HOST）"
+
+# 进度页（如已迁移到 8088）保留 45 秒，让盯着它的人看到最终状态，然后撤掉
+if [ "${STATUS_ENABLED:-0}" = "1" ] && [ -f "$STATUS_PIDFILE" ]; then
+  log "进度页（http://${DISPLAY_IP}:${STATUS_PORT}/）保留 45 秒后自动关闭……"
+  sleep 45
+  stop_status_server
+fi

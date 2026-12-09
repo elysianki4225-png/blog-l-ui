@@ -247,6 +247,15 @@ for step in d.get("steps") or []:
     mark = ICON.get(step.get("status"), "?")
     detail = f"  — {step['detail']}" if step.get("detail") else ""
     print(f"    {mark} {NAME.get(step.get('key'), step.get('key'))}{detail}")
+cert = d.get("cert") or {}
+cst, cdl = cert.get("state"), cert.get("detail") or ""
+if cst == "ok":
+    print(f"  HTTPS 证书：已签发{f'（{cdl}）' if cdl else ''}")
+elif cst == "pending":
+    print("  HTTPS 证书：签发中（Caddy 后台自动重试）")
+elif cst == "failed":
+    print(f"  HTTPS 证书：⚠️ 未签发 — {cdl}")
+    print("  排查：journalctl -u caddy -n 80 --no-pager ；Caddy 会持续自动重试，恢复后无需重装")
 print()
 if state == "running":
     ip, port = d.get("display_ip"), str(d.get("status_port") or "")
