@@ -13,11 +13,29 @@
 </head>
 <body>
 
-<!-- ========== 加载中 ========== -->
+<!-- ========== 加载中（进度条 + 可展开排查日志；失败时就地变为错误卡片） ========== -->
 <div id="viewLoading" class="center-view">
-  <div style="text-align:center;color:var(--md-on-surface-variant)">
-    <div class="skeleton" style="width:72px;height:72px;border-radius:28px;margin:0 auto 16px"></div>
-    <div>正在加载管理后台…</div>
+  <div class="auth-card card boot-card anim-scale-in">
+    <div class="auth-logo"><span data-icon="lock"></span></div>
+    <h1>我的博客 · 管理后台</h1>
+    <p class="sub boot-phase" id="bootPhase">正在连接服务器…</p>
+    <div class="progress" id="bootProgress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="8" aria-label="加载进度">
+      <div class="progress-bar" id="bootProgressBar" style="width:8%"></div>
+    </div>
+    <div class="boot-elapsed" id="bootElapsed"></div>
+    <div class="boot-error" id="bootErrorBox" hidden>
+      <span data-icon="alert" class="boot-error-icon"></span>
+      <div style="min-width:0;flex:1">
+        <b id="bootErrorTitle">加载失败</b>
+        <p id="bootErrorMsg">无法连接服务器。</p>
+        <div class="boot-error-actions"><button class="btn btn-tonal btn-sm" id="bootRetryBtn"><span data-icon="refresh"></span>重试</button></div>
+      </div>
+    </div>
+    <details class="boot-log" id="bootLogDetails">
+      <summary>排查日志<span class="boot-log-hint">（展开后可一键复制发给站长）</span></summary>
+      <pre id="bootLogPre"></pre>
+      <div class="boot-log-actions"><button class="btn btn-text btn-sm" id="bootLogCopyBtn"><span data-icon="copy" data-icon-class="sm"></span>复制日志</button></div>
+    </details>
   </div>
 </div>
 

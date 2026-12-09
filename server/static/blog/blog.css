@@ -8,9 +8,6 @@
 .hero { max-width: 860px; margin: 0 auto; padding: 56px 20px 8px; text-align: center; }
 .hero h1 { font-size: clamp(34px, 6vw, 52px); line-height: 1.15; font-weight: 700; letter-spacing: .5px; background: linear-gradient(120deg, var(--md-primary) 10%, var(--md-tertiary) 90%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
 .hero-sub { margin-top: 10px; color: var(--md-on-surface-variant); font-size: 14px; letter-spacing: .3px; }
-.hero-stats { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 18px; }
-.hero-stats b { font-variant-numeric: tabular-nums; margin-left: 2px; }
-
 /* —— M3 大搜索条 —— */
 .search-bar { display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 10px 0 22px; border-radius: var(--r-full); margin-top: 28px; box-shadow: var(--md-shadow); border: 1px solid transparent; transition: box-shadow var(--dur) var(--ease), border-color var(--dur); }
 .search-bar:focus-within { box-shadow: var(--md-shadow-lg); border-color: var(--md-outline-variant); }
@@ -20,8 +17,8 @@
 .search-meta { min-height: 26px; margin-top: 12px; font-size: 12px; color: var(--md-on-surface-variant); }
 
 /* —— 文章网格 —— */
-.post-grid { max-width: 1080px; margin: 18px auto 0; padding: 0 20px 8px; display: grid; grid-template-columns: 1fr; gap: 14px; }
-@media (min-width: 900px) { .post-grid { grid-template-columns: 1fr 1fr; } }
+.post-grid { margin: 0; padding: 0; display: grid; grid-template-columns: 1fr; gap: 14px; }
+@media (min-width: 1500px) { .home-main .post-grid { grid-template-columns: 1fr 1fr; } }
 
 .post-card { display: flex; flex-direction: column; text-decoration: none; color: inherit; padding: 22px 24px; border-radius: var(--r-xl); background: var(--md-surface-container-low); box-shadow: var(--md-shadow); border: 1px solid transparent; transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease), border-color var(--dur); position: relative; overflow: hidden; }
 .post-card:hover { transform: translateY(-3px); box-shadow: var(--md-shadow-lg); border-color: var(--md-outline-variant); }
@@ -68,4 +65,26 @@
   .brand-name { font-size: 18px; }
   .post-card { padding: 18px; }
   .reader { padding: 22px 18px; }
+}
+
+/* —— 首页两栏布局：主内容 + 侧边栏（不再什么都塞主页） —— */
+.home-layout { max-width: 1080px; margin: 0 auto; padding: 6px 20px 24px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
+.home-main { min-width: 0; }
+.home-aside { display: flex; flex-direction: column; gap: 16px; }
+.side-card { padding: 20px 22px; }
+.side-title { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; margin-bottom: 14px; color: var(--md-on-surface); }
+.side-text { font-size: 13px; line-height: 1.85; color: var(--md-on-surface-variant); }
+.side-text strong { color: var(--md-on-surface); }
+.side-stats { display: flex; flex-direction: column; gap: 4px; }
+.side-stat { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 9px 6px; border-radius: var(--r-md); transition: background var(--dur); }
+.side-stat:hover { background: var(--md-surface-container); }
+.side-stat b { font-size: 21px; font-variant-numeric: tabular-nums; color: var(--md-primary); font-weight: 700; }
+.side-stat span { font-size: 12px; color: var(--md-on-surface-variant); }
+@media (max-width: 1024px) {
+  .home-layout { grid-template-columns: 1fr; }
+  .home-aside { flex-direction: row; flex-wrap: wrap; }
+  .home-aside .side-card { flex: 1 1 260px; }
+}
+@media (max-width: 640px) {
+  .home-aside { flex-direction: column; }
 }

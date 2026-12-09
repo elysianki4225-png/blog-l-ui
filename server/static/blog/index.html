@@ -19,7 +19,6 @@
     <span class="brand-name">我的博客</span>
   </a>
   <div class="spacer"></div>
-  <span class="visit-chip chip outline" id="visitChip" title="本站总访问量"><span data-icon="eye" data-icon-class="sm"></span><b id="visitChipNum">–</b></span>
   <button class="icon-btn" id="themeToggle" aria-label="切换亮色/暗色主题"><span data-icon="moon" id="themeIcon"></span></button>
 </header>
 
@@ -28,12 +27,7 @@
   <section id="viewHome">
     <div class="hero anim-fade-up">
       <h1>我的博客</h1>
-      <p class="hero-sub">记录值得记录的事 · 快速全文搜索每一篇文章</p>
-      <div class="hero-stats">
-        <span class="chip primary"><span data-icon="chart" data-icon-class="sm"></span>总访问 <b id="statTotal">–</b></span>
-        <span class="chip outline"><span data-icon="calendar" data-icon-class="sm"></span>今日 <b id="statToday">–</b></span>
-        <span class="chip outline"><span data-icon="fileText" data-icon-class="sm"></span>文章 <b id="statPosts">–</b></span>
-      </div>
+      <p class="hero-sub">记录值得记录的事</p>
       <div class="search-bar card" role="search">
         <span class="search-icon" data-icon="search"></span>
         <input type="search" id="searchInput" placeholder="搜索文章标题或内容…" aria-label="搜索文章" autocomplete="off" spellcheck="false">
@@ -42,10 +36,32 @@
       <div class="search-meta" id="searchMeta"></div>
     </div>
 
-    <div class="post-grid" id="postGrid" aria-live="polite"></div>
-    <div class="list-status" id="listStatus"></div>
-    <div class="load-more-wrap">
-      <button class="btn btn-tonal" id="loadMoreBtn" style="display:none"><span data-icon="chevronDown"></span>加载更多</button>
+    <div class="home-layout">
+      <div class="home-main">
+        <div class="post-grid" id="postGrid" aria-live="polite"></div>
+        <div class="list-status" id="listStatus"></div>
+        <div class="load-more-wrap">
+          <button class="btn btn-tonal" id="loadMoreBtn" style="display:none"><span data-icon="chevronDown"></span>加载更多</button>
+        </div>
+      </div>
+      <aside class="home-aside" aria-label="站点侧边栏">
+        <div class="card side-card">
+          <h2 class="side-title"><span data-icon="grid" data-icon-class="sm"></span>站点统计</h2>
+          <div class="side-stats">
+            <div class="side-stat"><b id="statTotal">–</b><span>总访问量</span></div>
+            <div class="side-stat"><b id="statToday">–</b><span>今日访问</span></div>
+            <div class="side-stat"><b id="statPosts">–</b><span>文章总数</span></div>
+          </div>
+        </div>
+        <div class="card side-card">
+          <h2 class="side-title"><span data-icon="edit" data-icon-class="sm"></span>关于本站</h2>
+          <p class="side-text">自部署的个人博客：Markdown 写作并自动渲染，自动 HTTPS 签发；图片/视频经 Telegram Bot 存储、由本站中转分发，不暴露第三方链接。</p>
+        </div>
+        <div class="card side-card">
+          <h2 class="side-title"><span data-icon="search" data-icon-class="sm"></span>搜索提示</h2>
+          <p class="side-text">支持<strong>中文全文搜索</strong>：3 个字及以上关键词走 FTS5 trigram 毫秒级返回，短词自动回退模糊匹配。</p>
+        </div>
+      </aside>
     </div>
   </section>
 
@@ -67,9 +83,8 @@
 </main>
 
 <footer class="site-footer">
-  <div><b>我的博客</b></div>
-  <div>总访问量 <b id="footTotal">–</b> 次 · 今日 <b id="footToday">–</b> 次 · 文章 <b id="footPosts">–</b> 篇</div>
-  <div class="foot-note">内容经 Telegram Bot 加速存储 · 图片/视频由本站代理分发</div>
+  <div><b>我的博客</b> · 简单纯粹的个人博客</div>
+  <div class="foot-note">自部署 · Markdown · 全文搜索 · 自动 HTTPS</div>
 </footer>
 
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
