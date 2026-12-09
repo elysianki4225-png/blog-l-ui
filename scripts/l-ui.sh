@@ -345,12 +345,13 @@ reinstall_target() {
   rm -f "$tmp"; return 1
 }
 
-cmd_repair() { # 重新部署/修复：保留数据
-  confirm "重新运行安装脚本（幂等，保留现有数据与配置）？[Y/n] " "Y" || { echo "已取消"; return 0; }
+cmd_repair() { # 重新部署/修复：保留数据与已装域名
+  confirm "重新运行安装脚本（保留 data/ 与数据库，域名保持不变）？[Y/n] " "Y" || { echo "已取消"; return 0; }
   local target
   if ! target="$(reinstall_target)"; then die "无法获取 install.sh（可手动 curl $RAW_INSTALL_URL | sudo bash）"; fi
   log "运行 $target ……"
   export MYBLOG_HOME
+  export MYBLOG_ALLOW_REINSTALL=1   # 通过 install.sh 的“已安装检测”
   bash "$target"
 }
 

@@ -24,6 +24,8 @@
 #                      顺序签发；Let's Encrypt 限流/不可达时自动回退，部署不会中断
 #    MYBLOG_ASSUME_YES=1          跳过所有确认
 #    MYBLOG_DRY_RUN=1             只演练不执行（不做任何系统改动）
+#    MYBLOG_ALLOW_REINSTALL=1    允许在已有安装（config.json 存在）上重跑本脚本
+#                                 （保留 data/ 与数据库，并沿用已装域名；缺省时非交互直接拒绝、交互默认取消）
 #    MYBLOG_RAW_URL               管道模式下缓存脚本的地址（默认本仓库 raw 地址）
 #    FORCE_PORTS=1                80/443 被占用时自动停止冲突服务（nginx/httpd/apache2/caddy）
 #    REPO_TARBALL                 自定义代码包地址（默认本仓库 main 分支）
@@ -237,7 +239,7 @@ _on_exit() {
   FAILED_MSG="$detail"; export FAILED_MSG
   type write_status >/dev/null 2>&1 && write_status failed "${CURRENT_STEP:-}" >/dev/null 2>&1 || true
   [ -n "${LOG_FILE:-}" ] && printf '[x] %s\n' "$detail" >>"$LOG_FILE" 2>/dev/null || true
-  printf '\n[x] %s\n' "$detail" >&3 2>/dev/null || true
+  printf '\n[x] %s\n' "$detail" 2>/dev/null >&3 || true
   type restore_previous_web >/dev/null 2>&1 && restore_previous_web >/dev/null 2>&1 || true
   return 0
 }
@@ -247,7 +249,7 @@ die() {
   local msg="$*"
   printf '%s[x]%s %s\n' "$C_RED" "$C_RESET" "$msg" >&2
   [ "$LOG_IS_STDOUT" = "1" ] || printf '[x] %s\n' "$msg" >> "$LOG_FILE"
-  printf '\n[x] %s\n' "$msg" >&3 2>/dev/null || true
+  printf '\n[x] %s\n' "$msg" 2>/dev/null >&3 || true
   [ -n "$CURRENT_STEP" ] && step "$CURRENT_STEP" failed "$msg" || true
   INSTALL_STATE="failed"
   export INSTALL_STATE FAILED_MSG="$msg"
@@ -323,43 +325,35 @@ print_banner
 log "开始安装。任何一步失败都会给出明确提示。"
 
 # ============================================================
-#  步骤 1：系统依赖（curl / python3 / venv / pip / openssl …）
-#  放在交互提示之前，确保后续检测与进度页都有依赖可用
+#  已安装检测：install.sh 是“全新部署”向导，它不知道服务器上已经装过。
+#  不设防的后果：重新提问域名（留空=全新随机 nip.io 域名！）→ 覆盖 config.json，
+#  重写 Caddyfile（同机其它站点配置一起丢，如 nui）。这里提前拦截，并沿用已有域名。
 # ============================================================
-step sysdeps running "正在安装系统依赖…"
-install_base() {
-  if [ "$PKG_FAMILY" = "apt" ]; then
-    prun 420 'apt-get update -y'
-    prun 600 'DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates tar gzip openssl python3 python3-venv python3-pip sqlite3'
-  else
-    prun 600 'dnf -y install curl ca-certificates tar gzip openssl sqlite which python3-setuptools'
-    local installed=0
-    for py in $PYTHON_PREF; do
-      if prun 420 "dnf -y install $py ${py}-pip"; then installed=1; break; fi
-    done
-    [ "$installed" = "1" ] || die "未能安装 Python3（Rocky 8 需要 AppStream 仓库可用）"
+EXISTING_CFG="$INSTALL_DIR/config.json"
+EXISTING_BLOG=""
+EXISTING_ADMIN=""
+if [ -f "$EXISTING_CFG" ]; then
+  EXISTING_BLOG=$(grep -oE '"blog_host"[[:space:]]*:[[:space:]]*"[^"]*"' "$EXISTING_CFG" | head -1 | cut -d'"' -f4)
+  EXISTING_ADMIN=$(grep -oE '"admin_host"[[:space:]]*:[[:space:]]*"[^"]*"' "$EXISTING_CFG" | head -1 | cut -d'"' -f4)
+  warn "检测到 $INSTALL_DIR 已安装（存在 config.json）"
+  warn "只是想更新代码：Ctrl+C 退出，改用  sudo l-ui update"
+  if [ -z "${BLOG_DOMAIN:-}" ] && [ -n "$EXISTING_BLOG" ]; then
+    BLOG_DOMAIN="$EXISTING_BLOG"
+    ADMIN_DOMAIN="${ADMIN_DOMAIN:-$EXISTING_ADMIN}"
+    log "沿用已安装的域名: $BLOG_DOMAIN / ${ADMIN_DOMAIN:-admin.$BLOG_DOMAIN}"
   fi
-  # 磁盘空间提醒（小 VPS 友好）
-  local free_mb
-  free_mb=$(df -Pm / 2>/dev/null | awk 'NR==2{print $4}') || free_mb=999999
-  if [ "${free_mb:-999999}" -lt 800 ]; then
-    warn "根分区剩余空间不足 800MB（当前约 ${free_mb}MB），建议先清理后再部署"
+  if [ "${MYBLOG_ALLOW_REINSTALL:-0}" != "1" ]; then
+    if [ "$ASSUME_YES" = "1" ]; then
+      die "非交互模式拒绝在已安装环境重跑（避免误覆盖配置）。确认要重新部署：MYBLOG_ALLOW_REINSTALL=1 sudo -E bash install.sh"
+    fi
+    _ans=""
+    if [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
+      printf '%s' "确实要重新部署吗（保留 data/ 与数据库，域名保持不变）？[y/N] " > /dev/tty
+      IFS= read -r _ans < /dev/tty || _ans=""
+    fi
+    case "$_ans" in [Yy]*) : ;; *) log "已取消，未做任何改动"; exit 0 ;; esac
   fi
-}
-log "安装系统依赖……"
-install_base
-PYTHON_BIN=""
-for py in python3.13 python3.12 python3.11 python3.10 python3.9 python3; do
-  if command -v "$py" >/dev/null 2>&1; then PYTHON_BIN=$(command -v "$py"); break; fi
-done
-[ -n "$PYTHON_BIN" ] || die "未找到 python3"
-PY_VER=$("$PYTHON_BIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
-ok "Python: $PYTHON_BIN ($PY_VER)"
-"$PYTHON_BIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || die "Python 版本过低（需要 ≥ 3.9）"
-"$PYTHON_BIN" -c 'import venv' 2>/dev/null || {
-  if [ "$PKG_FAMILY" = "apt" ]; then run "DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip"; fi
-}
-step sysdeps done "Python $PY_VER 就绪"
+fi
 
 # ---------- 公网 IP 探测 ----------
 detect_public_ip() {
@@ -471,6 +465,45 @@ ${C_BOLD}
 ${C_RESET}
 EOF
 confirm "开始安装？[Y/n] " "Y" || die "已取消"
+
+# ============================================================
+#  步骤 1：系统依赖（curl / python3 / venv / pip / openssl …）
+#  放在「开始安装？」确认之后：未确认前一行系统命令都不执行
+# ============================================================
+step sysdeps running "正在安装系统依赖…"
+install_base() {
+  if [ "$PKG_FAMILY" = "apt" ]; then
+    prun 420 'apt-get update -y'
+    prun 600 'DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates tar gzip openssl python3 python3-venv python3-pip sqlite3'
+  else
+    prun 600 'dnf -y install curl ca-certificates tar gzip openssl sqlite which python3-setuptools'
+    local installed=0
+    for py in $PYTHON_PREF; do
+      if prun 420 "dnf -y install $py ${py}-pip"; then installed=1; break; fi
+    done
+    [ "$installed" = "1" ] || die "未能安装 Python3（Rocky 8 需要 AppStream 仓库可用）"
+  fi
+  # 磁盘空间提醒（小 VPS 友好）
+  local free_mb
+  free_mb=$(df -Pm / 2>/dev/null | awk 'NR==2{print $4}') || free_mb=999999
+  if [ "${free_mb:-999999}" -lt 800 ]; then
+    warn "根分区剩余空间不足 800MB（当前约 ${free_mb}MB），建议先清理后再部署"
+  fi
+}
+log "安装系统依赖……"
+install_base
+PYTHON_BIN=""
+for py in python3.13 python3.12 python3.11 python3.10 python3.9 python3; do
+  if command -v "$py" >/dev/null 2>&1; then PYTHON_BIN=$(command -v "$py"); break; fi
+done
+[ -n "$PYTHON_BIN" ] || die "未找到 python3"
+PY_VER=$("$PYTHON_BIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+ok "Python: $PYTHON_BIN ($PY_VER)"
+"$PYTHON_BIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || die "Python 版本过低（需要 ≥ 3.9）"
+"$PYTHON_BIN" -c 'import venv' 2>/dev/null || {
+  if [ "$PKG_FAMILY" = "apt" ]; then run "DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip"; fi
+}
+step sysdeps done "Python $PY_VER 就绪"
 
 # ============================================================
 #  断线保护：从这里开始忽略 SIGHUP / SIGPIPE，并把输出重定向到日志文件。
@@ -766,8 +799,15 @@ check_ports() {
     for svc in nginx httpd apache2 caddy; do run "systemctl stop $svc 2>/dev/null || true"; run "systemctl disable $svc 2>/dev/null || true"; done
     return 0
   fi
+  # 本安装器生成的 Caddyfile（含“由 install.sh 生成”标记）且 80/443 由 caddy 占用
+  # → 这是“重新部署”而不是冲突：放行继续，进度页自动退到 8081，结束后统一 reload caddy。
+  if [ -f /etc/caddy/Caddyfile ] && grep -q '由 install.sh 生成' /etc/caddy/Caddyfile \
+     && ss -ltnp 2>/dev/null | grep -E '[:.](80|443)\b' | grep -qi caddy; then
+    warn "80/443 由本站 Caddy（install.sh 生成）占用——按重新部署继续（进度页改用 8081，完成后自动重载 Caddy）"
+    return 0
+  fi
   ss -ltnp 2>/dev/null | grep -E '[:.](80|443)\b' || true
-  die "请先释放 80/443 端口（或用 FORCE_PORTS=1 自动停用冲突服务；若是上次部署残留的进度页，本脚本会自动清理）"
+  die "80/443 被其它服务占用。若只是想更新代码：Ctrl+C 后 sudo l-ui update；切勿对非本站服务用 FORCE_PORTS=1（会连同 nui 等同机站点一起停掉）"
 }
 check_ports
 
