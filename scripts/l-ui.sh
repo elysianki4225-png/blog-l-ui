@@ -3,22 +3,23 @@
 #  l-ui —— 我的博客 · VPS 管理台
 #  安装后在 SSH 终端输入 `l-ui`（不论大小写，如 L-UI / L-ui / l-UI …）即可打开。
 #  功能：查看状态 · 启动 / 停止 / 重启 · 最近日志 · 重置管理员密码
-#        · 更新到最新版 · 重新部署 / 修复 · 彻底重装 · 卸载
+#        · 彻底重装（清空数据后重新安装）· 卸载
 #  也可以直接带参数非交互执行：
 #    l-ui status | start | stop | restart | logs | urls
-#    l-ui update | reinstall | uninstall --keep|--purge
+#    l-ui factory-reset | uninstall --keep|--purge
 #    l-ui password | help
 #  环境变量：
 #    MYBLOG_HOME            安装目录（默认 /opt/myblog）
 #    MYBLOG_PORT            后端端口（默认 8080）
+#    说明：本发行版按「每次改动全新重装」的流程设计，没有原地更新入口
 #    L_UI_ASSUME_YES=1      跳过所有确认
 #    L_UI_BIN_DIR           --install 时的目标目录（默认 /usr/local/bin，测试用）
 # ============================================================================
 set -uo pipefail
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 MYBLOG_HOME="${MYBLOG_HOME:-/opt/myblog}"
-export MYBLOG_HOME   # 让子脚本（update.sh / uninstall.sh / reset_admin_password.py）看到同一个目录
+export MYBLOG_HOME   # 让子脚本（uninstall.sh / reset_admin_password.py）看到同一个目录
 APP_PORT="${MYBLOG_PORT:-8080}"
 L_UI_BIN_DIR="${L_UI_BIN_DIR:-/usr/local/bin}"
 RAW_INSTALL_URL="${MYBLOG_RAW_URL:-https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh}"
@@ -326,11 +327,6 @@ run_script() { # run_script <path> [args...] —— 找不到文件时给提示�
   esac
 }
 
-cmd_update() {
-  confirm "更新到最新版（保留数据，会重启服务）？[Y/n] " "Y" || { echo "已取消"; return 0; }
-  run_script "$MYBLOG_HOME/scripts/update.sh"
-}
-
 cmd_password() {
   log "重置管理员密码（接下来按提示输入用户名与新密码）……"
   run_script "$MYBLOG_HOME/scripts/reset_admin_password.py"
@@ -343,16 +339,6 @@ reinstall_target() {
     chmod 700 "$tmp"; echo "$tmp"; return 0
   fi
   rm -f "$tmp"; return 1
-}
-
-cmd_repair() { # 重新部署/修复：保留数据与已装域名
-  confirm "重新运行安装脚本（保留 data/ 与数据库，域名保持不变）？[Y/n] " "Y" || { echo "已取消"; return 0; }
-  local target
-  if ! target="$(reinstall_target)"; then die "无法获取 install.sh（可手动 curl $RAW_INSTALL_URL | sudo bash）"; fi
-  log "运行 $target ……"
-  export MYBLOG_HOME
-  export MYBLOG_ALLOW_REINSTALL=1   # 通过 install.sh 的“已安装检测”
-  bash "$target"
 }
 
 cmd_purge_reinstall() { # 彻底重装：清空数据
@@ -398,8 +384,6 @@ ${C_BOLD}l-ui${C_RESET} v${VERSION} —— 我的博客 · VPS 管理台
   l-ui deploy           查看部署进度（断线 / 没看到网址时用）
   l-ui password         重置管理员密码（交互输入用户名与新密码）
   l-ui factory-reset    恢复默认账号 root / 12345678（公开默认，仅应急）
-  l-ui update           更新到最新版（保留数据）
-  l-ui reinstall        重新部署 / 修复（保留数据）
   l-ui uninstall --keep|--purge   卸载（默认保留数据需显式指定）
   l-ui help             显示本帮助
 
@@ -422,10 +406,8 @@ dispatch() {
     blog|blog-url)   cmd_blog;;
     admin|admin-url) cmd_admin;;
     deploy|deploy-status|progress) cmd_deploy;;
-    update)    cmd_update;;
     password|reset-password|change-password) cmd_password;;
     factory-reset|reset-root-default) cmd_factory_reset;;
-    reinstall|repair) cmd_repair;;
     uninstall)
       case "${2:-}" in
         --purge) run_script "$MYBLOG_HOME/scripts/uninstall.sh" --purge --yes;;
@@ -489,14 +471,12 @@ while true; do
   8) 查看部署进度（断线 / 没看到网址时用）
   9) 修改管理员密码（终端交互）
  10) 恢复默认账号 root / 12345678（公开默认值，仅应急）
- 11) 更新到最新版（保留数据）
- 12) 重新部署 / 修复（保留数据）
- 13) 彻底重装（清空数据后重新安装）
- 14) 卸载
+ 11) 彻底重装（清空数据后重新安装）
+ 12) 卸载
   0) 退出
 EOF
   echo
-  if ! ui_read choice '  请选择 [0-14]: '; then
+  if ! ui_read choice '  请选择 [0-12]: '; then
     echo
     ok "输入结束，退出 l-ui"
     exit 0
@@ -513,10 +493,8 @@ EOF
     8)  cmd_deploy;;
     9)  cmd_password;;
     10) cmd_factory_reset;;
-    11) cmd_update;;
-    12) cmd_repair;;
-    13) cmd_purge_reinstall;;
-    14) cmd_uninstall;;
+    11) cmd_purge_reinstall;;
+    12) cmd_uninstall;;
     0|q|Q) ok "再见 —— 有问题就再敲 l-ui"; exit 0;;
     *)  warn "无效选择：$choice";;
   esac

@@ -110,7 +110,7 @@ curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin
 
 ```
 ╭────────────────────────────────────╮
-│   我的博客 · l-ui 管理台  v1.1.0      │
+│   我的博客 · l-ui 管理台  v1.2.0      │
 │   不论大小写输入 l-ui 都能打开        │
 ╰────────────────────────────────────╯
 myblog ● 运行中   caddy ● 运行中
@@ -127,17 +127,15 @@ myblog ● 运行中   caddy ● 运行中
 8) 查看部署进度（断线 / 没看到网址时用）
 9) 修改管理员密码（终端交互）
 10) 恢复默认账号 root / 12345678（公开默认值，仅应急）
-11) 更新到最新版（保留数据）
-12) 重新部署 / 修复（保留数据）
-13) 彻底重装（清空数据后重新安装）
-14) 卸载
+11) 彻底重装（清空数据后重新安装）
+12) 卸载
 0) 退出
 ```
 
-也可以带参数非交互执行：`l-ui status` / `start` / `stop` / `restart` / `logs` / `blog` / `admin` / `urls` / `deploy` / `password` / `factory-reset` / `update` / `reinstall` / `uninstall --keep|--purge` / `help`。
+也可以带参数非交互执行：`l-ui status` / `start` / `stop` / `restart` / `logs` / `blog` / `admin` / `urls` / `deploy` / `password` / `factory-reset` / `uninstall --keep|--purge` / `help`。
 
 - 停止服务、卸载、彻底重装都会先确认；彻底重装需输入 `PURGE`；`l-ui factory-reset` 需输入 `RESET`（`L_UI_ASSUME_YES=1` 时跳过）。
-- `l-ui` 由安装脚本注册到 `/usr/local/bin/`（指向 `/opt/myblog/scripts/l-ui.sh`），更新（`l-ui update`）后自动刷新，卸载时自动移除。
+- `l-ui` 由安装脚本注册到 `/usr/local/bin/`（指向 `/opt/myblog/scripts/l-ui.sh`），每次全新部署时自动刷新，卸载时自动移除。
 - 也可用环境变量 `MYBLOG_HOME` 指向其他安装目录（默认 `/opt/myblog`）。
 
 #### 部署中断后找不到网址？
@@ -173,8 +171,8 @@ l-ui admin    # 只查管理后台地址（附带 HTTPS 是否就绪）
 systemctl status myblog     # 后端状态
 journalctl -u myblog -f     # 后端实时日志
 systemctl reload caddy      # 重载 HTTPS 配置
-sudo bash scripts/update.sh    # 保留数据更新到最新版
 sudo bash scripts/uninstall.sh --purge  # 卸载（默认保留数据）
+# 本发行版按「每次改动全新重装」设计：改完代码 → 卸载 → 重新跑 install.sh
 ```
 
 ---
@@ -244,8 +242,7 @@ sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码  
 
 ```
 install.sh            # 一键部署脚本（支持 apt / dnf 系）
-scripts/uninstall.sh  # 卸载（默认保留数据）
-scripts/update.sh     # 保留数据原地更新
+scripts/uninstall.sh  # 卸载（默认保留数据；--purge 连数据一起清空）
 scripts/l-ui.sh       # l-ui 管理命令（安装后可在 SSH 里直接输入 l-ui）
 server/
   app/                # FastAPI 后端（public / admin_core / admin_posts / admin_sec）

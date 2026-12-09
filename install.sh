@@ -69,7 +69,7 @@ LOG_FILE="/var/log/myblog-install.log"
 STATUS_FILE="/tmp/myblog-install-status.json"
 STATUS_PIDFILE="/tmp/myblog-install-status.pid"
 INSTALL_STARTED=$(date +%s)
-INSTALL_VERSION="1.1.0"
+INSTALL_VERSION="1.2.0"
 
 # ---------- 输出 ----------
 if [ -t 1 ]; then
@@ -180,54 +180,6 @@ journal_caddy_err() {
   printf '%s' "${msg:0:260}"
 }
 
-# 安装中途失败时，尽力把“上一次还能用的站”救回来：
-# 第 2 步会主动停掉 Caddy 给进度页让 80，若中途失败而不恢复，站点会一直下线。
-restore_previous_web() {
-  [ "$DRY_RUN" = "1" ] && return 0
-  local CADDY_DIR="${CADDY_DIR:-/etc/caddy}"
-  # 本次运行如果重写过 Caddyfile，则从“本次重写之前生成的最新备份”还原
-  if [ "${CADDYFILE_REWRITTEN:-0}" = "1" ]; then
-    local backed_up="" bak
-    # 全新安装时 .bak 是包管理器自带的默认配置，不是"旧站"——只认本脚本生成过的备份
-    while IFS= read -r bak; do
-      if grep -q 'install.sh 生成' "$bak" 2>/dev/null; then backed_up="$bak"; break; fi
-    done < <(ls -1t "$CADDY_DIR"/Caddyfile.bak.* 2>/dev/null)
-    if [ -n "$backed_up" ]; then
-      if cp -f "$backed_up" "$CADDY_DIR/Caddyfile" 2>/dev/null; then
-        log "已还原 Caddyfile（来自上一次正常部署的备份 $backed_up）"
-      fi
-    else
-      log "没有找到上一次部署的 Caddyfile 备份（全新安装属正常），保留本次生成的配置"
-    fi
-  fi
-  # 腾出 :80：如果进度页还占着，先迁到 8088（与部署成功时的切换流程一致）
-  if [ "${STATUS_ENABLED:-0}" = "1" ] && [ "${STATUS_PORT:-}" = "80" ]; then
-    stop_status_server
-    STATUS_PORT=8088
-    export STATUS_PORT
-    start_status_server >/dev/null 2>&1 || true
-  fi
-  local restored=0
-  if systemctl cat caddy.service >/dev/null 2>&1 || command -v caddy >/dev/null 2>&1; then
-    if systemctl reload caddy >/dev/null 2>&1 || systemctl restart caddy >/dev/null 2>&1; then
-      ok "已恢复上一次正常运行的 Caddy（站点重新可用）"
-      restored=1
-    else
-      warn "Caddy 未能自动恢复——请查看: journalctl -u caddy -n 50 --no-pager"
-    fi
-  fi
-  if systemctl cat myblog.service >/dev/null 2>&1; then
-    if systemctl restart myblog >/dev/null 2>&1; then
-      ok "myblog 后端已恢复"
-      restored=1
-    else
-      warn "myblog 未能自动恢复——请查看: journalctl -u myblog -n 50 --no-pager"
-    fi
-  fi
-  [ "$restored" = "0" ] && log "未检测到可恢复的旧部署（全新安装属正常）"
-  return 0
-}
-
 # 兜底：任何未走 die() 的意外退出（set -e 在函数/管道里杀死脚本）都要在终端说人话，
 # 否则 redirect 之后终端零输出，用户只看到“屏幕一下子回到提示符”，不知道发生了什么。
 _on_exit() {
@@ -235,12 +187,11 @@ _on_exit() {
   [ "$rc" -eq 0 ] && return 0
   [ "${INSTALL_STATE:-}" = "failed" ] && return 0   # die() 已处理过
   INSTALL_STATE=failed
-  local detail="安装脚本意外退出（exit $rc）。完整日志：${LOG_FILE:-/var/log/myblog-install.log}（可直接重跑脚本，幂等安全）"
+  local detail="安装脚本意外退出（exit $rc）。完整日志：${LOG_FILE:-/var/log/myblog-install.log}"
   FAILED_MSG="$detail"; export FAILED_MSG
   type write_status >/dev/null 2>&1 && write_status failed "${CURRENT_STEP:-}" >/dev/null 2>&1 || true
   [ -n "${LOG_FILE:-}" ] && printf '[x] %s\n' "$detail" >>"$LOG_FILE" 2>/dev/null || true
   printf '\n[x] %s\n' "$detail" 2>/dev/null >&3 || true
-  type restore_previous_web >/dev/null 2>&1 && restore_previous_web >/dev/null 2>&1 || true
   return 0
 }
 trap _on_exit EXIT
@@ -254,11 +205,10 @@ die() {
   INSTALL_STATE="failed"
   export INSTALL_STATE FAILED_MSG="$msg"
   write_status failed "$CURRENT_STEP"
-  restore_previous_web
   if [ "${STATUS_PORT:-80}" != "0" ]; then
-    printf '\n  部署未完成。进度页（如未被本脚本停止）: http://<本机IP>:%s/  —— 其中包含完整日志。\n  修复后重新运行本脚本即可（可安全重跑，安装过程幂等）。\n' "$STATUS_PORT" >&2
+    printf '\n  部署未完成。进度页（如未被本脚本停止）: http://<本机IP>:%s/  —— 其中包含完整日志。\n  全新重装：sudo bash %s/scripts/uninstall.sh --purge --yes 后重新运行本脚本。\n' "$STATUS_PORT" "$INSTALL_DIR" >&2
   else
-    printf '\n  部署未完成。完整日志见: %s\n  修复后重新运行本脚本即可（可安全重跑，安装过程幂等）。\n' "$LOG_FILE" >&2
+    printf '\n  部署未完成。完整日志见: %s\n  全新重装：sudo bash %s/scripts/uninstall.sh --purge --yes 后重新运行本脚本。\n' "$LOG_FILE" "$INSTALL_DIR" >&2
   fi
   exit 1
 }
@@ -336,7 +286,7 @@ if [ -f "$EXISTING_CFG" ]; then
   EXISTING_BLOG=$(grep -oE '"blog_host"[[:space:]]*:[[:space:]]*"[^"]*"' "$EXISTING_CFG" | head -1 | cut -d'"' -f4)
   EXISTING_ADMIN=$(grep -oE '"admin_host"[[:space:]]*:[[:space:]]*"[^"]*"' "$EXISTING_CFG" | head -1 | cut -d'"' -f4)
   warn "检测到 $INSTALL_DIR 已安装（存在 config.json）"
-  warn "只是想更新代码：Ctrl+C 退出，改用  sudo l-ui update"
+  warn "全新重装：先 sudo bash ${INSTALL_DIR}/scripts/uninstall.sh --purge --yes，再重新跑本脚本"
   if [ -z "${BLOG_DOMAIN:-}" ] && [ -n "$EXISTING_BLOG" ]; then
     BLOG_DOMAIN="$EXISTING_BLOG"
     ADMIN_DOMAIN="${ADMIN_DOMAIN:-$EXISTING_ADMIN}"
@@ -807,7 +757,7 @@ check_ports() {
     return 0
   fi
   ss -ltnp 2>/dev/null | grep -E '[:.](80|443)\b' || true
-  die "80/443 被其它服务占用。若只是想更新代码：Ctrl+C 后 sudo l-ui update；切勿对非本站服务用 FORCE_PORTS=1（会连同 nui 等同机站点一起停掉）"
+  die "80/443 被其它服务占用。全新重装：先 sudo bash ${INSTALL_DIR}/scripts/uninstall.sh --purge --yes 再重新跑本脚本；切勿对非本站服务用 FORCE_PORTS=1（会连同 nui 等同机站点一起停掉）"
 }
 check_ports
 
@@ -1019,9 +969,6 @@ if [ "$DRY_RUN" != "1" ]; then
   }
   TLS_ISSUERS="$(build_tls_issuers)"
   mkdir -p /etc/caddy
-  if [ -f /etc/caddy/Caddyfile ]; then
-    cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%Y%m%d%H%M%S)"
-  fi
   cat > /etc/caddy/Caddyfile <<EOF
 # 我的博客 —— 由 install.sh 生成
 {
@@ -1054,7 +1001,6 @@ $TLS_ISSUERS
 	}
 }
 EOF
-  CADDYFILE_REWRITTEN=1
   if [ "$CADDY_FROM_BINARY" = "1" ]; then
     cat > /etc/systemd/system/caddy.service <<'EOF'
 [Unit]
@@ -1182,7 +1128,7 @@ if [ "$DRY_RUN" != "1" ]; then
       journalctl -u caddy -n 40 --no-pager >>"$LOG_FILE" 2>/dev/null || true
       stop_status_server
       # 失败时绝不把进度页重新占回 :80——那是害死 Caddy 的元凶。迁移到 8088：
-      # :80 留给 Caddy；恢复逻辑（restore_previous_web）或你手动 restart caddy 都能直接活过来
+      # :80 留给 Caddy；你手动 systemctl restart caddy 或重跑安装都能直接活过来
       STATUS_PORT=8088
       export STATUS_PORT
       start_status_server >/dev/null 2>&1 || true
@@ -1262,7 +1208,7 @@ $( [ "${CERT_STATE:-}" = "failed" ] && printf '\n  ⚠️  HTTPS 证书尚未签
   如需绑定 Telegram Bot 存储，请在管理后台「设置」中填入 Bot Token 与存储会话。
 
   卸载：sudo bash scripts/uninstall.sh
-  更新：sudo bash scripts/update.sh
+  全新重装：先卸载（--purge 清空数据），再重新运行本脚本
 
 EOF
 log "部署完成: https://$BLOG_HOST （后台 https://$ADMIN_HOST）"
