@@ -1558,6 +1558,69 @@ if ($('#importFile')) {
   });
 }
 
+/* ---------- 只导入 / 导出「设置」JSON ---------- */
+function readTextFile(file) {
+  if (file && typeof file.text === 'function') return file.text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+    reader.readAsText(file);
+  });
+}
+
+if ($('#settingsExportBtn')) {
+  $('#settingsExportBtn').addEventListener('click', () => { window.location.href = '/api/admin/settings/export'; });
+}
+
+if ($('#settingsImportFile')) {
+  $('#settingsImportFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/json$/i.test(file.name)) { snack('请选择 .json 文件'); return; }
+    if (file.size > 1024 * 1024) { snack('设置文件不要超过 1MB'); return; }
+    let doc = null;
+    let text = '';
+    try { text = await readTextFile(file); } catch (err) { snack('读取文件失败'); return; }
+    try { doc = JSON.parse(text); } catch (err) { snack('文件不是有效的 JSON'); return; }
+    if (!doc || typeof doc !== 'object' || !doc.settings || typeof doc.settings !== 'object' || Array.isArray(doc.settings)) {
+      snack('这个文件里没有 settings，无法导入'); return;
+    }
+    if (doc.format && !['myblog-settings', 'myblog-backup'].includes(doc.format)) {
+      snack('不是本站导出的设置文件（format 不认识）'); return;
+    }
+    const count = Object.keys(doc.settings).length;
+    const isBackup = doc.format === 'myblog-backup';
+    const ok = await confirmDialog({
+      title: '导入设置',
+      bodyHTML: `文件：<b>${esc(file.name)}</b><br>包含 <b>${count}</b> 项设置` +
+        (isBackup ? '<br><br>这是整站备份文件，只会导入其中的<b>设置部分</b>，文章、媒体、账号都不会动。' : '') +
+        '<br><br>会用文件里的值<b>覆盖同名设置</b>；文章、账号、媒体不受影响。确定导入？',
+      confirmLabel: '导入设置',
+    });
+    if (!ok) return;
+    const hint = $('#settingsIoHint');
+    try {
+      if (hint) hint.textContent = '正在导入设置…';
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      const r = await api('/api/admin/settings/import?confirm=1', { method: 'POST', body: fd, timeout: 30000 });
+      snack(`设置已导入：${r.count} 项${r.skipped && r.skipped.length ? '（跳过 ' + r.skipped.length + ' 项）' : ''}`);
+      if (hint) {
+        hint.textContent = `导入完成：应用 ${r.count} 项` +
+          (r.skipped && r.skipped.length ? `，跳过 ${r.skipped.length} 项（${r.skipped.slice(0, 6).join('、')}${r.skipped.length > 6 ? '…' : ''}）` : '') +
+          (r.note ? `。${r.note}` : '');
+      }
+      loadSettings();
+      loadDashboard();
+    } catch (err) {
+      if (hint) hint.textContent = '导入失败：' + err.message;
+      snack(err.message);
+    }
+  });
+}
+
 if ($('#importTgBtn')) {
   $('#importTgBtn').addEventListener('click', async () => {
     if (!confirm('从 TG 恢复「最近一次发送」的备份？会覆盖当前文章、媒体索引、封禁和统计。\n导入前会自动快照当前数据库，继续？')) return;

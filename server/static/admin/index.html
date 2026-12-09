@@ -813,6 +813,16 @@
                 <button class="btn btn-tonal btn-sm" id="importTgBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>从 TG 恢复最近一次</button>
               </div>
             </div>
+            <div class="setting-row" style="align-items:flex-start;border-top:1px solid var(--md-outline-variant);padding-top:14px;margin-top:6px">
+              <div class="lbl"><b>只导出设置</b><span>外观、站长资料、安全开关、存储偏好等，方便换机器或做几套配置备份；<b>不含</b>文章、媒体、密码、Token、代理地址，也不含域名 / 端口</span></div>
+              <div class="btn-row">
+                <button class="btn btn-outlined btn-sm" id="settingsExportBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>导出设置 JSON</button>
+                <label class="btn btn-outlined btn-sm" for="settingsImportFile"><span data-icon="upload" data-icon-class="sm"></span>导入设置 JSON</label>
+                <input id="settingsImportFile" type="file" accept="application/json,.json" hidden>
+              </div>
+            </div>
+            <p class="field-hint" id="settingsIoHint">导入设置只会覆盖文件里出现的同名项，文章、账号、媒体都不会被动；也可以直接选一份整站备份文件，只取里面的设置部分。</p>
+
             <p class="field-hint" id="importHint">支持本仓库导出的 <code class="mono">myblog-backup-*.json</code>；导入会覆盖文章、媒体索引、封禁和统计，管理员账号与密码不会被动。</p>
           </div>
 
