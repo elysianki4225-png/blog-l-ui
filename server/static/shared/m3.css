@@ -215,6 +215,13 @@ input[type="text"], input[type="password"], input[type="search"], input[type="ur
 .check input:checked { background: var(--md-primary); border-color: var(--md-primary); }
 .check input:checked::after { content: ""; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid var(--md-on-primary); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 
+/* ============ 文字按钮（重试 / 清除筛选） ============ */
+.link-btn {
+  background: none; border: none; padding: 0 2px; cursor: pointer;
+  color: var(--md-primary); font: inherit; text-decoration: underline; text-underline-offset: 2px;
+}
+.link-btn:hover { opacity: .82; }
+
 /* ============ 芯片 / 徽章 ============ */
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border-radius: var(--r-sm); background: var(--md-secondary-container); color: var(--md-on-secondary-container); font-size: 12px; font-weight: 500; border: none; }
 .chip.outline { background: transparent; border: 1px solid var(--md-outline-variant); color: var(--md-on-surface-variant); }

@@ -690,3 +690,68 @@
   font-size: 12.5px; color: var(--md-on-surface-variant);
   background: var(--md-surface-container-low);
 }
+
+/* ============ 文章标签编辑 ============ */
+.tag-field { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.tag-field-label { display: flex; align-items: center; gap: 6px; padding-left: 2px; font-size: 12px; font-weight: 600; color: var(--md-on-surface-variant); }
+.tag-editor {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  min-height: 46px; padding: 6px 10px; border-radius: 12px;
+  background: var(--md-surface-container-high);
+  border-bottom: 2px solid var(--md-outline-variant);
+  transition: border-color var(--dur-fast), background var(--dur-fast);
+}
+.tag-editor:focus-within { border-bottom-color: var(--md-primary); background: var(--md-surface-container-highest); }
+.tag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-pill {
+  display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 3px 0 10px;
+  border-radius: var(--r-full); background: var(--md-secondary-container); color: var(--md-on-secondary-container);
+  font-size: 12.5px; font-weight: 500; max-width: 100%;
+}
+.tag-remove {
+  display: grid; place-items: center; width: 22px; height: 22px; flex: none;
+  border: none; border-radius: 50%; background: transparent; color: inherit; opacity: .62;
+  transition: opacity var(--dur-fast), background var(--dur-fast);
+}
+.tag-remove:hover { opacity: 1; background: color-mix(in srgb, var(--md-on-secondary-container) 14%, transparent); }
+.tag-remove .icon { width: 14px; height: 14px; }
+#tagInput { flex: 1; min-width: 150px; height: 32px; border: none; outline: none; background: transparent; font-size: 13.5px; }
+.tag-suggest { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-left: 2px; }
+.tag-suggest[hidden] { display: none; }
+.tag-suggest-label { font-size: 11.5px; color: var(--md-on-surface-variant); }
+.tag-suggest-btn {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px;
+  border-radius: var(--r-full); border: 1px solid color-mix(in srgb, var(--md-outline-variant) 80%, transparent);
+  background: transparent; color: var(--md-on-surface-variant); font-size: 12px;
+  transition: background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+.tag-suggest-btn:hover { color: var(--md-primary); border-color: var(--md-primary); background: color-mix(in srgb, var(--md-primary) 7%, transparent); }
+.tag-suggest-btn .tag-count, .tag-count { font-size: 10.5px; opacity: .55; font-variant-numeric: tabular-nums; }
+
+/* ============ AI 起草提示词 ============ */
+.ai-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ai-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--md-on-surface-variant); }
+.ai-field-grow { grid-column: 1 / -1; }
+.ai-field select, .ai-field input {
+  height: 38px; padding: 0 10px; border-radius: 10px; font-size: 13px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 80%, transparent);
+  background: var(--md-surface-container-high); color: var(--md-on-surface);
+}
+.ai-field select:focus, .ai-field input:focus { outline: 2px solid var(--md-primary); outline-offset: -1px; }
+#aiPrompt {
+  width: 100%; min-height: 168px; padding: 12px 14px; resize: vertical;
+  border-radius: 12px; border: 1px solid color-mix(in srgb, var(--md-outline-variant) 70%, transparent);
+  background: var(--md-surface-container-high); color: var(--md-on-surface);
+  font-family: var(--mono); font-size: 12px; line-height: 1.7;
+}
+@media (max-width: 640px) {
+  .ai-controls { grid-template-columns: 1fr; }
+}
+
+/* 文章列表里的标签（只露前三个，避免拥挤） */
+.post-tag-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.post-tag {
+  font-size: 10.5px; line-height: 1; padding: 3px 7px; border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--md-primary-container) 42%, transparent);
+  color: var(--md-on-primary-container); white-space: nowrap;
+}

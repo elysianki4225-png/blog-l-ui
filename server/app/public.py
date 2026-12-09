@@ -127,7 +127,6 @@ async def media_proxy(media_id: int, request: Request):
         if cache_file.is_file():
             return _range_response(cache_file, mime, request)
         token = common.get_setting("tg_bot_token", "")
-        chat_id = common.get_setting("tg_chat_id", "")
         if not token:
             raise HTTPException(status_code=503, detail="Telegram 未配置，且本地缓存缺失")
         client = TelegramClient(token)
@@ -332,12 +331,15 @@ async def site_meta():
 
 
 @router.get("/api/posts")
-async def list_posts(page: int = 1, per_page: int = 10, q: str = ""):
+async def list_posts(page: int = 1, per_page: int = 10, q: str = "", tag: str = ""):
     page = max(1, page)
     per_page = min(50, max(1, per_page))
     offset = (page - 1) * per_page
+    tag = (tag or "").strip()[:40]
     with db.connect() as conn:
-        rows, total = db.fts_search(conn, q, only_published=True, status=None, limit=per_page, offset=offset)
+        rows, total = db.fts_search(conn, q, only_published=True, status=None,
+                                    limit=per_page, offset=offset, tag=tag or None)
+        tag_map = db.tags_for(conn, [r["id"] for r in rows])
     items = []
     for r in rows:
         # content_len 由 SQL 的 length() 直接给出，不再把整篇正文读进内存
@@ -351,6 +353,7 @@ async def list_posts(page: int = 1, per_page: int = 10, q: str = ""):
             "view_count": r["view_count"],
             "reading_time": reading,
             "cover_media_id": r["cover_media_id"],
+            "tags": tag_map.get(r["id"], []),
         })
     return {
         "items": items,
@@ -358,7 +361,15 @@ async def list_posts(page: int = 1, per_page: int = 10, q: str = ""):
         "page": page,
         "pages": (total + per_page - 1) // per_page,
         "fts_mode": db.fts_mode(),
+        "tag": tag,
     }
+
+
+@router.get("/api/tags")
+async def list_tags(limit: int = 60):
+    """首页标签栏：只统计已发布文章，按文章数倒序。"""
+    with db.connect() as conn:
+        return {"items": db.tag_cloud(conn, only_published=True, limit=min(200, max(1, limit)))}
 
 
 @router.get("/api/posts/{slug}")
@@ -371,6 +382,9 @@ async def read_post(slug: str):
             raise HTTPException(status_code=404, detail="文章不存在或尚未发布")
         conn.execute("UPDATE posts SET view_count = view_count + 1 WHERE id = ?", (row["id"],))
         conn.commit()
+        tags = [t["tag"] for t in conn.execute(
+            "SELECT tag FROM post_tags WHERE post_id = ? ORDER BY tag", (row["id"],)
+        ).fetchall()]
     reading = max(1, round(len(row["content_md"] or "") / 400))
     return {
         "id": row["id"],
@@ -385,4 +399,5 @@ async def read_post(slug: str):
         "cover_media_id": row["cover_media_id"],
         "post_css": row["post_css"] or "",
         "post_js": row["post_js"] or "",
+        "tags": tags,
     }

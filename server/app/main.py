@@ -7,6 +7,7 @@ import html as _html
 import json
 import logging
 import mimetypes
+import re
 import time
 from pathlib import Path
 
@@ -747,8 +748,9 @@ def render_blog_index() -> HTMLResponse:
     page = page.replace("data-site-name>我的博客<", f"data-site-name>{_html.escape(title)}<")
     page = page.replace('id="authorName">管理员<', f'id="authorName">{name}<')
     page = page.replace('id="aboutName">管理员<', f'id="aboutName">{name}<')
-    page = page.replace('id="authorBio">记录值得记录的事，也记录不想忘记的人。<', f'id="authorBio">{bio}<')
-    page = page.replace('id="aboutBio">记录值得记录的事，也记录不想忘记的人。<', f'id="aboutBio">{bio}<')
+    # 简介不再写死文案比较（改一次模板就失效），按 id 直接替换标签里的内容
+    for el_id in ("authorBio", "aboutBio"):
+        page = re.sub(rf'(id="{el_id}">)[^<]*(<)', lambda m, b=bio: m.group(1) + b + m.group(2), page, count=1)
     page = page.replace('src="/static/shared/avatar-placeholder.jpg"', f'src="{avatar}"')
     page = page.replace('data-avatar-frame="none"', f'data-avatar-frame="{frame_id}"')
     extra = ""

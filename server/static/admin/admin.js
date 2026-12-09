@@ -410,6 +410,11 @@ async function loadPosts(reset) {
   const params = new URLSearchParams({ q: postsState.q, status: postsState.status, page: String(postsState.page), per_page: String(postsState.perPage) });
   try {
     const d = await api('/api/admin/posts?' + params);
+    // 删掉当前页最后一篇后页码可能越界，自动退回最后一页
+    if (d.pages >= 1 && postsState.page > d.pages) {
+      postsState.page = d.pages;
+      return loadPosts(false);
+    }
     postsState.total = d.total;
     postsState.pages = d.pages;
     renderPostsTable(d.items);
@@ -426,7 +431,7 @@ function renderPostsTable(items) {
   }
   tbody.innerHTML = items.map(p => `
     <tr data-id="${p.id}">
-      <td><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div></div></div></td>
+      <td><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div>${(p.tags && p.tags.length) ? `<div class="post-tag-row">${p.tags.slice(0, 3).map((t) => `<span class="post-tag">#${esc(t)}</span>`).join('')}${p.tags.length > 3 ? `<span class="post-tag">+${p.tags.length - 3}</span>` : ''}</div>` : ''}</div></div></td>
       <td>${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
       <td>${fmtNum(p.view_count)}</td>
       <td>${esc(fmtDateTime(p.updated_at))}</td>
@@ -468,7 +473,9 @@ $('#postsNext').addEventListener('click', () => { if (postsState.page < postsSta
 $('#newPostBtn').addEventListener('click', () => openEditor(null));
 
 /* ---------- 编辑器 ---------- */
-const editorState = { postId: null, previewTimer: null, coverId: null };
+const editorState = { postId: null, previewTimer: null, coverId: null, tags: [] };
+const TAG_LIMIT = 8;
+const TAG_MAX_LEN = 20;
 const editorBody = $('#editorBody');
 const editorTitle = $('#editorTitle');
 const editorSlug = $('#editorSlug');
@@ -516,6 +523,155 @@ function updatePostJsHint() {
 
 if ($('#postCss')) $('#postCss').addEventListener('input', applyPreviewCss);
 if ($('#postJs')) $('#postJs').addEventListener('input', updatePostJsHint);
+
+/* ---------- 标签编辑 ---------- */
+const tagInput = $('#tagInput');
+const tagChips = $('#tagChips');
+const tagSuggest = $('#tagSuggest');
+let tagPool = null;   // 已有的标签建议，懒加载一次
+
+function cleanTag(raw) {
+  const tag = String(raw || '').replace(/\s+/g, ' ').trim().replace(/^#+/, '').trim();
+  if (!tag) return '';
+  if (/[/?#\\]/.test(tag)) { snack('标签里不能带 / ? #，换一个写法'); return ''; }
+  if (tag === '全部') { snack('「全部」是标签栏的保留词，换一个名字'); return ''; }
+  if (Array.from(tag).length > TAG_MAX_LEN) { snack(`单个标签最多 ${TAG_MAX_LEN} 个字`); return ''; }
+  return tag;
+}
+
+function renderTagChips() {
+  if (!tagChips) return;
+  tagChips.innerHTML = editorState.tags.map((t, i) =>
+    `<span class="tag-pill">${esc(t)}<button type="button" class="tag-remove" data-remove-tag="${i}" aria-label="移除标签 ${esc(t)}" title="移除">${icon('close', 'sm')}</button></span>`
+  ).join('');
+  if (tagInput) tagInput.placeholder = editorState.tags.length >= TAG_LIMIT ? `最多 ${TAG_LIMIT} 个` : '输入后回车，最多 8 个';
+  renderTagSuggest();
+}
+
+function addTags(raw) {
+  const existed = editorState.tags.length;
+  String(raw || '').split(/[,，;；]/).forEach((part) => {
+    const tag = cleanTag(part);
+    if (!tag) return;
+    if (editorState.tags.some((t) => t.toLowerCase() === tag.toLowerCase())) return;
+    if (editorState.tags.length >= TAG_LIMIT) { snack(`标签最多 ${TAG_LIMIT} 个，先删一个`); return; }
+    editorState.tags.push(tag);
+  });
+  if (editorState.tags.length !== existed) renderTagChips();
+}
+
+function renderTagSuggest() {
+  if (!tagSuggest) return;
+  const pool = (tagPool || []).filter((t) => !editorState.tags.some((x) => x.toLowerCase() === t.name.toLowerCase()));
+  if (!pool.length) { tagSuggest.hidden = true; tagSuggest.innerHTML = ''; return; }
+  const shown = pool.slice(0, 12);
+  tagSuggest.innerHTML = '<span class="tag-suggest-label">常用</span>' + shown.map((t) =>
+    `<button type="button" class="tag-suggest-btn" data-suggest-tag="${esc(t.name)}" title="已有 ${t.count} 篇文章用了这个标签">${esc(t.name)}<span class="tag-count">${t.count}</span></button>`
+  ).join('');
+  tagSuggest.hidden = false;
+}
+
+async function loadTagSuggestions(force) {
+  if (tagPool && !force) { renderTagSuggest(); return; }
+  try {
+    const d = await api('/api/admin/tags');
+    tagPool = d.items || [];
+    renderTagSuggest();
+  } catch (e) { tagSuggest && (tagSuggest.hidden = true); }
+}
+
+if (tagInput) {
+  tagInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ',' || e.key === '，') {
+      e.preventDefault();
+      addTags(tagInput.value);
+      tagInput.value = '';
+    } else if (e.key === 'Backspace' && !tagInput.value && editorState.tags.length) {
+      editorState.tags.pop();
+      renderTagChips();
+    }
+  });
+  tagInput.addEventListener('blur', () => { addTags(tagInput.value); tagInput.value = ''; });
+}
+if (tagChips) {
+  tagChips.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-remove-tag]');
+    if (!btn) return;
+    editorState.tags.splice(Number(btn.dataset.removeTag), 1);
+    renderTagChips();
+    if (tagInput) tagInput.focus();
+  });
+}
+if (tagSuggest) {
+  tagSuggest.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-suggest-tag]');
+    if (!btn) return;
+    addTags(btn.dataset.suggestTag);
+  });
+}
+
+/* ---------- 给 AI 的提示词 ---------- */
+function buildAiPrompt() {
+  const title = (editorTitle.value || '').trim();
+  const kind = $('#aiKind') ? $('#aiKind').value : '教程';
+  const length = $('#aiLength') ? $('#aiLength').value : '1200';
+  const audience = $('#aiAudience') ? $('#aiAudience').value.trim() : '';
+  const hint = $('#aiHint');
+  if (hint) hint.textContent = title ? `提示词会带上标题「${title.slice(0, 24)}」` : '标题为空时，会让 AI 先给几个选题';
+  return [
+    '你是一名中文博客作者。请写一篇可以直接发布的 Markdown 文章。',
+    '',
+    `主题：${title || '（还没想好，请先给我 5 个选题，我挑一个再写）'}`,
+    `类型：${kind}`,
+    `目标读者：${audience || '普通读者'}`,
+    `篇幅：约 ${length} 字`,
+    '',
+    '要求：',
+    '1. 先给 5 个候选标题，再给一句摘要（80 字内）和 3 到 5 个标签。',
+    '2. 正文用 Markdown：二级标题分节，步骤用有序列表，代码或命令放在代码块里。',
+    '3. 讲清楚怎么做、为什么这么做，以及容易踩的坑；不写空话和套话。',
+    '4. 不要编造数据、链接或引用；不确定的地方写「待补充」。',
+    '5. 结尾不要重复全文，用一两句话收住。',
+    '',
+    '输出顺序：标题 / 摘要 / 标签 / 正文。',
+  ].join('\n');
+}
+
+function refreshAiPrompt() {
+  const box = $('#aiPrompt');
+  if (box) box.value = buildAiPrompt();
+}
+
+if ($('#aiPrompt')) {
+  refreshAiPrompt();
+  $('#aiHelpBtn').addEventListener('click', () => {
+    const panel = $('#aiHelper');
+    if (panel) panel.open = true;
+    refreshAiPrompt();
+    $('#aiHelper')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+  ['aiKind', 'aiLength', 'aiAudience'].forEach((id) => {
+    const el = $('#' + id);
+    if (el) el.addEventListener('input', refreshAiPrompt);
+  });
+  editorTitle.addEventListener('input', refreshAiPrompt);
+  $('#aiRefreshBtn').addEventListener('click', () => { refreshAiPrompt(); snack('已按当前标题重新生成'); });
+  $('#aiCopyBtn').addEventListener('click', async () => {
+    refreshAiPrompt();
+    const text = $('#aiPrompt').value;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const box = $('#aiPrompt');
+      box.removeAttribute('readonly');
+      box.select();
+      try { document.execCommand('copy'); } catch (err) { /* ignore */ }
+      box.setAttribute('readonly', 'readonly');
+      box.setSelectionRange(0, 0);
+    }
+    snack('提示词已复制，粘到 AI 里就能用');
+  });
+}
 
 /* ---------- 封面选择器 ---------- */
 async function openCoverPicker() {
@@ -599,6 +755,7 @@ async function openEditor(postId) {
       editorSlug.value = p.slug;
       editorBody.value = p.content_md || '';
       editorState.coverId = p.cover_media_id || null;
+      editorState.tags = Array.isArray(p.tags) ? p.tags.slice(0, TAG_LIMIT) : [];
       if ($('#postCss')) $('#postCss').value = p.post_css || '';
       if ($('#postJs')) $('#postJs').value = p.post_js || '';
     } catch (e) { snack(e.message); return; }
@@ -607,11 +764,16 @@ async function openEditor(postId) {
     editorSlug.value = '';
     editorBody.value = '';
     editorState.coverId = null;
+    editorState.tags = [];
     if ($('#postCss')) $('#postCss').value = '';
     if ($('#postJs')) $('#postJs').value = '';
   }
   updateWordCount();
   updatePostJsHint();
+  if (tagInput) tagInput.value = '';
+  renderTagChips();
+  loadTagSuggestions();
+  refreshAiPrompt();
   renderCover();
   renderPreview();
   setTimeout(() => editorTitle.focus(), 50);
@@ -621,12 +783,15 @@ $('#editorBackBtn').addEventListener('click', () => activatePage('posts'));
 async function savePost(status) {
   const title = editorTitle.value.trim();
   if (!title) { snack('请先填写标题'); editorTitle.focus(); return; }
+  addTags(tagInput ? tagInput.value : '');
+  if (tagInput) tagInput.value = '';
   const payload = {
     title,
     content_md: editorBody.value,
     status,
     slug: editorSlug.value.trim() || null,
     cover_media_id: editorState.coverId || null,
+    tags: editorState.tags.slice(),
     post_css: editorPostCss(),
     post_js: editorPostJs(),
   };
@@ -636,6 +801,7 @@ async function savePost(status) {
     else r = await api('/api/admin/posts', { method: 'POST', body: payload });
     if (r.warning) snack(r.warning); else snack(status === 'published' ? '已发布' : '草稿已保存');
     editorSlug.value = r.slug || editorSlug.value;
+    tagPool = null; // 下次进编辑器重新拿标签建议（刚加的标签要出现在里面）
     activatePage('posts');
   } catch (e) { snack(e.message); }
 }

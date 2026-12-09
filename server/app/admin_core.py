@@ -608,6 +608,11 @@ def build_backup_payload() -> bytes:
             "SELECT id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
             "view_count, created_at, updated_at, published_at FROM posts"
         ).fetchall()]
+        tag_map = {}
+        for r in conn.execute("SELECT post_id, tag FROM post_tags ORDER BY tag").fetchall():
+            tag_map.setdefault(r["post_id"], []).append(r["tag"])
+        for post in posts:
+            post["tags"] = tag_map.get(post["id"], [])
         media = [dict(r) for r in conn.execute(
             "SELECT id, filename, mime, size, storage, tg_file_id, created_at FROM media"
         ).fetchall()]
@@ -696,6 +701,7 @@ def restore_from_bundle(raw: bytes) -> dict:
     with db.connect() as conn:
         try:
             conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM post_tags")
             conn.execute("DELETE FROM posts")
             conn.execute("DELETE FROM media")
             conn.execute("DELETE FROM ip_blocks")
@@ -718,6 +724,19 @@ def restore_from_bundle(raw: bytes) -> dict:
                         val(p, "published_at"),
                     ),
                 )
+                raw_tags = p.get("tags") if isinstance(p.get("tags"), list) else []
+                clean, seen = [], set()
+                for t in raw_tags[:8]:
+                    tag = re.sub(r"\s+", " ", str(t or "")).strip().lstrip("#").strip()[:20]
+                    if not tag or tag == "全部" or "/" in tag or "?" in tag or "#" in tag or tag.casefold() in seen:
+                        continue
+                    seen.add(tag.casefold())
+                    clean.append(tag)
+                if clean:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO post_tags(post_id, tag) VALUES (?, ?)",
+                        [(val(p, "id"), t) for t in clean],
+                    )
             for m in media:
                 conn.execute(
                     "INSERT INTO media(id, filename, mime, size, storage, tg_file_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -727,6 +746,10 @@ def restore_from_bundle(raw: bytes) -> dict:
                         val(m, "tg_file_id"), str(val(m, "created_at", security.iso_now())),
                     ),
                 )
+            if db.fts_mode() != "none":
+                # 旧实现只替换了 posts，没有重建索引：搜索结果会沿用旧文章的内容，
+                # 新导入的文章反而搜不到。这里整表重建一次。
+                conn.execute("INSERT INTO posts_fts(posts_fts) VALUES('rebuild')")
             for b in blocks:
                 cidr = security.normalize_ip_or_cidr(str(val(b, "cidr", "")))
                 if not cidr:
@@ -1045,21 +1068,3 @@ async def reset_settings(payload: ResetPayload, request: Request):
         conn.commit()
     turnstile.invalidate_cache()
     return {"ok": True, "scope": scope, "cleared": keys}
-
-
-@router.post("/backup")
-async def backup_to_telegram(request: Request):
-    common.require_cap(request, "backup")
-    s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
-    if not (s["tg_bot_token"] and s["tg_chat_id"]):
-        raise HTTPException(status_code=400, detail="请先在设置中绑定 Telegram Bot 与存储会话")
-    payload = build_backup_payload()
-    filename = f"myblog-backup-{security.today_str()}.json"
-    client = TelegramClient(s["tg_bot_token"])
-    try:
-        await client.send_document_bytes(s["tg_chat_id"], filename, payload, "application/json",
-                                         caption=f"我的博客自动备份 {security.iso_now()} UTC")
-    except TelegramError as e:
-        raise HTTPException(status_code=502, detail=f"备份发送失败：{e}") from e
-    return {"ok": True, "filename": filename, "bytes": len(payload)}
-

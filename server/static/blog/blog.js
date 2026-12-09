@@ -15,6 +15,7 @@ const state = {
   total: 0,
   loading: false,
   q: '',
+  tag: '',
   searchTimer: null,
   currentSlug: null,
   siteTitle: '我的博客',
@@ -42,6 +43,9 @@ const pagePrev = $('#pagePrev');
 const pageNext = $('#pageNext');
 const pagerPages = $('#pagerPages');
 const pageJump = $('#pageJump');
+const tagBar = $('#tagBar');
+const tagScroll = $('#tagScroll');
+const readerTags = $('#readerTags');
 const searchInput = $('#searchInput');
 const searchClear = $('#searchClear');
 const pageSub = $('#pageSub');
@@ -49,6 +53,7 @@ const views = [listView, readerView, aboutView];
 
 /* ---------- 工具 ---------- */
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function safeDecode(v) { try { return decodeURIComponent(v); } catch (e) { return v; } }
 function fmtNum(n) { return Number(n || 0).toLocaleString('zh-CN'); }
 function fmtDate(iso) {
   if (!iso) return '';
@@ -134,9 +139,16 @@ function applySiteInfo(s) {
     }
   });
 }
-async function loadStats() {
+let statsAt = 0;
+let statsPending = null;
+function loadStats(force) {
+  // 页面启动、切页、每分钟轮询都会来要一次；30 秒内复用结果，同时只留一个在飞
+  if (!force && Date.now() - statsAt < 30000) return Promise.resolve();
+  if (statsPending) return statsPending;
+  statsPending = (async () => {
   try {
     const s = await api('/api/stats');
+    statsAt = Date.now();
     const totalText = fmtNum(s.total_visits);
     const todayText = fmtNum(s.today_visits);
     const postsText = fmtNum(s.total_posts);
@@ -148,7 +160,9 @@ async function loadStats() {
     setText('aboutToday', todayText);
     setText('aboutPosts', postsText);
     applySiteInfo(s);
-  } catch (e) { /* 统计失败不影响阅读 */ }
+  } catch (e) { /* 统计失败不影响阅读 */ } finally { statsPending = null; }
+  })();
+  return statsPending;
 }
 
 /* ---------- 文章列表 ---------- */
@@ -176,22 +190,26 @@ function renderList(data) {
   state.total = data.total;
   state.pages = Math.max(1, data.pages || 1);
   if (!data.items.length) {
-    grid.innerHTML = `<div class="empty-state">${icon(state.q ? 'search' : 'inbox', 'lg')}
-      <h3>${state.q ? '没有找到相关文章' : '还没有发布文章'}</h3>
-      <p>${state.q ? '换个关键词试试，标题和正文都能搜' : '管理员还在写第一篇'}</p></div>`;
+    const filtered = state.q || state.tag;
+    const title = state.q ? '没有找到相关文章' : state.tag ? `「${esc(state.tag)}」下还没有文章` : '还没有发布文章';
+    const desc = state.q ? '换个关键词试试，标题、正文和标签都能搜' : state.tag ? '换一个标签，或者看看全部文章' : '管理员还在写第一篇';
+    grid.innerHTML = `<div class="empty-state">${icon(state.q ? 'search' : state.tag ? 'tag' : 'inbox', 'lg')}
+      <h3>${title}</h3>
+      <p>${desc}</p>
+      ${filtered ? '<button class="btn btn-outlined btn-sm empty-reset" type="button" data-clear-filter>看看全部文章</button>' : ''}</div>`;
   } else {
     grid.innerHTML = data.items.map(postCardHTML).join('');
   }
   pageSub.textContent = state.q
-    ? `找到 ${fmtNum(data.total)} 篇与“${state.q}”相关的文章`
-    : `共 ${fmtNum(data.total)} 篇文章`;
+    ? (state.tag ? `「${state.tag}」里找到 ${fmtNum(data.total)} 篇与“${state.q}”相关的文章` : `找到 ${fmtNum(data.total)} 篇与“${state.q}”相关的文章`)
+    : state.tag ? `「${state.tag}」下共 ${fmtNum(data.total)} 篇文章` : `共 ${fmtNum(data.total)} 篇文章`;
   renderPager();
 }
 
 async function loadPosts(page, options) {
   const opts = options || {};
   state.page = Math.max(1, Number(page) || 1);
-  const key = state.page + '|' + state.q;
+  const key = state.page + '|' + state.q + '|' + state.tag;
   if (!opts.force && listCache.has(key)) {
     renderList(listCache.get(key));
     return;
@@ -204,7 +222,7 @@ async function loadPosts(page, options) {
   listStatus.textContent = '';
   grid.innerHTML = Array.from({ length: 6 }, () => '<div class="skeleton" style="height:150px;border-radius:24px"></div>').join('');
   try {
-    const data = await api(`/api/posts?page=${state.page}&per_page=${state.perPage}&q=${encodeURIComponent(state.q)}`, { signal: ctrl.signal });
+    const data = await api(`/api/posts?page=${state.page}&per_page=${state.perPage}&q=${encodeURIComponent(state.q)}&tag=${encodeURIComponent(state.tag)}`, { signal: ctrl.signal });
     if (seq !== postsSeq) return; // 已经有更新的请求，丢弃这次结果
     if (state.page > Math.max(1, data.pages || 1)) {
       state.page = Math.max(1, data.pages || 1);
@@ -263,14 +281,22 @@ function goPage(next, opts) {
   if (target === state.page) return;
   loadPosts(target);
   if (!(opts && opts.silent)) {
-    try { history.replaceState(null, '', '#/page/' + target); } catch (e) { /* ignore */ }
+    try {
+      const base = state.tag ? '#/tag/' + encodeURIComponent(state.tag) + '/page/' : '#/page/';
+      history.replaceState(null, '', base + target);
+    } catch (e) { /* ignore */ }
     const top = grid.getBoundingClientRect().top + window.scrollY - 90;
     window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
   }
 }
 
 /* ---------- 阅读视图 ---------- */
+let postAbort = null;
 async function openPost(slug) {
+  // 快速连点时只认最后一次：旧请求直接中止，避免晚到的内容盖掉新文章
+  if (postAbort) postAbort.abort();
+  const ctrl = new AbortController();
+  postAbort = ctrl;
   showView(readerView);
   setActiveNav(null);
   window.scrollTo(0, 0);
@@ -279,8 +305,10 @@ async function openPost(slug) {
   $('#readerDate').textContent = '';
   $('#readerTime').textContent = '';
   $('#readerViews').textContent = '';
+  renderReaderTags([]);
   try {
-    const p = await api('/api/posts/' + encodeURIComponent(slug));
+    const p = await api('/api/posts/' + encodeURIComponent(slug), { signal: ctrl.signal });
+    if (ctrl.signal.aborted) return;
     state.currentSlug = slug;
     document.title = p.title + ' · ' + state.siteTitle;
     $('#readerTitle').textContent = p.title;
@@ -301,14 +329,38 @@ async function openPost(slug) {
       }
     }
     // 内容由 md 渲染器安全输出（HTML 已转义，链接协议白名单）
+    renderReaderTags(p.tags || []);
     $('#readerBody').innerHTML = MyBlogMarkdown.renderMarkdown(p.content_md || '');
     applyPostCustom(p.post_css, p.post_js);
     renderPostAd();
   } catch (e) {
-    $('#readerBody').innerHTML = '';
+    if (e && e.name === 'AbortError') return;
+    $('#readerBody').innerHTML = `<div class="reader-error">${icon('alert', 'lg')}
+      <h3>这篇文章没能打开</h3>
+      <p>${esc(e.message || '网络好像断了，检查一下连接再试')}</p>
+      <div class="reader-error-actions">
+        <button class="btn btn-filled btn-sm" type="button" id="retryPost">重新加载</button>
+        <a class="btn btn-text btn-sm" href="#/">回到首页</a>
+      </div></div>`;
     $('#readerTitle').textContent = '文章不可用';
+    $('#retryPost')?.addEventListener('click', () => openPost(slug), { once: true });
     snack(e.message || '文章加载失败');
+  } finally {
+    if (postAbort === ctrl) postAbort = null;
   }
+}
+
+function renderReaderTags(tags) {
+  if (!readerTags) return;
+  const list = (tags || []).filter(Boolean);
+  if (!list.length) {
+    readerTags.hidden = true;
+    readerTags.innerHTML = '';
+    return;
+  }
+  readerTags.innerHTML = list.map((t) =>
+    `<a class="tag-chip" href="#/tag/${encodeURIComponent(t)}">${esc(t)}</a>`).join('');
+  readerTags.hidden = false;
 }
 
 /* 每篇文章的自定义 CSS / JS（CSS 自动限定在正文内；JS 只在管理员允许时存在） */
@@ -401,6 +453,7 @@ function applyPostCustom(css, js) {
 }
 
 function showHome() {
+  if (postAbort) { postAbort.abort(); postAbort = null; }
   applyPostCustom('', '');
   const homeCover = $('#readerCover');
   if (homeCover) homeCover.hidden = true;
@@ -412,6 +465,7 @@ function showHome() {
 }
 
 function showAbout() {
+  if (postAbort) { postAbort.abort(); postAbort = null; }
   applyPostCustom('', '');
   const aboutCover = $('#readerCover');
   if (aboutCover) aboutCover.hidden = true;
@@ -425,11 +479,70 @@ function showAbout() {
 function route() {
   const hash = location.hash || '#/';
   const post = hash.match(/^#\/post\/([^/?#]+)/);
+  const tag = hash.match(/^#\/tag\/([^/?#]+)(?:\/page\/(\d+))?/);
   const page = hash.match(/^#\/page\/(\d+)/);
-  if (post) openPost(decodeURIComponent(post[1]));
+  if (post) openPost(safeDecode(post[1]));
   else if (/^#\/about\/?$/.test(hash)) showAbout();
-  else if (page) { showHome(); loadPosts(Number(page[1])); }
-  else { showHome(); loadPosts(1); }
+  else if (tag) {
+    showHome();
+    setTagState(safeDecode(tag[1]), { scroll: true });
+    loadPosts(tag[2] ? Number(tag[2]) : 1);
+  }
+  else if (page) { showHome(); setTagState(''); loadPosts(Number(page[1])); }
+  else { showHome(); setTagState(''); loadPosts(1); }
+}
+
+/* ---------- 标签 ---------- */
+let tagItems = [];
+function renderTagBar() {
+  if (!tagBar || !tagScroll) return;
+  if (!tagItems.length) {
+    tagBar.hidden = true;
+    tagScroll.innerHTML = '';
+    return;
+  }
+  const chip = (name, count) => {
+    const on = name === state.tag;
+    return `<button type="button" class="tag-chip${on ? ' active' : ''}" data-tag="${esc(name)}" aria-pressed="${on ? 'true' : 'false'}">${esc(name || '全部')}${name ? `<span class="tag-count">${fmtNum(count || 0)}</span>` : ''}</button>`;
+  };
+  tagScroll.innerHTML = chip('', 0) + tagItems.map((t) => chip(t.name, t.count)).join('');
+  tagBar.hidden = false;
+}
+
+function setTagState(tag, opts) {
+  state.tag = String(tag || '');
+  if (state.tag) {
+    state.q = '';
+    searchInput.value = '';
+    searchClear.style.display = 'none';
+  }
+  renderTagBar();
+  if (opts && opts.scroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function loadTags() {
+  try {
+    const d = await api('/api/tags');
+    const next = (d && d.items) || [];
+    // 数据没变就不重绘，避免每分钟轮询把键盘焦点从标签上抢走
+    if (JSON.stringify(next) !== JSON.stringify(tagItems)) {
+      tagItems = next;
+      renderTagBar();
+    }
+  } catch (e) { /* 标签栏拿不到时保持隐藏，不影响阅读 */ }
+}
+
+if (tagScroll) {
+  tagScroll.addEventListener('click', (e) => {
+    const btn = e.target.closest('.tag-chip');
+    if (!btn) return;
+    let tag = btn.dataset.tag || '';
+    // 再点一次当前标签 = 取消筛选
+    if (tag && tag === state.tag) tag = '';
+    const hash = tag ? '#/tag/' + encodeURIComponent(tag) : '#/';
+    if (location.hash === hash) loadPosts(1);
+    else location.hash = hash;
+  });
 }
 
 /* ---------- 导航高亮 ---------- */
@@ -471,7 +584,7 @@ if (isMobileNav()) setDrawer(false);
 $('#navHome').addEventListener('click', () => {
   setDrawer(false);
   if (location.hash && location.hash !== '#/') location.hash = '#/';
-  else window.scrollTo({ top: 0, behavior: 'smooth' });
+  else { setTagState(''); window.scrollTo({ top: 0, behavior: 'smooth' }); }
 });
 $('#navSearch').addEventListener('click', () => {
   setDrawer(false);
@@ -505,6 +618,12 @@ searchInput.addEventListener('input', () => {
   searchClear.style.display = searchInput.value ? 'inline-flex' : 'none';
   state.searchTimer = setTimeout(() => {
     state.q = searchInput.value.trim();
+    // 搜索是全局的：正在看某个标签时输入关键词，先把标签清掉，避免结果莫名变少
+    if (state.tag) {
+      state.tag = '';
+      renderTagBar();
+      try { history.replaceState(null, '', '#/'); } catch (e) { /* ignore */ }
+    }
     loadPosts(1);
   }, 250);
 });
@@ -514,6 +633,13 @@ searchClear.addEventListener('click', () => {
   state.q = '';
   loadPosts(1);
   searchInput.focus();
+});
+// 空状态里的「看看全部文章」：清掉标签/搜索，回到完整列表
+grid.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-clear-filter]');
+  if (!btn) return;
+  if (location.hash && location.hash !== '#/') location.hash = '#/';
+  else { setTagState(''); state.q = ''; searchInput.value = ''; searchClear.style.display = 'none'; loadPosts(1); }
 });
 pagePrev.addEventListener('click', () => goPage(state.page - 1));
 pageNext.addEventListener('click', () => goPage(state.page + 1));
@@ -548,7 +674,8 @@ async function boot() {
       }
     }
   } catch (e) { /* 验证组件不可用时不阻塞阅读；服务端仍会兜底 */ }
-  loadStats();
+  loadStats(true);
+  loadTags();
   loadSiteMeta();
   route();
   scheduleStats();
@@ -563,7 +690,7 @@ function scheduleStats() {
   statsTimer = setTimeout(async function tick() {
     if (!document.hidden && !statsBusy) {
       statsBusy = true;
-      try { await loadStats(); } finally { statsBusy = false; }
+      try { await loadStats(true); loadTags(); } finally { statsBusy = false; }
     }
     scheduleStats();
   }, 60000);
