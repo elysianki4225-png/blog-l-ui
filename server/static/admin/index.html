@@ -7,6 +7,17 @@
 <meta name="theme-color" content="#6750A4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
 <title>我的博客 · 管理后台</title>
+<script>
+/* 首帧前先定主题（避免亮暗闪烁）：light / dark / system */
+(function () {
+  try {
+    var m = localStorage.getItem('myblog-theme-mode') || localStorage.getItem('myblog-admin-theme') || 'system';
+    var dark = m === 'dark' || (m === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme-mode', m);
+  } catch (e) { /* ignore */ }
+})();
+</script>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 <link rel="stylesheet" href="/static/shared/m3.css">
 <link rel="stylesheet" href="/static/admin/admin.css">
@@ -92,7 +103,7 @@
 <!-- ========== 后台主界面 ========== -->
 <div id="viewApp" class="admin-shell" hidden>
 
-  <aside class="sidenav" id="sidenav" aria-label="主导航">
+  <aside class="sidenav" id="sidenav" aria-label="主导航" aria-hidden="false">
     <a class="sidenav-brand" href="#/">
       <span class="logo"><span data-icon="edit"></span></span>
       <span><b>我的博客</b><small>管理后台</small></span>
@@ -116,11 +127,11 @@
 
   <div class="admin-main">
     <header class="top-bar admin-top">
-      <button class="icon-btn mobile-only" id="hamburger" aria-label="打开菜单"><span data-icon="menu"></span></button>
+      <button class="icon-btn mobile-only" id="hamburger" aria-label="打开菜单" aria-controls="sidenav" aria-expanded="false"><span data-icon="menu"></span></button>
       <span class="page-title" id="pageTitle">概览</span>
       <div class="spacer"></div>
       <a class="icon-btn" id="viewBlogBtn" href="/" target="_blank" rel="noopener" title="查看博客首页" aria-label="查看博客首页"><span data-icon="externalLink"></span></a>
-      <button class="icon-btn" id="themeToggle" aria-label="切换亮色/暗色主题"><span id="themeIcon" data-icon="moon"></span></button>
+      <button class="icon-btn" id="themeToggle" data-theme-toggle aria-haspopup="menu" aria-expanded="false" aria-label="主题：跟随设备（点击切换）"><span id="themeIcon" data-theme-icon></span></button>
     </header>
 
     <main class="admin-content">
@@ -417,6 +428,39 @@
             </div>
           </div>
 
+          <div class="card panel" id="profileCard">
+            <h2><span data-icon="user" data-icon-class="sm"></span>站长个人信息</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">显示在博客首页侧边栏（手机端顶部）。不填头像时自动使用内置的插画占位头像。</p>
+            <div class="profile-editor">
+              <div class="profile-avatar-col">
+                <div class="profile-avatar-wrap">
+                  <img id="profileAvatarPreview" src="/static/shared/avatar-placeholder.jpg" alt="头像预览" width="112" height="112" decoding="async">
+                  <div class="profile-avatar-badge" id="profileAvatarBadge" hidden><span data-icon="check" data-icon-class="sm"></span></div>
+                </div>
+                <div class="profile-avatar-actions">
+                  <label class="btn btn-tonal btn-sm" for="profileAvatarFile"><span data-icon="upload"></span>上传头像</label>
+                  <input type="file" id="profileAvatarFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+                  <button class="btn btn-text btn-sm" id="profileAvatarReset" type="button">用占位图</button>
+                </div>
+                <p class="field-hint" style="text-align:center">PNG / JPG / WebP，建议正方形，≤ 8MB</p>
+              </div>
+              <div class="profile-fields">
+                <div class="field">
+                  <label for="profileName">名字 / 昵称</label>
+                  <div class="field-box"><input id="profileName" type="text" maxlength="40" placeholder="站长" autocomplete="nickname"></div>
+                </div>
+                <div class="field">
+                  <label for="profileBio">个人简介</label>
+                  <div class="field-box"><textarea id="profileBio" rows="3" maxlength="300" placeholder="一句话介绍自己，会显示在博客侧边栏…"></textarea></div>
+                  <span class="field-hint" id="profileBioCount">0 / 300</span>
+                </div>
+                <div class="editor-actions" style="margin-top:0">
+                  <button class="btn btn-filled" id="profileSaveBtn" type="button"><span data-icon="save"></span>保存个人信息</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="card panel">
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点信息</h2>
             <div class="setting-row">
@@ -503,6 +547,7 @@
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
 
 <script src="/static/shared/icons.js"></script>
+<script src="/static/shared/theme.js"></script>
 <script src="/static/shared/md.js"></script>
 <script src="/static/shared/geo-names.js"></script>
 <script src="/static/admin/admin.js"></script>

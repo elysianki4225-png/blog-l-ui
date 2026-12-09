@@ -214,6 +214,13 @@ async def dashboard(request: Request):
 
 
 # ---------- 站点 / Telegram 设置 ----------
+def _safe_avatar_url(url: str) -> bool:
+    """头像只允许本站媒体/静态路径或 http(s) 链接，避免 javascript: 之类的怪东西。"""
+    if url.startswith("/media/") or url.startswith("/static/"):
+        return True
+    return url.startswith("http://") or url.startswith("https://")
+
+
 class SettingsPayload(BaseModel):
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
@@ -221,6 +228,9 @@ class SettingsPayload(BaseModel):
     proxy_cache_mb: Optional[int] = None
     auto_block: Optional[bool] = None
     site_title: Optional[str] = None
+    author_name: Optional[str] = None
+    author_bio: Optional[str] = None
+    author_avatar: Optional[str] = None
     media_storage: Optional[str] = None  # auto | telegram | local
     verify: bool = True  # 校验 token 是否可连接；失败时前端可带 verify=false 强制保存
 
@@ -231,6 +241,7 @@ async def get_settings(request: Request):
     s = common.get_settings_dict([
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
         "site_title", "setup_done", "media_storage",
+        "author_name", "author_bio", "author_avatar",
     ])
     return {
         "telegram_bot_token_masked": common.mask_token(s["tg_bot_token"]),
@@ -240,6 +251,9 @@ async def get_settings(request: Request):
         "proxy_cache_mb": int(s["proxy_cache_mb"] or 64),
         "auto_block": s["auto_block"] == "1",
         "site_title": s["site_title"] or "我的博客",
+        "author_name": s["author_name"] or "",
+        "author_bio": s["author_bio"] or "",
+        "author_avatar": s["author_avatar"] or "",
         "media_storage": s["media_storage"] or "auto",
         "blog_host": CONFIG.get("blog_host", ""),
         "admin_host": CONFIG.get("admin_host", ""),
@@ -274,6 +288,15 @@ async def put_settings(payload: SettingsPayload, request: Request):
         common.set_setting("auto_block", "1" if payload.auto_block else "0")
     if payload.site_title is not None:
         common.set_setting("site_title", payload.site_title.strip()[:80])
+    if payload.author_name is not None:
+        common.set_setting("author_name", payload.author_name.strip()[:40])
+    if payload.author_bio is not None:
+        common.set_setting("author_bio", payload.author_bio.strip()[:300])
+    if payload.author_avatar is not None:
+        url = payload.author_avatar.strip()[:500]
+        if url and not _safe_avatar_url(url):
+            raise HTTPException(status_code=400, detail="头像地址无效：请上传图片，或填写 /media/… 、/static/… 或 http(s) 链接")
+        common.set_setting("author_avatar", url)
     if payload.media_storage is not None:
         pref = payload.media_storage.strip().lower()
         if pref not in ("auto", "telegram", "local"):

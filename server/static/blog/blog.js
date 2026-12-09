@@ -4,20 +4,8 @@
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 
-/* ---------- 主题（亮/暗） ---------- */
-const theme = (() => {
-  const saved = localStorage.getItem('myblog-theme');
-  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  let current = saved || (prefersDark ? 'dark' : 'light');
-  const apply = (t) => {
-    current = t;
-    document.documentElement.setAttribute('data-theme', t);
-    const ic = $('#themeIcon');
-    if (ic) { ic.innerHTML = icon(t === 'dark' ? 'sun' : 'moon'); ic.removeAttribute('data-icon'); }
-    localStorage.setItem('myblog-theme', t);
-  };
-  return { apply, toggle: () => apply(current === 'dark' ? 'light' : 'dark'), get: () => current };
-})();
+/* ---------- 主题（亮 / 暗 / 跟随设备，见 shared/theme.js） ---------- */
+const theme = window.ThemeEngine;
 
 /* ---------- 状态 ---------- */
 const state = {
@@ -68,13 +56,34 @@ function snack(msg) {
 
 /* ---------- 统计 ---------- */
 function setText(id, value) { const el = document.getElementById(id); if (el) el.textContent = value; }
+/* 站点信息 / 站长资料：接口里带上就用，取不到就保留内置默认 */
+function applySiteInfo(s) {
+  if (!s) return;
+  if (s.site_title) {
+    document.title = s.site_title;
+    setText('brandName', s.site_title);
+    setText('footSiteName', s.site_title);
+    setText('heroTitle', s.site_title);
+  }
+  const author = s.author || {};
+  const name = (author.name || '站长').trim() || '站长';
+  setText('authorName', name);
+  setText('authorBio', (author.bio || '').trim() || '记录值得记录的事，也记录不想忘记的人。');
+  const avatar = (author.avatar || '').trim() || '/static/shared/avatar-placeholder.jpg';
+  const img = document.getElementById('authorAvatar');
+  if (img) img.alt = name + '的头像';
+  if (img && img.getAttribute('src') !== avatar) {
+    img.onerror = () => { img.onerror = null; img.src = '/static/shared/avatar-placeholder.jpg'; };
+    img.src = avatar;
+  }
+}
 async function loadStats() {
   try {
     const s = await api('/api/stats');
     setText('statTotal', fmtNum(s.total_visits));
     setText('statToday', fmtNum(s.today_visits));
     setText('statPosts', fmtNum(s.total_posts));
-    if (s.site_title) document.title = s.site_title;
+    applySiteInfo(s);
   } catch (e) { /* 统计失败不影响阅读 */ }
 }
 
@@ -195,13 +204,11 @@ searchClear.addEventListener('click', () => {
 });
 loadMoreBtn.addEventListener('click', () => { state.page += 1; loadPosts(false); });
 $('#backBtn').addEventListener('click', () => { location.hash = '#/'; });
-$('#themeToggle').addEventListener('click', () => theme.toggle());
 window.addEventListener('hashchange', route);
 
 /* ---------- 启动 ---------- */
 hydrateIcons(document);
-theme.apply(theme.get());
-hydrateIcons(document); // theme 图标在 apply 后已直接写入
+if (theme && theme.init) theme.init(); // 主题由 shared/theme.js 自绘，这里只确保图标已就绪
 loadStats();
 route();
 loadPosts(true);
