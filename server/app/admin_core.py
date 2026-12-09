@@ -535,7 +535,8 @@ def _snapshot_db_file() -> str:
 
 
 # 导入时永远不覆盖的键：装好站点的状态、机器人凭据、Turnstile 密钥
-IMPORT_PROTECTED = {"setup_done", "tg_bot_token", "tg_chat_id", "turnstile_secret", "tg_backup_file_id", "tg_backup_at"}
+IMPORT_PROTECTED = {"setup_done", "tg_bot_token", "tg_chat_id", "turnstile_secret", "tg_backup_file_id",
+                    "tg_backup_at", "cf_api_token"}
 
 
 def restore_from_bundle(raw: bytes) -> dict:
@@ -639,6 +640,156 @@ def restore_from_bundle(raw: bytes) -> dict:
     }
 
 
+# ---------- 设置单独导出 / 导入（不碰文章与媒体） ----------
+# 只包含「站点行为」类设置：外观、站长资料、安全开关、存储偏好、Xray 下载地址等。
+# 刻意不含：管理员密码、Telegram Token / Chat ID、Turnstile Secret、代理地址（里面可能带密码）、
+# 以及博客域名 / 端口（每台机器不同，改了会打不开站点）。
+SETTINGS_EXPORT_KEYS = [
+    "site_title", "author_name", "author_bio", "author_avatar", "author_frame", "author_frame_css",
+    "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
+    "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
+    "turnstile_site_key", "turnstile_login_threshold", "turnstile_pass_minutes",
+    "risk_scan_block", "risk_preview_block",
+    "xray_download_url", "xray_autostart",
+]
+_SETTINGS_SWITCHES = {
+    "auto_backup", "auto_block", "turnstile_enabled", "turnstile_login",
+    "turnstile_blog_gate", "turnstile_api_guard", "risk_scan_block", "risk_preview_block",
+    "xray_autostart",
+}
+
+
+def build_settings_payload() -> bytes:
+    settings = common.get_settings_dict(SETTINGS_EXPORT_KEYS)
+    doc = {
+        "format": "myblog-settings",
+        "version": 1,
+        "app_version": APP_VERSION,
+        "exported_at": security.iso_now(),
+        "count": len([k for k, v in settings.items() if v != ""]),
+        "settings": {k: v for k, v in settings.items() if v != ""},
+    }
+    return json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _sanitize_setting(key: str, value) -> str:
+    """把导入值收敛成安全的字符串；不合法时抛 ValueError（调用方跳过该键）。"""
+    if isinstance(value, bool):
+        raw = "1" if value else "0"
+    elif isinstance(value, (int, float)):
+        raw = str(int(value))
+    elif isinstance(value, str):
+        raw = value.strip()
+    else:
+        raise ValueError("类型不支持")
+    raw = raw[:4000]
+    if key in _SETTINGS_SWITCHES:
+        return "1" if raw in ("1", "true", "yes", "on") or value is True else "0"
+    if key == "media_storage":
+        if raw not in ("auto", "telegram", "local"):
+            raise ValueError("media_storage 只能是 auto / telegram / local")
+    elif key == "proxy_cache_mb":
+        raw = str(min(2048, max(0, int(raw or 0))))
+    elif key == "turnstile_login_threshold":
+        raw = str(min(20, max(1, int(raw or 3))))
+    elif key == "turnstile_pass_minutes":
+        raw = str(min(1440, max(5, int(raw or 120))))
+    elif key == "turnstile_site_key":
+        if raw and not re.fullmatch(r"[A-Za-z0-9_-]{10,100}", raw):
+            raise ValueError("Site Key 格式不对")
+    elif key == "author_avatar":
+        raw = raw[:500]
+        if raw and not _safe_avatar_url(raw):
+            raise ValueError("头像地址无效")
+    elif key == "author_frame":
+        frame = raw.lower() or "none"
+        if frame not in ("none", "custom") and not FRAME_ID_RE.match(frame):
+            raise ValueError("头像框 id 无效")
+        raw = frame
+    elif key == "author_frame_css":
+        raw = clean_frame_css(raw)
+    elif key == "xray_download_url":
+        raw = raw[:500]
+        if raw and not raw.lower().startswith("https://"):
+            raise ValueError("下载地址必须是 https://")
+    elif key == "site_title":
+        raw = raw[:80]
+    elif key == "author_name":
+        raw = raw[:40]
+    elif key == "author_bio":
+        raw = raw[:300]
+    return raw
+
+
+def restore_settings_bundle(raw: bytes) -> dict:
+    """只恢复设置项；文章、媒体、账号、域名一条都不动。"""
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="文件不是有效的 JSON：" + str(e)) from e
+    if not isinstance(doc, dict):
+        raise HTTPException(status_code=400, detail="文件内容应该是一个 JSON 对象")
+    fmt = doc.get("format")
+    if fmt not in ("myblog-settings", "myblog-backup"):
+        raise HTTPException(status_code=400, detail="这不是本站导出的设置（format 应为 myblog-settings）")
+    settings = doc.get("settings")
+    if not isinstance(settings, dict) or not settings:
+        raise HTTPException(status_code=400, detail="文件里没有 settings 内容")
+    applied, skipped = [], []
+    for key, value in settings.items():
+        if not isinstance(key, str) or key not in SETTINGS_EXPORT_KEYS:
+            skipped.append(str(key)[:60])
+            continue
+        try:
+            cleaned = _sanitize_setting(key, value)
+        except (ValueError, HTTPException):
+            skipped.append(key)
+            continue
+        common.set_setting(key, cleaned)
+        applied.append(key)
+    if any(k.startswith("turnstile_") or k in ("risk_scan_block", "risk_preview_block") for k in applied):
+        turnstile.invalidate_cache()
+    note = ""
+    if fmt == "myblog-backup":
+        note = "这是整站备份文件，本次只导入了其中的设置部分（文章、媒体、账号没动）"
+    return {
+        "ok": True,
+        "applied": applied,
+        "skipped": skipped,
+        "count": len(applied),
+        "source": fmt,
+        "note": note,
+    }
+
+
+@router.get("/settings/export")
+async def export_settings(request: Request):
+    """把「设置」单独导出成 JSON（不含文章、媒体、密码、Token、代理地址、域名）。"""
+    common.require_full_admin(request)
+    payload = build_settings_payload()
+    stamp = security.iso_now().replace("T", "-").replace(":", "")[:15]
+    filename = f"myblog-settings-{stamp}.json"
+    return Response(
+        content=payload,
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/settings/import")
+async def import_settings(request: Request, confirm: int = 0, file: UploadFile = File(...)):
+    """从设置 JSON（或整站备份文件里的 settings 部分）恢复设置。"""
+    common.require_full_admin(request)
+    if confirm != 1:
+        raise HTTPException(status_code=400, detail="请确认导入：会用文件里的设置覆盖当前同名设置")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="文件是空的")
+    if len(raw) > 1024 * 1024:
+        raise HTTPException(status_code=400, detail="设置文件太大（上限 1MB）")
+    return restore_settings_bundle(raw)
+
+
 @router.get("/backup/download")
 async def backup_download(request: Request):
     common.require_full_admin(request)
@@ -720,6 +871,8 @@ RESET_GROUPS = {
         "risk_scan_block", "risk_preview_block",
         # 网络出口：恢复默认 = 回到直连、Xray 不再自启（已装的程序不自动删除）
         "tg_proxy_url", "xray_download_url", "xray_autostart",
+        # Cloudflare 绑定用的 Token 也属于凭据，恢复默认时一并清掉
+        "cf_api_token",
     ],
 }
 

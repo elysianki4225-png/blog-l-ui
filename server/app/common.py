@@ -44,7 +44,12 @@ def setup_done() -> bool:
 
 
 def client_ip(request: Request) -> str:
-    """Caddy 在本机 127.0.0.1 反代，取 X-Forwarded-For 最后一段为真实访客 IP（防伪造）。"""
+    """Caddy 在本机 127.0.0.1 反代，取 X-Forwarded-For 最后一段为真实访客 IP（防伪造）。
+
+    套了 Cloudflare 小黄云时，Caddyfile 里配了 trusted_proxies（CF 官方 IP 段）+
+    client_ip_headers CF-Connecting-IP，Caddy 会据此还原访客 IP 再写进 XFF，
+    所以这里取的末段仍然是真实访客，而不是 CF 边缘节点。
+    """
     peer = request.client.host if request.client else ""
     if peer in ("127.0.0.1", "::1"):
         xff = request.headers.get("x-forwarded-for", "")

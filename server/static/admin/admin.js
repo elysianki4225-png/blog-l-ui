@@ -1464,6 +1464,7 @@ async function loadSite() {
   try {
     const site = await api('/api/admin/site');
     fillSiteForm(site);
+    if (site.origin_cert) renderOriginCert(site.origin_cert);
   } catch (e) { /* 忽略：设置页其它卡片照常可用 */ }
 }
 
@@ -1513,6 +1514,254 @@ if ($('#siteSaveBtn')) {
   });
 }
 
+/* ---------- Cloudflare 源站证书（Origin CA） ---------- */
+let lastOriginCert = null;
+
+function renderOriginCert(info) {
+  const box = $('#siteOriginCertBox');
+  if (!box) return;
+  lastOriginCert = info || null;
+  box.hidden = ($('#siteTlsMode').value || 'auto') !== 'origin';
+  const st = $('#siteOriginCertStatus');
+  if (!st) return;
+  if (info && info.set) {
+    const days = Number(info.days_left);
+    const expiring = Number.isFinite(days) && days <= 14;
+    const names = (info.names || []).join(', ') || '（证书里没写域名）';
+    let text = `已上传：${names} · 有效到 ${esc(info.not_after || '?')}`;
+    if (Number.isFinite(days)) text += `（剩 ${days} 天${expiring ? '，⚠️ 快到期了' : ''}）`;
+    if (info.error) text += ` · 解析异常：${esc(info.error)}`;
+    st.innerHTML = text;
+    st.style.color = expiring ? 'var(--md-error, #b3261e)' : '';
+  } else {
+    st.textContent = '还没有上传证书（选 ④ 时必须上传，否则保存会被拦下）';
+    st.style.color = '';
+  }
+}
+
+async function loadOriginCert() {
+  if (!$('#siteOriginCertStatus')) return;
+  try {
+    renderOriginCert(await api('/api/admin/site/origin-cert'));
+  } catch (e) { /* 忽略 */ }
+}
+
+if ($('#siteTlsMode')) {
+  $('#siteTlsMode').addEventListener('change', () => renderOriginCert(lastOriginCert));
+}
+
+if ($('#siteOriginCertFile')) {
+  $('#siteOriginCertFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try { $('#siteOriginCertPem').value = (await readTextFile(file)).trim(); snack('已读入证书文件'); }
+    catch (err) { snack('读取证书文件失败'); }
+    e.target.value = '';
+  });
+}
+if ($('#siteOriginKeyFile')) {
+  $('#siteOriginKeyFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try { $('#siteOriginCertKeyPem').value = (await readTextFile(file)).trim(); snack('已读入私钥文件'); }
+    catch (err) { snack('读取私钥文件失败'); }
+    e.target.value = '';
+  });
+}
+
+if ($('#siteOriginCertSave')) {
+  $('#siteOriginCertSave').addEventListener('click', async () => {
+    const cert = ($('#siteOriginCertPem').value || '').trim();
+    const key = ($('#siteOriginCertKeyPem').value || '').trim();
+    const hint = $('#siteOriginCertHint');
+    if (!cert || !key) { snack('证书和私钥都要粘贴（或选文件）'); return; }
+    if (!/-----BEGIN CERTIFICATE-----/.test(cert)) { snack('证书里找不到 BEGIN CERTIFICATE 头'); return; }
+    if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(key)) { snack('私钥里找不到 BEGIN ... PRIVATE KEY 头'); return; }
+    const btn = $('#siteOriginCertSave');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/site/origin-cert', { method: 'POST', body: { cert, key }, timeout: 20000 });
+      renderOriginCert(r.cert);
+      $('#siteOriginCertPem').value = '';
+      $('#siteOriginCertKeyPem').value = '';
+      if (hint) hint.textContent = '证书已保存到服务器（私钥 0600）；点上面「保存并应用」让它生效。';
+      snack('证书已保存');
+    } catch (e) {
+      if (hint) hint.textContent = e.message;
+      snack(e.message);
+    }
+    btn.disabled = false;
+  });
+}
+
+if ($('#siteOriginCertClear')) {
+  $('#siteOriginCertClear').addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: '清除源站证书',
+      bodyHTML: '会删掉服务器上的证书和私钥；如果当前模式还是 ④，保存时会被拦下（需要重新上传或换模式）。',
+      confirmLabel: '清除',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const r = await api('/api/admin/site/origin-cert', { method: 'DELETE' });
+      renderOriginCert(r.cert);
+      snack('已清除');
+    } catch (e) { snack(e.message); }
+  });
+}
+
+/* ---------- Cloudflare 小黄云绑定 ---------- */
+function renderCfStatus(data) {
+  const hint = $('#cfTokenHint');
+  if (hint) {
+    if (!data.token_set) hint.textContent = '还没有保存 Token。';
+    else if (data.token_ok) hint.textContent = `Token 有效（${data.token_masked}），可以读取 / 修改 DNS 了。`;
+    else hint.textContent = `已保存 Token（${data.token_masked}）${data.error ? '：' + data.error : '，还没有验证成功。'}`;
+  }
+  const box = $('#cfStatusBox');
+  if (!box) return;
+  if (!data.hosts || !data.hosts.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const rows = data.hosts.map((h) => {
+    const zone = h.zone ? `${h.zone.name}（SSL：${h.zone.ssl || '?'}，Always HTTPS：${h.zone.always_use_https || '?'}）` : '没匹配到 Zone';
+    return `<div class="site-check ${h.ok ? 'ok' : 'bad'}"><b>${h.ok ? '✓' : '✕'} ${esc(h.host)}</b><span>${esc(zone)}<br>${esc(h.detail || '')}</span></div>`;
+  }).join('');
+  box.innerHTML = `<div class="site-test-head ${data.token_ok ? 'ok' : 'bad'}">${data.token_ok ? 'Cloudflare 连接正常' : esc(data.error || 'Token 不可用')}</div>` + rows;
+}
+
+async function loadCfTokenState() {
+  if (!$('#cfTokenHint')) return;
+  try {
+    const r = await api('/api/admin/cf/token');
+    if ($('#cfTokenHint')) $('#cfTokenHint').textContent = r.token_set
+      ? `已保存 Token（${r.token_masked}），可以点「读取 Cloudflare 状态」看当前 DNS。`
+      : '还没有保存 Token。';
+  } catch (e) { /* 忽略 */ }
+}
+
+if ($('#cfTokenSaveBtn')) {
+  $('#cfTokenSaveBtn').addEventListener('click', async () => {
+    const input = $('#cfTokenInput');
+    const token = (input.value || '').trim();
+    if (!token) { snack('先粘贴 Cloudflare API Token'); return; }
+    const btn = $('#cfTokenSaveBtn');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/cf/token', { method: 'PUT', body: { token, verify: true }, timeout: 25000 });
+      input.value = '';
+      $('#cfTokenHint').textContent = `Token 已验证并保存（${r.token_masked}）。`;
+      snack('Token 已保存');
+      await loadCfStatus(true);
+    } catch (e) { snack(e.message); }
+    btn.disabled = false;
+  });
+}
+
+if ($('#cfTokenClearBtn')) {
+  $('#cfTokenClearBtn').addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: '清除 Cloudflare Token',
+      bodyHTML: '只是删掉本机保存的 Token，不会动 Cloudflare 上的任何 DNS 记录或设置。',
+      confirmLabel: '清除', danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api('/api/admin/cf/token', { method: 'DELETE' });
+      $('#cfTokenHint').textContent = '还没有保存 Token。';
+      const box = $('#cfStatusBox'); if (box) box.hidden = true;
+      snack('已清除');
+    } catch (e) { snack(e.message); }
+  });
+}
+
+async function loadCfStatus(force) {
+  const box = $('#cfStatusBox');
+  if (box && !force) { box.hidden = false; box.innerHTML = '<div class="site-test-head">正在读取 Cloudflare…</div>'; }
+  try {
+    const r = await api('/api/admin/cf/status', { timeout: 45000 });
+    renderCfStatus(r);
+    return r;
+  } catch (e) {
+    if (box) { box.hidden = false; box.innerHTML = `<div class="site-test-head bad">${esc(e.message)}</div>`; }
+    snack(e.message);
+  }
+}
+
+if ($('#cfStatusBtn')) {
+  $('#cfStatusBtn').addEventListener('click', async () => {
+    const btn = $('#cfStatusBtn');
+    btn.disabled = true;
+    const r = await loadCfStatus(true);
+    if (r && r.token_ok) snack('已读取 Cloudflare 状态');
+    btn.disabled = false;
+  });
+}
+
+if ($('#cfIpBtn')) {
+  $('#cfIpBtn').addEventListener('click', async () => {
+    const btn = $('#cfIpBtn');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/cf/ip', { timeout: 20000 });
+      if (r.ip) { $('#cfTarget').value = r.ip; snack(`公网 IP：${r.ip}`); }
+      else snack(r.detail || '探测不到公网 IP');
+    } catch (e) { snack(e.message); }
+    btn.disabled = false;
+  });
+}
+
+if ($('#cfBindBtn')) {
+  $('#cfBindBtn').addEventListener('click', async () => {
+    const target = ($('#cfTarget').value || '').trim();
+    const proxied = !!$('#cfProxied').checked;
+    const sslMode = $('#cfSslMode').value || '';
+    const httpsSel = $('#cfAlwaysHttps').value || '';
+    const hosts = [($('#siteBlogHost').value || '').trim(), ($('#siteAdminHost').value || '').trim()].filter(Boolean);
+    if (!hosts.length) { snack('先在「站点与访问」里填好博客 / 后台域名'); return; }
+    const rows = [
+      `域名：<b>${hosts.map(esc).join('</b>、<b>')}</b>`,
+      `目标：<b>${esc(target || '自动探测本机公网 IP')}</b>`,
+      `小黄云：<b>${proxied ? '打开（橙云）' : '关闭（灰云）'}</b>`,
+    ];
+    if (sslMode) rows.push(`Zone SSL 模式改成：<b>${esc(sslMode)}</b>`);
+    if (httpsSel) rows.push(`Always Use HTTPS：<b>${httpsSel === 'on' ? '开启' : '关闭'}</b>`);
+    const ok = await confirmDialog({
+      title: '绑定 Cloudflare 域名',
+      bodyHTML: rows.join('<br>') + '<br><br>会创建 / 更新这两个主机名的 A / AAAA / CNAME 记录，<b>其它记录不受影响</b>。确定继续？',
+      confirmLabel: '开始绑定',
+    });
+    if (!ok) return;
+    const btn = $('#cfBindBtn');
+    btn.disabled = true;
+    try {
+      const body = { target, proxied, ssl_mode: sslMode };
+      if (httpsSel) body.always_https = httpsSel === 'on';
+      const r = await api('/api/admin/cf/bind', { method: 'POST', body, timeout: 45000 });
+      const lines = (r.hosts || []).map((h) => `${h.ok ? '✓' : '✕'} ${h.host} → ${h.zone || '?'}：${h.detail}`);
+      (r.zones || []).forEach((z) => {
+        const bits = [];
+        if (z.ssl) bits.push(`SSL=${z.ssl}`);
+        if (z.always_use_https) bits.push(`AlwaysHTTPS=${z.always_use_https}`);
+        if (bits.length) lines.push(`Zone ${z.name}：${bits.join('、')}`);
+        if (z.ssl_error) lines.push(`Zone ${z.name} SSL 设置失败：${z.ssl_error}`);
+        if (z.always_use_https_error) lines.push(`Zone ${z.name} Always HTTPS 设置失败：${z.always_use_https_error}`);
+      });
+      const hint = $('#cfBindHint');
+      if (hint) hint.textContent = lines.join(' ｜ ');
+      snack(r.ok ? '绑定完成，DNS 生效通常几十秒' : '部分域名没绑定成功，看下面的结果');
+      await loadCfStatus(true);
+    } catch (e) {
+      const hint = $('#cfBindHint');
+      if (hint) hint.textContent = e.message;
+      snack(e.message);
+    }
+    btn.disabled = false;
+  });
+}
+
+loadCfTokenState();
+
 /* ---------- 备份与数据：导出 / 导入 / 恢复默认设置 ---------- */
 $('#backupDownloadBtn').addEventListener('click', () => { window.location.href = '/api/admin/backup/download'; });
 $('#backupTgBtn').addEventListener('click', async () => {
@@ -1551,6 +1800,69 @@ if ($('#importFile')) {
       if (hint) hint.textContent = `导入完成，已恢复 ${r.posts} 篇文章。旧数据快照：${r.snapshot}`;
       loadDashboard();
       loadSettings();
+    } catch (err) {
+      if (hint) hint.textContent = '导入失败：' + err.message;
+      snack(err.message);
+    }
+  });
+}
+
+/* ---------- 只导入 / 导出「设置」JSON ---------- */
+function readTextFile(file) {
+  if (file && typeof file.text === 'function') return file.text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+    reader.readAsText(file);
+  });
+}
+
+if ($('#settingsExportBtn')) {
+  $('#settingsExportBtn').addEventListener('click', () => { window.location.href = '/api/admin/settings/export'; });
+}
+
+if ($('#settingsImportFile')) {
+  $('#settingsImportFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/json$/i.test(file.name)) { snack('请选择 .json 文件'); return; }
+    if (file.size > 1024 * 1024) { snack('设置文件不要超过 1MB'); return; }
+    let doc = null;
+    let text = '';
+    try { text = await readTextFile(file); } catch (err) { snack('读取文件失败'); return; }
+    try { doc = JSON.parse(text); } catch (err) { snack('文件不是有效的 JSON'); return; }
+    if (!doc || typeof doc !== 'object' || !doc.settings || typeof doc.settings !== 'object' || Array.isArray(doc.settings)) {
+      snack('这个文件里没有 settings，无法导入'); return;
+    }
+    if (doc.format && !['myblog-settings', 'myblog-backup'].includes(doc.format)) {
+      snack('不是本站导出的设置文件（format 不认识）'); return;
+    }
+    const count = Object.keys(doc.settings).length;
+    const isBackup = doc.format === 'myblog-backup';
+    const ok = await confirmDialog({
+      title: '导入设置',
+      bodyHTML: `文件：<b>${esc(file.name)}</b><br>包含 <b>${count}</b> 项设置` +
+        (isBackup ? '<br><br>这是整站备份文件，只会导入其中的<b>设置部分</b>，文章、媒体、账号都不会动。' : '') +
+        '<br><br>会用文件里的值<b>覆盖同名设置</b>；文章、账号、媒体不受影响。确定导入？',
+      confirmLabel: '导入设置',
+    });
+    if (!ok) return;
+    const hint = $('#settingsIoHint');
+    try {
+      if (hint) hint.textContent = '正在导入设置…';
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      const r = await api('/api/admin/settings/import?confirm=1', { method: 'POST', body: fd, timeout: 30000 });
+      snack(`设置已导入：${r.count} 项${r.skipped && r.skipped.length ? '（跳过 ' + r.skipped.length + ' 项）' : ''}`);
+      if (hint) {
+        hint.textContent = `导入完成：应用 ${r.count} 项` +
+          (r.skipped && r.skipped.length ? `，跳过 ${r.skipped.length} 项（${r.skipped.slice(0, 6).join('、')}${r.skipped.length > 6 ? '…' : ''}）` : '') +
+          (r.note ? `。${r.note}` : '');
+      }
+      loadSettings();
+      loadDashboard();
     } catch (err) {
       if (hint) hint.textContent = '导入失败：' + err.message;
       snack(err.message);
