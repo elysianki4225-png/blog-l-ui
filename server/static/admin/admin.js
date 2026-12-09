@@ -40,17 +40,38 @@ async function api(path, options = {}) {
     return handleApiResponse(res);
   } catch (e) {
     if (e && (e.name === 'AbortError' || /aborted/i.test(String(e.message || '')))) {
-      throw new ApiError('请求超时（12 秒无响应）——服务器慢或网络中断，请稍后重试', 0);
+      throw new ApiError('请求超时：12 秒没有响应，检查网络后重试', 0);
     }
     if (e instanceof ApiError) throw e;
-    throw new ApiError('网络错误：' + (e && e.message ? e.message : '请求失败'), 0);
+    throw new ApiError('网络好像断了，检查一下连接再重试', 0);
   } finally { clearTimeout(timer); }
 }
+const HTTP_HINT = {
+  400: '填写的内容有点问题，检查一下再保存',
+  401: '登录已过期，请重新登录',
+  403: '当前账号没有这个权限',
+  404: '找不到这个内容，可能已经被删除了',
+  405: '这个操作不支持',
+  409: '这个内容已经存在，换一个再试',
+  413: '文件太大了，换个小一点的',
+  422: '填写的内容格式不对',
+  429: '操作太频繁，等一会儿再试',
+  500: '服务器出了点问题，稍后再试',
+  502: '服务器暂时连不上，稍后再试',
+  503: '服务正在重启，稍等几秒再刷新',
+};
 async function handleApiResponse(res) {
-  if (res.status === 401) { enterLogin('登录已过期，请重新登录'); throw new ApiError('未登录', 401); }
+  if (res.status === 401) { enterLogin('登录已过期，请重新登录'); throw new ApiError('登录已过期，请重新登录', 401); }
   if (!res.ok) {
-    let msg = '请求失败（' + res.status + '）';
-    try { const j = await res.json(); if (j && j.detail) msg = typeof j.detail === 'string' ? j.detail : msg; } catch (e) { /* 忽略 */ }
+    let msg = HTTP_HINT[res.status] || '请求没有成功，稍后再试';
+    try {
+      const j = await res.json();
+      if (j && typeof j.detail === 'string' && j.detail.trim()) msg = j.detail;
+      else if (j && Array.isArray(j.detail) && j.detail.length) {
+        const fields = j.detail.slice(0, 3).map((d) => (d.loc || []).filter((x) => !['body', 'query', 'path'].includes(x)).join('.')).filter(Boolean);
+        msg = fields.length ? `这些字段要检查一下：${fields.join('、')}` : HTTP_HINT[422];
+      }
+    } catch (e) { /* 响应不是 JSON，用上面的通用说法 */ }
     throw new ApiError(msg, res.status);
   }
   const ct = res.headers.get('content-type') || '';
@@ -127,13 +148,11 @@ function enterSetup() { showView('setup'); }
 function enterApp(user) {
   showView('app');
   $('#navUsername').textContent = user.username;
-  $('#navRole').textContent = user.role === 'admin' ? '完整管理员' : '编辑';
   $('#navAvatar').textContent = (user.username || '管').trim().charAt(0).toUpperCase();
   myCaps = new Set(user.caps || (user.role === 'admin' ? ['content', 'ip', 'settings', 'storage', 'site', 'network', 'backup', 'accounts'] : ['content']));
   $('#navRole').textContent = user.role_label || ROLE_LABELS[user.role] || '管理员';
   applyRoleUI();
-  activatePage('dashboard');
-  loadDashboard();
+  activatePage('dashboard');   // 概览数据由 activatePage 统一加载，避免重复请求
   // 若上次浏览器关闭时迁移正在进行，服务器仍在跑——这里恢复进度浮层
   if (!myCaps.has('storage')) return;
   api('/api/admin/storage/migrate/status').then(st => {
@@ -188,6 +207,7 @@ function activatePage(name) {
     $('#pageTitle').textContent = pageTitles[page] || '管理后台';
   }
   closeMobileNav();
+  if (page === 'dashboard') loadDashboard();
   if (page === 'media') loadMedia(1);
   if (page === 'ip') { loadVisits(1); loadBlocks(); }
   if (page === 'accounts') loadAccounts();
@@ -203,7 +223,7 @@ $$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', () => act
 $('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('storage'));
 
 /* ---------- 权限：菜单 / 按钮按账号等级显示（真正的拦截在服务端） ---------- */
-const ROLE_LABELS = { admin: '站长', manager: '管理员', editor: '编辑', viewer: '只读' };
+const ROLE_LABELS = { admin: '管理员', manager: '副管理员', editor: '编辑', viewer: '只读' };
 function applyRoleUI() {
   $$('.nav-item[data-cap]').forEach((el) => { el.hidden = !myCaps.has(el.dataset.cap); });
   $$('.nav-admin-only').forEach((el) => { el.hidden = !myCaps.has('accounts'); });
@@ -324,7 +344,55 @@ async function loadDashboard() {
     $('#kv48h').textContent = fmtNum(d.visits_48h) + ' 次请求';
     renderChart(d.chart || []);
   } catch (e) { snack(e.message); }
+  loadHealth();
 }
+
+/* ---------- 运行状态与功能冲突提醒 ---------- */
+function renderHealth(h) {
+  const facts = $('#healthFacts');
+  const list = $('#healthList');
+  if (!facts || !list) return;
+  const disk = h.disk || {};
+  const fact = (label, value, hint) =>
+    `<div class="health-fact"><span>${label}</span><b>${value}</b>${hint ? `<small>${hint}</small>` : ''}</div>`;
+  facts.innerHTML = [
+    fact('磁盘剩余', disk.free ? fmtBytes(disk.free) : '未知', disk.total ? `共 ${fmtBytes(disk.total)}，已用 ${disk.used_pct}%` : ''),
+    fact('数据库', fmtBytes(h.db_bytes || 0), `${fmtNum(h.posts)} 篇文章（已发布 ${fmtNum(h.published)}）`),
+    fact('缓存 / 本机媒体', `${fmtBytes(h.cache_bytes || 0)} / ${fmtBytes(h.media_bytes || 0)}`, ''),
+    fact('还能写', h.room_posts ? fmtNum(h.room_posts) + ' 篇' : '未知', '按每篇约 40KB 估算'),
+  ].join('');
+  const items = h.warnings || [];
+  if (!items.length) {
+    list.innerHTML = '<div class="health-ok"><span data-icon="checkCircle" data-icon-class="sm"></span>没有发现功能冲突，磁盘也够用。</div>';
+    if (window.hydrateIcons) hydrateIcons(list);
+    return;
+  }
+  list.innerHTML = items.map((w) => {
+    const level = w.level === 'error' ? 'error' : w.level === 'warn' ? 'warn' : 'info';
+    const label = level === 'error' ? '严重' : level === 'warn' ? '注意' : '提示';
+    return `<div class="health-item ${level}">
+      <span class="health-tag">${label}</span>
+      <div class="health-text"><b>${esc(w.title)}</b><span>${esc(w.detail)}</span></div>
+      ${w.target ? `<button class="btn btn-text btn-sm" type="button" data-goto="${esc(w.target)}">去处理</button>` : ''}
+    </div>`;
+  }).join('');
+  if (window.hydrateIcons) hydrateIcons(list);
+}
+async function loadHealth() {
+  if (!$('#healthList')) return;
+  try {
+    renderHealth(await api('/api/admin/health'));
+  } catch (e) {
+    $('#healthList').innerHTML = `<div class="health-item info"><span class="health-tag">提示</span><div class="health-text"><b>暂时读不到运行状态</b><span>${esc(e.message)}</span></div></div>`;
+  }
+}
+$('#healthList')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-goto]');
+  if (!btn) return;
+  const nav = $(`.nav-item[data-nav="${btn.dataset.goto}"]`);
+  if (nav && !nav.hidden) nav.click();
+  else snack('当前账号没有这个权限');
+});
 function renderChart(chart) {
   const wrap = $('#chartBars');
   if (!chart.length) { wrap.innerHTML = ''; return; }
@@ -443,7 +511,7 @@ function updatePostJsHint() {
   const el = $('#postJsHint');
   if (!el) return;
   const n = editorPostJs().length;
-  el.textContent = n ? `${n} / 20000 字符 · 只有完整管理员能保存自定义 JS` : '最多 20000 字符；编辑员账号保存会被拒绝';
+  el.textContent = n ? `${n} / 20000 字符 · 只有管理员能保存自定义 JS` : '最多 20000 字符；编辑员账号保存会被拒绝';
 }
 
 if ($('#postCss')) $('#postCss').addEventListener('input', applyPreviewCss);
@@ -804,8 +872,8 @@ async function loadAccounts() {
         <td><input type="checkbox" class="js-row-check" value="${u.id}" aria-label="选择 ${esc(u.username)}"></td>
         <td><b>${esc(u.username)}</b></td>
         <td><select class="role-select ${u.role === 'admin' ? 'admin' : ''}" data-acc="role" data-id="${u.id}" aria-label="${esc(u.username)} 的角色">
-          <option value="admin"${u.role === 'admin' ? ' selected' : ''}>站长（全部权限）</option>
-          <option value="manager"${u.role === 'manager' ? ' selected' : ''}>管理员（不管账号）</option>
+          <option value="admin"${u.role === 'admin' ? ' selected' : ''}>管理员（全部权限）</option>
+          <option value="manager"${u.role === 'manager' ? ' selected' : ''}>副管理员（不管账号）</option>
           <option value="editor"${u.role === 'editor' ? ' selected' : ''}>编辑（只管内容）</option>
           <option value="viewer"${u.role === 'viewer' ? ' selected' : ''}>只读</option>
         </select></td>
@@ -905,11 +973,11 @@ $('#createAccountBtn').addEventListener('click', () => {
     <div class="field"><label for="naRole">角色</label>
       <div class="field-box"><select id="naRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
         <option value="editor">编辑（只管文章与媒体）</option>
-        <option value="manager">管理员（除账号外全部）</option>
+        <option value="manager">副管理员（除账号外全部）</option>
         <option value="viewer">只读（只能看）</option>
-        <option value="admin">站长（全部权限）</option>
+        <option value="admin">管理员（全部权限）</option>
       </select></div>
-      <span class="field-hint">想少给权限就选「编辑 / 只读」；「管理员」能改设置但动不了账号。</span></div>
+      <span class="field-hint">想少给权限就选「编辑 / 只读」；「副管理员」能改设置但动不了账号。</span></div>
     <div class="dialog-actions">
       <button class="btn btn-text" data-cancel>取消</button>
       <button class="btn btn-filled" data-ok>创建</button>
@@ -938,9 +1006,9 @@ $('#bulkCreateBtn').addEventListener('click', () => {
     <div class="field" style="margin-top:12px"><label for="bulkRole">角色</label>
       <div class="field-box"><select id="bulkRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
         <option value="editor">编辑（只管文章与媒体）</option>
-        <option value="manager">管理员（除账号外全部）</option>
+        <option value="manager">副管理员（除账号外全部）</option>
         <option value="viewer">只读（只能看）</option>
-        <option value="admin">站长（全部权限）</option>
+        <option value="admin">管理员（全部权限）</option>
       </select></div></div>
     <div class="dialog-actions">
       <button class="btn btn-text" data-cancel>取消</button>
@@ -980,6 +1048,7 @@ async function loadSettings() {
     if ($('#adblockBlock')) $('#adblockBlock').checked = !!s.adblock_block;
     if ($('#icpEnabled')) $('#icpEnabled').checked = !!s.icp_enabled;
     if ($('#icpNumber')) $('#icpNumber').value = s.icp_number || '';
+    applyCors(s);
     applyProfileForm(s);
     $('#infoBlogHost').textContent = s.blog_host || '（当前由安装脚本写入的域名生效）';
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
@@ -988,6 +1057,7 @@ async function loadSettings() {
     renderBackupMeta(s);
     loadSite();
     loadNet();
+    if (myCaps.has('site')) loadFrontendInfo();
     const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
   } catch (e) { snack(e.message); }
@@ -1006,7 +1076,7 @@ async function loadStorageInfo() {
     if (hint) hint.textContent = info.telegram_configured
       ? '已绑定 TG：可把媒体在 TG 与服务器磁盘之间一键互迁，成功后来源侧数据会被删除。'
       : '未绑定 TG：所有媒体会保存到服务器磁盘；如需 TG 存储，请先在上方绑定 Bot 与存储频道。';
-  } catch (e) { /* editor/非完整管理员：静默 */ }
+  } catch (e) { /* editor / 非管理员：静默 */ }
 }
 
 $('#mediaManageStorageBtn')?.addEventListener('click', () => activatePage('storage'));
@@ -1279,7 +1349,7 @@ if ($('#tsSecretClear')) {
   });
 }
 
-/* ---------- 站长个人信息（博客侧边栏展示） ---------- */
+/* ---------- 管理员信息（博客侧边栏展示） ---------- */
 const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
 let profileAvatarUrl = '';
 function applyProfileForm(s) {
@@ -1374,7 +1444,7 @@ function updateFrameCssState() {
   }
   ta.classList.remove('bad');
   msg.classList.remove('bad');
-  msg.textContent = v.empty ? '还没写内容；留空就等于无框' : '预览已更新 —— 记得点下面的「保存个人信息」';
+  msg.textContent = v.empty ? '还没写内容；留空就等于无框' : '预览已更新，记得保存个人信息';
   if (profileFrame === 'custom') AvatarFrame.installCustom(css);
 }
 
@@ -1570,6 +1640,7 @@ if ($('#siteTestBtn')) {
   });
 }
 
+let siteTimers = [];
 if ($('#siteSaveBtn')) {
   $('#siteSaveBtn').addEventListener('click', async () => {
     if (!confirm('保存后会按新配置热重载 Caddy（失败自动回滚）。\n如果域名 / 端口改错，可能暂时打不开站点，确定继续？')) return;
@@ -1580,8 +1651,9 @@ if ($('#siteSaveBtn')) {
       snack(r.helper_installed ? '已保存，正在应用…' : '已保存为待应用配置');
       fillSiteForm(r.site);
       if (r.helper_installed) {
-        setTimeout(loadSite, 2500);
-        setTimeout(loadSite, 6000);
+        // 只保留最后一次保存的刷新任务，连续点保存不会堆一堆定时器
+        siteTimers.forEach(clearTimeout);
+        siteTimers = [setTimeout(loadSite, 2500), setTimeout(loadSite, 6000)];
       }
     } catch (e) { snack(e.message); }
     btn.disabled = false;
@@ -1632,6 +1704,97 @@ async function saveIcp() {
   if (btn) btn.disabled = false;
 }
 $('#icpSaveBtn')?.addEventListener('click', saveIcp);
+
+/* ---------- 跨域访问 ---------- */
+let corsMode = 'whitelist';
+function applyCors(s) {
+  corsMode = s && s.cors_mode === 'blacklist' ? 'blacklist' : 'whitelist';
+  if ($('#corsEnabled')) $('#corsEnabled').checked = !!(s && s.cors_enabled);
+  if ($('#corsOrigins')) $('#corsOrigins').value = (s && s.cors_origins) || '';
+  $$('#corsModeGroup .seg-btn').forEach((b) => {
+    const on = b.dataset.corsMode === corsMode;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+}
+if ($('#corsModeGroup')) {
+  $('#corsModeGroup').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cors-mode]');
+    if (!b) return;
+    corsMode = b.dataset.corsMode;
+    $$('#corsModeGroup .seg-btn').forEach((x) => {
+      const on = x === b;
+      x.classList.toggle('active', on);
+      x.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+  });
+}
+if ($('#corsSaveBtn')) {
+  $('#corsSaveBtn').addEventListener('click', async () => {
+    const btn = $('#corsSaveBtn');
+    const hint = $('#corsHint');
+    btn.disabled = true;
+    try {
+      await api('/api/admin/settings', { method: 'PUT', body: {
+        verify: false,
+        cors_enabled: !!$('#corsEnabled').checked,
+        cors_mode: corsMode,
+        cors_origins: $('#corsOrigins').value,
+      } });
+      if (hint) { hint.textContent = $('#corsEnabled').checked ? '已保存，设置立即生效' : '已关闭跨域'; hint.style.color = ''; }
+      snack('跨域设置已保存');
+    } catch (e) {
+      if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+      snack(e.message);
+    }
+    btn.disabled = false;
+  });
+}
+
+/* ---------- 导出前台（Cloudflare Pages） ---------- */
+async function loadFrontendInfo() {
+  const baseEl = $('#feApiBase');
+  if (!baseEl) return;
+  try {
+    const info = await api('/api/admin/site/frontend/info');
+    baseEl.textContent = info.api_base || '（未设置域名，将使用当前访问地址）';
+    $('#feFileCount').textContent = info.files + ' 个文件（含 index.html / _headers / _redirects）';
+  } catch (e) {
+    baseEl.textContent = '读取失败：' + e.message;
+  }
+}
+if ($('#frontendExportBtn')) {
+  $('#frontendExportBtn').addEventListener('click', async () => {
+    const btn = $('#frontendExportBtn');
+    const hint = $('#frontendHint');
+    btn.disabled = true;
+    if (hint) { hint.textContent = '正在打包…'; hint.style.color = ''; }
+    let url = '';
+    try {
+      const res = await fetch('/api/admin/site/frontend.zip', { credentials: 'same-origin' });
+      if (!res.ok) {
+        let msg = '下载失败（' + res.status + '）';
+        try { const j = await res.json(); if (j && j.detail) msg = j.detail; } catch (e) { /* 非 JSON 响应 */ }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'myblog-frontend.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      if (hint) hint.textContent = '已开始下载';
+    } catch (e) {
+      if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+      snack(e.message);
+    } finally {
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 4000);
+      btn.disabled = false;
+    }
+  });
+}
 
 /* ---------- 登录设备 / 最近登录 ---------- */
 function deviceLabel(ua) {
@@ -2101,8 +2264,10 @@ if (theme && theme.init) theme.init();
 /* ---------- 加载卡片：进度条 / 阶段 / 排查日志 ---------- */
 const bootT0 = Date.now();
 const bootTimerEl = $('#bootElapsed');
-setInterval(() => {
-  if (bootSessionDone || !bootTimerEl) return;
+/* 启动计时器只服务于加载卡片：进入后台或没有计时元素时就自己停掉，
+   不会在页面开着的时候一直空转。 */
+const bootTick = setInterval(() => {
+  if (bootSessionDone || !bootTimerEl) { clearInterval(bootTick); return; }
   const s = (Date.now() - bootT0) / 1000;
   if (s >= 3) bootTimerEl.textContent = '已等待 ' + s.toFixed(1) + ' 秒…';
 }, 400);
@@ -2142,14 +2307,14 @@ function showBootError(title, detail) {
 $('#bootLogCopyBtn').addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(bootLog.text());
-    snack('排查日志已复制，直接粘贴发给站长即可');
+    snack('排查日志已复制，直接粘贴发给管理员即可');
   } catch (e) { snack('复制失败，请手动选择复制'); }
 });
 // 看门狗：无论什么原因卡死，加载卡片最终都会变成错误卡片，绝不无限转圈
 setTimeout(() => {
   if (!bootSessionDone && !$('#viewLoading').hidden && $('#bootErrorBox').hidden) {
     bootLog.err('看门狗触发：10 秒内服务器无响应');
-    showBootError('加载超时', '服务器 10 秒内无响应。可能是网络中断或服务异常——展开「排查日志」把内容发给站长即可定位。');
+    showBootError('加载超时', '服务器 10 秒内没有响应。展开「排查日志」可以看到卡在哪一步。');
   }
 }, 10000);
 (async function boot() {
@@ -2169,7 +2334,7 @@ setTimeout(() => {
     bootLog.info('→ GET /api/admin/me');
     setBootPhase('正在读取账号信息…', 75);
     const user = await api('/api/admin/me');
-    bootLog.ok('← /api/admin/me 响应：' + user.username + '（' + (user.role === 'admin' ? '完整管理员' : '编辑') + '）');
+    bootLog.ok('← /api/admin/me 响应：' + user.username + '（' + (ROLE_LABELS[user.role] || user.role) + '）');
     setBootPhase('正在进入后台…', 95);
     enterApp(user);
     bootLog.ok('后台已进入');
@@ -2179,7 +2344,7 @@ setTimeout(() => {
       // api() 内部已切到登录页——此处只记日志，不再覆盖
       return;
     }
-    showBootError('加载失败', (e && e.message ? e.message : String(e)) + '——展开「排查日志」可一键复制完整信息发给站长。');
+    showBootError('加载失败', (e && e.message ? e.message : String(e)) + '。展开「排查日志」可复制完整信息。');
   }
 })();
 $('#bootRetryBtn').addEventListener('click', () => location.reload());

@@ -5,16 +5,19 @@ from typing import Optional
 import asyncio
 import html as _html
 import json
+import logging
 import mimetypes
 import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, db, geo, public, security, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, cors, db, frontend_export, geo, public, security, turnstile, xray
 from .config import CONFIG, CONFIG_FILE, DATA_DIR, DEV_MODE
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -43,7 +46,7 @@ BLOCKED_PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 background:#141218;color:#e6e0e9;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
 .card{max-width:420px;padding:40px 32px;border-radius:28px;background:#1d1b20;text-align:center}
 h1{font-size:22px;margin:0 0 12px}p{margin:0;color:#cac4d0;line-height:1.7;font-size:14px}</style>
-</head><body><div class="card"><h1>访问被拒绝</h1><p>该地址已被加入本站的访问限制列表。如果您认为这是误封，请联系站长。</p></div></body></html>"""
+</head><body><div class="card"><h1>访问被拒绝</h1><p>该地址已被加入本站的访问限制列表。如果您认为这是误封，请联系管理员。</p></div></body></html>"""
 
 
 ADMIN_CSP = (
@@ -79,6 +82,88 @@ def _origin_ok(scope) -> bool:
         if value:
             allowed.add(value)
     return host in allowed
+
+
+def _safe_header_list(raw: str | None) -> bytes:
+    """把预检里的 header 名单收敛成字母、数字、逗号、连字符，防止头注入。"""
+    text = (raw or "content-type, authorization").lower()
+    text = "".join(ch for ch in text if ch.isalnum() or ch in ", -_")[:300]
+    return (text or "content-type, authorization").encode()
+
+
+class CorsMiddleware:
+    """API 跨域：按白名单 / 黑名单放行其它域名（默认关闭）。
+
+    只对前台接口（``/api/*``，不含 ``/api/admin/*``）生效：静态资源与媒体不
+    经过这里；后台接口永远不开放跨域，避免把管理数据暴露给别的站点。
+    同源请求一律直接放行，不受名单影响。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "") or ""
+        if not path.startswith("/api/") or path.startswith("/api/admin"):
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        origin = cors.safe_origin(headers.get("origin", ""))
+        if not origin:
+            await self.app(scope, receive, send)
+            return
+        cfg = cors.snapshot()
+        if not cfg.get("enabled"):
+            await self.app(scope, receive, send)
+            return
+        # 本站永远放行：Host、反代给的 X-Forwarded-Host、后台里配置的博客 / 管理域名都算
+        hosts = [headers.get("host", "")]
+        fwd = headers.get("x-forwarded-host", "")
+        if fwd:
+            hosts.append(fwd.split(",")[0].strip())
+        hosts.extend(cors.site_hosts())
+        if any(cors.same_origin(origin, h) for h in hosts if h):
+            await self.app(scope, receive, send)
+            return
+        if not cors.origin_allowed(origin, cfg):
+            reason = "这个来源不在跨域白名单里" if cfg.get("mode") == "whitelist" else "这个来源已被跨域黑名单拦截"
+            body = json.dumps({"detail": reason + "（可在后台「站点与访问 → 跨域访问」里调整）"}, ensure_ascii=False).encode()
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [(b"content-type", b"application/json; charset=utf-8"),
+                                    (b"content-length", str(len(body)).encode()),
+                                    (b"cache-control", b"no-store"),
+                                    (b"vary", b"Origin")]})
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        is_preflight = scope.get("method") == "OPTIONS" and bool(headers.get("access-control-request-method"))
+        if is_preflight:
+            await send({"type": "http.response.start", "status": 204, "headers": [
+                (b"access-control-allow-origin", origin.encode()),
+                (b"access-control-allow-credentials", b"true"),
+                (b"access-control-allow-methods", b"GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+                (b"access-control-allow-headers", _safe_header_list(headers.get("access-control-request-headers"))),
+                (b"access-control-max-age", b"600"),
+                (b"vary", b"Origin"),
+                (b"content-length", b"0"),
+            ]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                out = MutableHeaders(scope=message)
+                out["Access-Control-Allow-Origin"] = origin
+                out["Access-Control-Allow-Credentials"] = "true"
+                out["Access-Control-Expose-Headers"] = "Content-Disposition"
+                existing = out.get("Vary")
+                out["Vary"] = f"{existing}, Origin" if existing and "origin" not in existing.lower() else "Origin"
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 class AdminSecurityMiddleware:
@@ -447,11 +532,49 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+    # ---------- 统一的「人话」错误 ----------
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException):
+        detail = exc.detail
+        if not isinstance(detail, str) or not detail.strip():
+            detail = {
+                400: "请求的内容不完整",
+                401: "请先登录",
+                403: "没有权限做这件事",
+                404: "找不到这个内容",
+                405: "这个操作不被支持",
+                409: "内容有冲突，刷新后再试",
+                413: "文件太大了",
+                429: "操作太频繁，稍后再试",
+                500: "服务器出了点问题，请稍后再试",
+            }.get(exc.status_code, "请求没有成功，请稍后再试")
+        return JSONResponse({"detail": detail}, status_code=exc.status_code,
+                            headers=getattr(exc, "headers", None))
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        fields: list[str] = []
+        for err in exc.errors()[:3]:
+            loc = [str(x) for x in (err.get("loc") or []) if x not in ("body", "query", "path")]
+            if loc:
+                fields.append(".".join(loc))
+        hint = "填写的内容格式不对"
+        if fields:
+            hint += "：" + "、".join(fields) + " 需要检查一下"
+        return JSONResponse({"detail": hint}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def _unhandled_error(request: Request, exc: Exception):
+        logging.getLogger("myblog").exception("未处理的异常：%s %s", request.method, request.url.path)
+        return JSONResponse({"detail": "服务器出了点问题，请稍后再试；如果一直这样，看一眼服务日志"},
+                            status_code=500)
+
     app.add_middleware(AdminSecurityMiddleware)
     app.add_middleware(VisitGuardMiddleware)
     app.add_middleware(CacheControlMiddleware)
     app.add_middleware(TurnstileMiddleware)
     app.add_middleware(RiskGuardMiddleware)
+    app.add_middleware(CorsMiddleware)
 
     app.include_router(public.router)
     app.include_router(turnstile.router)
@@ -463,6 +586,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_site.router, prefix="/api/admin")
     app.include_router(admin_net.router, prefix="/api/admin")
     app.include_router(admin_cf.router, prefix="/api/admin")
+    app.include_router(admin_health.router, prefix="/api/admin")
 
     @app.get("/robots.txt")
     async def robots():
@@ -583,7 +707,7 @@ def serve_spa(full_path: str, request: Request):
     if not index.is_file():
         return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
     if base == BLOG_DIR:
-        # 首页直接带出站长资料 / 头像 / 头像框 / 备案号：首帧就是对的，
+        # 首页直接带出管理员资料 / 头像 / 头像框 / 备案号：首帧就是对的，
         # 不会再出现「先看到默认头像，过几秒才换成真的」那种闪烁。
         return render_blog_index()
     return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
@@ -605,14 +729,14 @@ def _blog_template() -> str:
 
 
 def render_blog_index() -> HTMLResponse:
-    """把站长资料 / 备案信息直接渲染进首页（无闪烁），其余保持原静态页。"""
+    """把管理员资料 / 备案信息直接渲染进首页（无闪烁），其余保持原静态页。"""
     tpl = _blog_template()
     if not tpl:
         return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
     profile = public.get_author_profile()
     icp = public.get_icp()
     title = public.get_site_title()
-    name = _html.escape((profile.get("name") or "站长").strip() or "站长")
+    name = _html.escape((profile.get("name") or "管理员").strip() or "管理员")
     bio = _html.escape(profile.get("bio") or "")
     avatar = _html.escape(profile.get("avatar") or "/static/shared/avatar-placeholder.jpg")
     frame = profile.get("frame") or {}
@@ -621,8 +745,8 @@ def render_blog_index() -> HTMLResponse:
     page = tpl
     page = page.replace("<title>我的博客</title>", f"<title>{_html.escape(title)}</title>", 1)
     page = page.replace("data-site-name>我的博客<", f"data-site-name>{_html.escape(title)}<")
-    page = page.replace('id="authorName">站长<', f'id="authorName">{name}<')
-    page = page.replace('id="aboutName">站长<', f'id="aboutName">{name}<')
+    page = page.replace('id="authorName">管理员<', f'id="authorName">{name}<')
+    page = page.replace('id="aboutName">管理员<', f'id="aboutName">{name}<')
     page = page.replace('id="authorBio">记录值得记录的事，也记录不想忘记的人。<', f'id="authorBio">{bio}<')
     page = page.replace('id="aboutBio">记录值得记录的事，也记录不想忘记的人。<', f'id="aboutBio">{bio}<')
     page = page.replace('src="/static/shared/avatar-placeholder.jpg"', f'src="{avatar}"')

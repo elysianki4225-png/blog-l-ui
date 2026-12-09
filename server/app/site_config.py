@@ -89,6 +89,11 @@ def save(cfg: SiteConfig) -> None:
     cfg.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     STATE_FILE.write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        from . import cors
+        cors.invalidate_cache()   # 域名变了，同源判断要立刻用新域名
+    except Exception:
+        pass
 
 
 # ---------- 校验 ----------
@@ -145,7 +150,7 @@ def validate(cfg: SiteConfig) -> list[str]:
 
 
 def warnings(cfg: SiteConfig) -> list[str]:
-    """不阻止保存、但需要站长知道的风险提示。"""
+    """不阻止保存、但需要管理员知道的风险提示。"""
     out: list[str] = []
     if cfg.cf_proxy and cfg.tls_mode == "auto":
         out.append("小黄云 + 自动证书：Cloudflare 会挡住 TLS-ALPN 校验，Let's Encrypt 很可能签不下来。建议改成「④ Cloudflare 源站证书 + Full (strict)」，或「② 自签 + Full」。")

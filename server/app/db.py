@@ -10,13 +10,36 @@ DB_PATH = DATA_DIR / "blog.db"
 _lock = threading.RLock()
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """with db.connect() as conn: 结束时顺手把连接关掉。
+
+    sqlite3 自带的上下文管理器只提交/回滚、不关连接，短连接场景下页面缓存、
+    WAL 映射会一直占着内存——小内存 VPS 上跑一会儿 RSS 就能涨到几百 MB。
+    """
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                self.commit()
+            else:
+                self.rollback()
+        finally:
+            self.close()
+        return False
+
+
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn = sqlite3.connect(DB_PATH, timeout=15, factory=_ClosingConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=10000")
+    # 小内存 / 小磁盘 VPS 的稳妥配置：页缓存 8MB、临时表放内存、只读映射按需增长
+    conn.execute("PRAGMA cache_size=-8000")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.execute("PRAGMA mmap_size=33554432")
+    conn.execute("PRAGMA wal_autocheckpoint=512")
     return conn
 
 
@@ -71,6 +94,9 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 CREATE INDEX IF NOT EXISTS idx_posts_status_pub ON posts(status, published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_updated ON posts(updated_at DESC);
+-- 列表 / 搜索都按「发布时间（没有就创建时间）」倒序；表达式索引让排序不再全表扫
+CREATE INDEX IF NOT EXISTS idx_posts_order ON posts(COALESCE(published_at, created_at) DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_status_order ON posts(status, COALESCE(published_at, created_at) DESC);
 CREATE TABLE IF NOT EXISTS media (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   filename TEXT NOT NULL DEFAULT 'file',
@@ -260,7 +286,7 @@ def fts_remove(conn, post_id: int) -> None:
 def fts_search(conn, query: str, only_published: bool, status: Optional[str],
                limit: int, offset: int):
     """返回 (rows, total)。中文用 trigram 子串匹配；短词回退 LIKE。"""
-    q = (query or "").strip()
+    q = (query or "").strip()[:100]
     base_from = "FROM posts p"
     where = []
     params: list = []
@@ -277,16 +303,39 @@ def fts_search(conn, query: str, only_published: bool, status: Optional[str],
             where.append("p.id IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?)")
             params.append(f'"{safe}"')
         else:
-            like = f"%{q}%"
-            where.append("(p.title LIKE ? OR p.content_md LIKE ? OR p.excerpt LIKE ?)")
+            # 短词（1–2 个字）走 LIKE：把 % 和 _ 转义掉，避免用户输入当成通配符全表扫
+            like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("(p.title LIKE ? ESCAPE '\\' OR p.content_md LIKE ? ESCAPE '\\' OR p.excerpt LIKE ? ESCAPE '\\')")
             params.extend([like, like, like])
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     total = conn.execute(f"SELECT COUNT(*) {base_from}{where_sql}", params).fetchone()[0]
-    rows = conn.execute(
-        f"SELECT p.* {base_from}{where_sql} ORDER BY COALESCE(p.published_at, p.created_at) DESC LIMIT ? OFFSET ?",
-        params + [limit, offset],
-    ).fetchall()
+    # 列表只需要摘要字段：正文可能几十 KB，一页拉 20 篇就是上 MB 的无谓内存与 IO
+    try:
+        rows = conn.execute(
+            "SELECT p.id, p.title, p.slug, p.excerpt, p.status, p.cover_media_id, p.view_count, "
+            "p.created_at, p.updated_at, p.published_at, length(p.content_md) AS content_len "
+            f"{base_from}{where_sql} ORDER BY COALESCE(p.published_at, p.created_at) DESC LIMIT ? OFFSET ?",
+            params + [limit, offset],
+        ).fetchall()
+    except sqlite3.OperationalError:
+        # FTS 查询串里带了奇怪符号时，退回安全的 LIKE 查询，不让搜索直接 500
+        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        fallback_where = where_sql
+        fallback_params = params
+        if q and use_fts:
+            fallback_where = (" WHERE " + " AND ".join([w for w in where if "posts_fts" not in w]))
+            fallback_params = params[:-1]
+            glue = " AND " if fallback_where else " WHERE "
+            fallback_where += f"{glue}(p.title LIKE ? ESCAPE '\\' OR p.content_md LIKE ? ESCAPE '\\' OR p.excerpt LIKE ? ESCAPE '\\')"
+            fallback_params = fallback_params + [like, like, like]
+        total = conn.execute(f"SELECT COUNT(*) {base_from}{fallback_where}", fallback_params).fetchone()[0]
+        rows = conn.execute(
+            "SELECT p.id, p.title, p.slug, p.excerpt, p.status, p.cover_media_id, p.view_count, "
+            "p.created_at, p.updated_at, p.published_at, length(p.content_md) AS content_len "
+            f"{base_from}{fallback_where} ORDER BY COALESCE(p.published_at, p.created_at) DESC LIMIT ? OFFSET ?",
+            fallback_params + [limit, offset],
+        ).fetchall()
     return rows, total
 
 

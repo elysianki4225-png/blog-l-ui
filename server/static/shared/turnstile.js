@@ -35,9 +35,18 @@
     return loading;
   }
 
+  /* 前台被部署到别的域名（Cloudflare Pages）时，接口地址由 window.MYBLOG_API_BASE 指定 */
+  function apiURL(path) {
+    var base = String(window.MYBLOG_API_BASE || '').replace(/\/+$/, '');
+    return base ? base + path : path;
+  }
+  function credMode() {
+    return window.MYBLOG_API_BASE ? 'omit' : 'same-origin';
+  }
+
   function config() {
     if (cfgCache) return Promise.resolve(cfgCache);
-    return fetch('/api/turnstile/config', { credentials: 'same-origin' })
+    return fetch(apiURL('/api/turnstile/config'), { credentials: credMode() })
       .then(function (r) { return r.ok ? r.json() : { enabled: false }; })
       .then(function (json) {
         cfgCache = json || { enabled: false };
@@ -95,9 +104,9 @@
   }
 
   function postVerify(token, purpose) {
-    return fetch('/api/turnstile/verify', {
+    return fetch(apiURL('/api/turnstile/verify'), {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: credMode(),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: token, purpose: purpose || 'blog' }),
     }).then(function (res) {

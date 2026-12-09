@@ -1,6 +1,7 @@
 """管理后台 API（二）：文章 CRUD（FTS 秒搜索）、媒体上传（Telegram 落盘）"""
 from typing import Optional
 import re
+import time
 import secrets
 from pathlib import Path
 
@@ -70,7 +71,7 @@ def _clean_post_js(js: str, user: dict) -> str:
     if not js:
         return ""
     if user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="只有完整管理员可以给文章加自定义 JS（可以用自定义 CSS）")
+        raise HTTPException(status_code=403, detail="只有管理员可以给文章加自定义 JS（可以用自定义 CSS）")
     low = js.lower()
     for bad in JS_FORBIDDEN:
         if bad in low:
@@ -116,12 +117,23 @@ async def _maybe_auto_backup(request: Request, title: str) -> Optional[str]:
     try:
         s = common.get_settings_dict(["auto_backup", "tg_bot_token", "tg_chat_id"])
         if s["auto_backup"] == "1" and s["tg_bot_token"] and s["tg_chat_id"]:
+            # 一小时最多自动备份一次：避免连续发文时反复把整库序列化、占满小 VPS 的内存
+            last = int(common.get_setting("auto_backup_last_ts", "0") or 0)
+            now = int(time.time())
+            if last and now - last < 3600:
+                return None
+            # 正文总体积太大就跳过（JSON 备份要在内存里拼出来，小内存机器扛不住）
+            with db.connect() as conn:
+                content_bytes = conn.execute("SELECT COALESCE(SUM(length(content_md)), 0) FROM posts").fetchone()[0]
+            if content_bytes > 8 * 1024 * 1024:
+                return "文章正文已超过 8MB，这次自动备份跳过了；需要时请在「备份与数据」里手动导出"
             from .admin_core import build_backup_payload
             payload = build_backup_payload()
             client = TelegramClient(s["tg_bot_token"])
             fname = f"auto-backup-{security.today_str()}.json"
             await client.send_document_bytes(s["tg_chat_id"], fname, payload, "application/json",
                                              caption=f"自动备份（发布/更新《{title[:40]}》）{security.iso_now()} UTC")
+            common.set_setting("auto_backup_last_ts", str(now))
             return None
     except Exception as e:  # 备份失败不阻断主流程
         return f"自动备份到 Telegram 失败：{e}"
@@ -295,7 +307,7 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
         raise
     try:
         if size == 0:
-            raise HTTPException(status_code=400, detail="空文件")
+            raise HTTPException(status_code=400, detail="这个文件是空的，换一个再试")
         filename = (file.filename or "file").replace("/", "_").replace("\\", "_")[:120] or "file"
         mime = file.content_type or "application/octet-stream"
         s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])

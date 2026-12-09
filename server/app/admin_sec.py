@@ -326,7 +326,7 @@ async def update_account(user_id: int, payload: AccountUpdatePayload, request: R
                     "SELECT COUNT(*) AS c FROM admin_users WHERE role='admin' AND disabled=0"
                 ).fetchone()["c"]
                 if admins <= 1:
-                    raise HTTPException(status_code=400, detail="至少需要保留一个可用的站长账号")
+                    raise HTTPException(status_code=400, detail="至少需要保留一个可用的管理员账号")
             updates.append("role = ?")
             params.append(payload.role)
         if payload.disabled is not None:
@@ -356,7 +356,7 @@ async def delete_account(user_id: int, request: Request):
         if row["role"] == "admin":
             admins = conn.execute("SELECT COUNT(*) AS c FROM admin_users WHERE role='admin' AND disabled=0").fetchone()["c"]
             if admins <= 1:
-                raise HTTPException(status_code=400, detail="至少需要保留一个可用的完整管理员")
+                raise HTTPException(status_code=400, detail="至少需要保留一个可用的管理员账号")
         conn.execute("DELETE FROM admin_users WHERE id = ?", (user_id,))
         conn.commit()
     return {"ok": True}
@@ -461,7 +461,7 @@ async def revoke_other_sessions(request: Request):
 
 @router.get("/security/audit")
 async def security_audit(request: Request, limit: int = 20):
-    """最近的后台登录记录（含失败原因、IP、UA），只给管理员 / 站长看。"""
+    """最近的后台登录记录（含失败原因、IP、UA），只给管理员 / 副管理员看。"""
     common.require_cap(request, "settings")
     limit = min(100, max(1, limit))
     with db.connect() as conn:
