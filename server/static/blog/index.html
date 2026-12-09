@@ -42,10 +42,15 @@
 <div class="shell">
   <!-- ============ 侧栏 ============ -->
   <aside class="sidebar" id="sidebar" aria-label="站点信息与导航">
-    <a class="side-brand" href="#/">
-      <span class="brand-logo"><span data-icon="edit"></span></span>
-      <span class="brand-text" data-site-name>我的博客</span>
-    </a>
+    <div class="side-top">
+      <a class="side-brand" href="#/">
+        <span class="brand-logo"><span data-icon="edit"></span></span>
+        <span class="brand-text" data-site-name>我的博客</span>
+      </a>
+      <button class="theme-pill" type="button" data-theme-dialog aria-haspopup="dialog" title="主题与外观">
+        <span data-icon="palette" data-icon-class="sm"></span><span>主题</span>
+      </button>
+    </div>
 
     <div class="profile">
       <div class="avatar-ring">
@@ -68,6 +73,9 @@
       </button>
       <button class="nav-item" id="navSearch">
         <span data-icon="search" data-icon-class="sm"></span><span class="nav-text">搜索</span>
+      </button>
+      <button class="nav-item" id="navAbout">
+        <span data-icon="user" data-icon-class="sm"></span><span class="nav-text">关于</span>
       </button>
     </nav>
 
@@ -93,8 +101,33 @@
 
       <div class="post-grid" id="postGrid" aria-live="polite"></div>
       <div class="list-status" id="listStatus"></div>
-      <div class="load-more-wrap">
-        <button class="btn btn-tonal" id="loadMoreBtn" style="display:none"><span data-icon="chevronDown"></span>加载更多</button>
+      <div class="pager" id="pager" hidden>
+        <button class="pager-btn" id="pagePrev" type="button" aria-label="上一页"><span data-icon="chevronLeft" data-icon-class="sm"></span></button>
+        <span class="pager-num" id="pageNum">1 / 1</span>
+        <button class="pager-btn" id="pageNext" type="button" aria-label="下一页"><span data-icon="chevronRight" data-icon-class="sm"></span></button>
+      </div>
+    </section>
+
+    <!-- 关于 -->
+    <section id="viewAbout" hidden>
+      <div class="page-head">
+        <h2 class="page-title"><span class="page-title-ic" data-icon="user"></span>关于</h2>
+        <p class="page-sub">站长与站点信息</p>
+      </div>
+      <div class="about-card glass">
+        <div class="about-head">
+          <img class="about-avatar" id="aboutAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="96" height="96" decoding="async">
+          <div class="about-head-text">
+            <h3 id="aboutName">站长</h3>
+            <p id="aboutBio">记录值得记录的事，也记录不想忘记的人。</p>
+          </div>
+        </div>
+        <div class="about-kv">
+          <div class="kv"><span>站点名称</span><b data-site-name>我的博客</b></div>
+          <div class="kv"><span>文章</span><b id="aboutPosts">–</b></div>
+          <div class="kv"><span>总访问</span><b id="aboutTotal">–</b></div>
+          <div class="kv"><span>今日访问</span><b id="aboutToday">–</b></div>
+        </div>
       </div>
     </section>
 

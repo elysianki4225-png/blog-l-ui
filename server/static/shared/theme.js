@@ -10,6 +10,15 @@
   'use strict';
 
   var KEY = 'myblog-theme-mode';
+  var PALETTE_KEY = 'myblog-palette';
+  var PALETTES = [
+    { id: 'ocean', name: '深海蔚蓝', color: '#1A73E8' },
+    { id: 'purple', name: '紫雾暮光', color: '#7B3FE4' },
+    { id: 'green', name: '松柏林翠', color: '#1E8E3E' },
+    { id: 'amber', name: '琥珀暖阳', color: '#B06000' },
+    { id: 'crimson', name: '绯红印记', color: '#C5221F' },
+    { id: 'teal', name: '黛青碧波', color: '#00796B' }
+  ];
   var LEGACY_KEYS = ['myblog-theme', 'myblog-admin-theme'];
   var MODES = ['light', 'dark', 'system'];
   var LABELS = { light: '亮色', dark: '暗色', system: '跟随设备' };
@@ -21,6 +30,7 @@
   var root = document.documentElement;
   var mql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   var mode = 'system';
+  var palette = 'ocean';
   var initialized = false;
   var toastEl = null;
   var toastTimer = null;
@@ -46,6 +56,21 @@
 
   function writeMode(m) {
     try { localStorage.setItem(KEY, m); } catch (e) { /* 忽略 */ }
+  }
+
+  function readPalette() {
+    var saved = null;
+    try { saved = localStorage.getItem(PALETTE_KEY); } catch (e) { saved = null; }
+    for (var i = 0; i < PALETTES.length; i += 1) if (PALETTES[i].id === saved) return saved;
+    return 'ocean';
+  }
+
+  function applyPalette(id, persist) {
+    var found = 'ocean';
+    for (var i = 0; i < PALETTES.length; i += 1) if (PALETTES[i].id === id) found = id;
+    palette = found;
+    root.setAttribute('data-palette', palette);
+    if (persist) { try { localStorage.setItem(PALETTE_KEY, palette); } catch (e) { /* 忽略 */ } }
   }
 
   function iconOf(name) {
@@ -175,14 +200,18 @@
     MODES: MODES.slice(),
     labels: LABELS,
     placeholderAvatar: FALLBACK_URL,
+    PALETTES: PALETTES.slice(),
     get: function () { return mode; },
     resolved: function () { return resolve(mode); },
+    palette: function () { return palette; },
+    setPalette: function (id, persist) { applyPalette(id, persist !== false); },
     set: function (next, opts) { switchTo(next, opts); },
     cycle: cycle,
     init: function () {
       if (initialized) { paint(); return; }
       initialized = true;
       mode = readMode();
+      applyPalette(readPalette(), false);
       paint();
       if (mql) {
         var onChange = function () { if (mode === 'system') paint(); };
@@ -192,6 +221,112 @@
     }
   };
   window.ThemeEngine = api;
+
+  /* ---------- 「主题与外观」对话框（显示模式 + 配色） ---------- */
+  var dialogEl = null;
+  var draftMode = 'system';
+  var draftPalette = 'ocean';
+
+  function closeDialog() {
+    if (!dialogEl) return;
+    dialogEl.hidden = true;
+    document.body.classList.remove('theme-dialog-open');
+    var trigger = document.querySelector('[data-theme-dialog]');
+    if (trigger) trigger.focus({ preventScroll: true });
+  }
+
+  function syncDialog() {
+    if (!dialogEl) return;
+    var segs = dialogEl.querySelectorAll('[data-mode]');
+    for (var i = 0; i < segs.length; i += 1) {
+      var on = segs[i].getAttribute('data-mode') === draftMode;
+      segs[i].classList.toggle('active', on);
+      segs[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    var items = dialogEl.querySelectorAll('[data-palette-id]');
+    for (var j = 0; j < items.length; j += 1) {
+      var sel = items[j].getAttribute('data-palette-id') === draftPalette;
+      items[j].classList.toggle('active', sel);
+      items[j].setAttribute('aria-checked', sel ? 'true' : 'false');
+    }
+  }
+
+  function buildDialog() {
+    if (dialogEl) return dialogEl;
+    var modeList = [
+      { id: 'light', label: '亮色', icon: 'sun' },
+      { id: 'system', label: '自动', icon: 'monitor' },
+      { id: 'dark', label: '暗色', icon: 'moon' }
+    ];
+    dialogEl = document.createElement('div');
+    dialogEl.className = 'theme-dialog-scrim';
+    dialogEl.hidden = true;
+    dialogEl.innerHTML =
+      '<div class="theme-dialog" role="dialog" aria-modal="true" aria-labelledby="themeDialogTitle">' +
+        '<div class="theme-dialog-head">' +
+          '<div><h2 id="themeDialogTitle">' + iconOf('palette') + '主题与外观</h2>' +
+          '<p class="theme-dialog-sub">自定义您的外观偏好</p></div>' +
+          '<button type="button" class="icon-btn small theme-dialog-close" aria-label="关闭">' + iconOf('close') + '</button>' +
+        '</div>' +
+        '<h3>显示模式</h3>' +
+        '<div class="seg" role="radiogroup" aria-label="显示模式">' +
+          modeList.map(function (m) {
+            return '<button type="button" role="radio" aria-checked="false" data-mode="' + m.id + '">' + iconOf(m.icon) + m.label + '</button>';
+          }).join('') +
+        '</div>' +
+        '<h3>配色方案</h3>' +
+        '<div class="palette-grid" role="radiogroup" aria-label="配色方案">' +
+          PALETTES.map(function (p) {
+            return '<button type="button" class="palette-item" role="radio" aria-checked="false" data-palette-id="' + p.id + '">' +
+              '<span class="palette-dot" style="background:' + p.color + '"></span>' + p.name + '</button>';
+          }).join('') +
+        '</div>' +
+        '<div class="theme-dialog-actions">' +
+          '<button type="button" class="btn btn-text" data-dlg-cancel>取消</button>' +
+          '<button type="button" class="btn btn-filled" data-dlg-apply>' + iconOf('check') + '应用</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(dialogEl);
+
+    dialogEl.addEventListener('click', function (e) {
+      if (e.target === dialogEl) { closeDialog(); return; }
+      var closeBtn = e.target.closest ? e.target.closest('.theme-dialog-close') : null;
+      if (closeBtn || (e.target.closest && e.target.closest('[data-dlg-cancel]'))) { closeDialog(); return; }
+      var seg = e.target.closest ? e.target.closest('[data-mode]') : null;
+      if (seg) { draftMode = seg.getAttribute('data-mode'); syncDialog(); return; }
+      var pal = e.target.closest ? e.target.closest('[data-palette-id]') : null;
+      if (pal) { draftPalette = pal.getAttribute('data-palette-id'); syncDialog(); return; }
+      var applyBtn = e.target.closest ? e.target.closest('[data-dlg-apply]') : null;
+      if (applyBtn) {
+        applyPalette(draftPalette, true);
+        if (draftMode !== mode) switchTo(draftMode);
+        closeDialog();
+      }
+    });
+    return dialogEl;
+  }
+
+  function openDialog() {
+    buildDialog();
+    draftMode = mode;
+    draftPalette = palette;
+    syncDialog();
+    dialogEl.hidden = false;
+    document.body.classList.add('theme-dialog-open');
+    var applyBtn = dialogEl.querySelector('[data-dlg-apply]');
+    if (applyBtn) applyBtn.focus({ preventScroll: true });
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && dialogEl && !dialogEl.hidden) closeDialog();
+  });
+
+  document.addEventListener('click', function (e) {
+    var trigger = e.target.closest ? e.target.closest('[data-theme-dialog]') : null;
+    if (!trigger) return;
+    e.preventDefault();
+    openDialog();
+  });
 
   // 事件委托：右上角按钮点一下直接切换
   document.addEventListener('click', function (e) {
