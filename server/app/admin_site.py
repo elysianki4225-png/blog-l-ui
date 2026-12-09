@@ -1,4 +1,4 @@
-"""管理后台 API：站点与访问（域名 / 端口 / TLS 三模式 / Cloudflare 小黄云 / 连通性测试）"""
+"""管理后台 API：站点与访问（域名 / 端口 / TLS 四模式 / Cloudflare 小黄云 / 连通性测试）"""
 from __future__ import annotations
 
 import asyncio
@@ -82,6 +82,40 @@ async def put_site(payload: SitePayload, request: Request):
     }
 
 
+class OriginCertPayload(BaseModel):
+    cert: str = Field(default="", max_length=64 * 1024)
+    key: str = Field(default="", max_length=32 * 1024)
+
+
+@router.get("/site/origin-cert")
+async def get_origin_cert(request: Request):
+    common.require_full_admin(request)
+    return site_config.origin_cert_info()
+
+
+@router.post("/site/origin-cert")
+async def save_origin_cert(payload: OriginCertPayload, request: Request):
+    """粘贴 Cloudflare Origin CA 证书 + 私钥（PEM），校验配对后落盘给 Caddy 用。"""
+    common.require_full_admin(request)
+    try:
+        info = site_config.save_origin_cert(payload.cert, payload.key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    cfg = site_config.load()
+    return {"ok": True, "cert": info, "warnings": site_config.warnings(cfg)}
+
+
+@router.delete("/site/origin-cert")
+async def delete_origin_cert(request: Request):
+    common.require_full_admin(request)
+    site_config.clear_origin_cert()
+    cfg = site_config.load()
+    detail = ""
+    if cfg.tls_mode == "origin":
+        detail = "当前 TLS 模式还是「④ 源站证书」：重新上传证书，或换成别的模式后再保存并应用，否则应用会被拦下（旧配置仍然生效）"
+    return {"ok": True, "cert": site_config.origin_cert_info(), "detail": detail}
+
+
 @router.post("/site/apply")
 async def apply_site(request: Request):
     admin = common.require_full_admin(request)
@@ -127,7 +161,7 @@ async def _check_origin(port: int) -> dict:
         return {"name": "应用本体", "ok": False, "detail": f"连不上应用端口 {port}：{e}"}
 
 
-def _tls_probe(host: str, port: int, verify: bool) -> dict:
+def _tls_probe(host: str, port: int, verify: bool, mode: str = "auto") -> dict:
     ctx = ssl.create_default_context()
     if not verify:
         ctx.check_hostname = False
@@ -144,6 +178,9 @@ def _tls_probe(host: str, port: int, verify: bool) -> dict:
                         for k, v in part:
                             if k == "commonName":
                                 subject = v
+                if mode == "origin":
+                    return {"name": "TLS 证书", "ok": True,
+                            "detail": f"源站证书可握手（CN={subject or host}）；Cloudflare「Full (strict)」会用它验证源站"}
                 return {"name": "TLS 证书", "ok": True, "detail": f"自签证书可握手（CN={subject or host}）"}
     except ssl.SSLCertVerificationError as e:
         return {"name": "TLS 证书", "ok": False, "detail": f"证书校验失败：{e.verify_message or e}"}
@@ -184,9 +221,9 @@ async def _check_public(host: str, cfg: site_config.SiteConfig) -> dict:
             detail += f"；Cloudflare 已代理（cf-ray {cf_ray or '有'}）"
         elif cfg.cf_proxy:
             detail += "；⚠️ 没看到 Cloudflare 头，可能小黄云没开或 DNS 还没生效"
-        return {"name": "公网访问", "ok": r.status_code == 200, "detail": detail}
+        return {"name": "公网访问", "ok": r.status_code == 200, "detail": detail, "_via_cf": via_cf}
     except Exception as e:
-        return {"name": "公网访问", "ok": False, "detail": f"{url} 打不开：{e}"}
+        return {"name": "公网访问", "ok": False, "detail": f"{url} 打不开：{e}", "_via_cf": None}
 
 
 @router.post("/site/test")
@@ -209,15 +246,33 @@ async def test_site(payload: SitePayload, request: Request):
     if cfg.tls_mode != "off":
         checks.append(
             await asyncio.get_running_loop().run_in_executor(
-                None, _tls_probe, cfg.blog_host, cfg.https_port, cfg.tls_mode == "auto"
+                None, _tls_probe, cfg.blog_host, cfg.https_port, cfg.tls_mode == "auto", cfg.tls_mode
             )
         )
+        if cfg.tls_mode == "origin":
+            info = site_config.origin_cert_info()
+            checks.append({
+                "name": "源站证书",
+                "ok": bool(info.get("set")),
+                "detail": (f"有效到 {info.get('not_after', '?')}（剩 {info.get('days_left', '?')} 天）"
+                           f"，域名：{', '.join(info.get('names') or []) or '未解析到域名'}")
+                if info.get("set") else "还没上传 Cloudflare 源站证书",
+            })
     else:
         checks.append({"name": "TLS 证书", "ok": True, "detail": "当前是 HTTP 模式（配合 Cloudflare Flexible），不需要源站证书"})
 
     checks.append(await _check_through_caddy(cfg.blog_host, cfg))
     checks.append(await _check_through_caddy(cfg.admin_host, cfg))
-    checks.append(await _check_public(cfg.blog_host, cfg))
+    public = await _check_public(cfg.blog_host, cfg)
+    via_cf = public.pop("_via_cf", None)
+    checks.append(public)
+    if cfg.cf_proxy:
+        if via_cf:
+            checks.append({"name": "小黄云代理", "ok": True,
+                           "detail": "响应里有 cf-ray，确认走 Cloudflare CDN；Caddy 已按 CF 段还原访客真实 IP"})
+        else:
+            checks.append({"name": "小黄云代理", "ok": False,
+                           "detail": "没看到 cf-ray：确认 DNS 记录是橙云、Zone 没暂停、代理状态为 Proxied，并等几十秒 DNS 生效"})
 
     failed = [c for c in checks if not c["ok"]]
     summary = "全部通过" if not failed else f"{len(failed)} 项没通过：" + "、".join(c["name"] for c in failed)

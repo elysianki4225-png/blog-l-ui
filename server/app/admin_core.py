@@ -535,7 +535,8 @@ def _snapshot_db_file() -> str:
 
 
 # 导入时永远不覆盖的键：装好站点的状态、机器人凭据、Turnstile 密钥
-IMPORT_PROTECTED = {"setup_done", "tg_bot_token", "tg_chat_id", "turnstile_secret", "tg_backup_file_id", "tg_backup_at"}
+IMPORT_PROTECTED = {"setup_done", "tg_bot_token", "tg_chat_id", "turnstile_secret", "tg_backup_file_id",
+                    "tg_backup_at", "cf_api_token"}
 
 
 def restore_from_bundle(raw: bytes) -> dict:
@@ -870,6 +871,8 @@ RESET_GROUPS = {
         "risk_scan_block", "risk_preview_block",
         # 网络出口：恢复默认 = 回到直连、Xray 不再自启（已装的程序不自动删除）
         "tg_proxy_url", "xray_download_url", "xray_autostart",
+        # Cloudflare 绑定用的 Token 也属于凭据，恢复默认时一并清掉
+        "cf_api_token",
     ],
 }
 

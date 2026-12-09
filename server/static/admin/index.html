@@ -650,9 +650,54 @@
                   <option value="off">① HTTP 明文 —— 配合 Cloudflare「Flexible」/ 内网反代</option>
                   <option value="internal">② 自签 HTTPS —— 配合 Cloudflare「Full」（小黄云下最省事）</option>
                   <option value="auto">③ 自动申请证书（Let's Encrypt）—— 配合「Full (strict)」或直连</option>
+                  <option value="origin">④ Cloudflare 源站证书（Origin CA）—— 配合「Full (strict)」最省心</option>
                 </select>
               </div>
             </div>
+
+            <div id="siteOriginCertBox" hidden style="border:1px solid var(--md-outline-variant);border-radius:14px;padding:12px;margin:0 0 14px;background:var(--md-surface-container-low)">
+              <div style="display:flex;gap:8px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap">
+                <div>
+                  <b style="font-size:13px">Cloudflare 源站证书（Origin CA）</b>
+                  <p class="field-hint" id="siteOriginCertStatus" style="margin:4px 0 0">正在读取…</p>
+                </div>
+                <button class="btn btn-text" id="siteOriginCertClear" type="button">清除证书</button>
+              </div>
+              <p class="field-hint" style="margin:10px 0 6px">
+                Cloudflare 后台 → SSL/TLS → Origin Server → Create Certificate，主机名填这两个域名（或 <code>*.example.com</code>），有效期选 15 年。
+                生成后把 <b>Certificate</b> 和 <b>Private Key</b> 分别粘到下面，或者直接选文件。
+              </p>
+              <div class="editor-actions" style="margin:0 0 6px">
+                <label class="btn btn-text" style="cursor:pointer">选择证书文件<input id="siteOriginCertFile" type="file" accept=".pem,.crt,.cer,.txt" hidden></label>
+                <label class="btn btn-text" style="cursor:pointer">选择私钥文件<input id="siteOriginKeyFile" type="file" accept=".pem,.key,.txt" hidden></label>
+              </div>
+              <div class="ts-keys">
+                <div class="field">
+                  <label for="siteOriginCertPem">证书（PEM）</label>
+                  <textarea id="siteOriginCertPem" class="frame-editor" rows="5" spellcheck="false" style="font-family:var(--md-font-mono,monospace);font-size:11px" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+                </div>
+                <div class="field">
+                  <label for="siteOriginCertKeyPem">私钥（PEM）</label>
+                  <textarea id="siteOriginCertKeyPem" class="frame-editor" rows="5" spellcheck="false" style="font-family:var(--md-font-mono,monospace);font-size:11px" placeholder="-----BEGIN PRIVATE KEY-----"></textarea>
+                </div>
+              </div>
+              <div class="editor-actions" style="margin-top:0">
+                <button class="btn btn-filled" id="siteOriginCertSave" type="button">保存证书</button>
+                <span class="field-hint" id="siteOriginCertHint" style="margin:0">私钥只留在服务器的 data 目录（权限 0600），保存后不会回显。</span>
+              </div>
+            </div>
+
+            <details class="site-caddy" style="margin-bottom:14px">
+              <summary>小黄云 + SSL 模式怎么配？（对照表）</summary>
+              <div class="field-hint" style="line-height:2;margin-top:8px">
+                <b>Cloudflare「Flexible」</b> → 这里选 ①（CF 到源站走 http；源站不需要证书。⚠️ 源站到 CF 是明文，能升级就升级）<br>
+                <b>Cloudflare「Full」</b> → 这里选 ② 自签 HTTPS，或 ④ 源站证书<br>
+                <b>Cloudflare「Full (strict)」</b> → 这里选 ④ 源站证书（推荐），或 ③ Let's Encrypt<br>
+                <b>不套 CF、DNS 直接解析到本机</b> → 这里选 ③，并在下面把「域名套了小黄云」关掉<br>
+                <b>其它</b>：CF 后台还要开 <b>Always Use HTTPS</b>；橙云只代理 80/443 等 <a href="https://developers.cloudflare.com/fundamentals/reference/network-ports/" target="_blank" rel="noopener">白名单端口</a>，自定义端口请先看下面的端口校验提示。
+                开了小黄云后，Caddy 会自动信任 CF 的 IP 段并从 <code>CF-Connecting-IP</code> 还原访客真实 IP（限流 / 封禁 / 日志才不会只看到 CF 边缘 IP）。
+              </div>
+            </details>
 
             <div class="setting-row">
               <div class="lbl"><b>域名套了小黄云</b><span>开了以后端口必须用 Cloudflare 支持的端口；测试时会检查 cf-ray 头确认真的走了 CDN</span></div>
@@ -676,6 +721,69 @@
               <summary>查看将要写入的 Caddyfile</summary>
               <pre id="siteCaddyfile">（加载中…）</pre>
             </details>
+          </div>
+
+          <div class="card panel" id="cfCard">
+            <h2><span data-icon="globe" data-icon-class="sm"></span>Cloudflare 域名绑定（小黄云）</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
+              填一个 Cloudflare API Token，后台就能帮你把「博客域名 / 后台域名」指向这台服务器并打开小黄云，还能顺手把 Zone 的 SSL 设成 Full (strict)。
+              只动这两个主机名的 A / AAAA / CNAME 记录，<b>其它 DNS 记录一条都不碰</b>；Token 只保存在本机数据库，回显一律打码，也不会被导出。
+            </p>
+
+            <div class="field" style="margin-bottom:10px">
+              <label for="cfTokenInput">Cloudflare API Token</label>
+              <div class="field-box"><input id="cfTokenInput" type="password" maxlength="200" spellcheck="false" autocomplete="off" placeholder="粘贴 Token：需要 Zone:Read + DNS:Edit，想改 SSL 再加 Zone Settings:Edit"></div>
+            </div>
+            <p class="field-hint" style="margin:-4px 0 10px">
+              Cloudflare 控制台 → My Profile → API Tokens → Create Token → 自定义模板，权限按上面的来，Zone Resources 选你的域名；保存时会先调接口验证一次。
+            </p>
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-outlined" id="cfTokenSaveBtn" type="button">保存并验证 Token</button>
+              <button class="btn btn-text" id="cfTokenClearBtn" type="button">清除 Token</button>
+              <button class="btn btn-text" id="cfStatusBtn" type="button">读取 Cloudflare 状态</button>
+            </div>
+            <p class="field-hint" id="cfTokenHint">还没有保存 Token。</p>
+
+            <div id="cfStatusBox" class="site-test" hidden></div>
+
+            <div class="ts-keys" style="margin-top:12px">
+              <div class="field">
+                <label for="cfTarget">A / AAAA / CNAME 目标</label>
+                <div class="field-box"><input id="cfTarget" type="text" maxlength="253" spellcheck="false" placeholder="留空 = 自动探测本机公网 IP；也可以填 IPv6 或 CNAME 目标"></div>
+              </div>
+              <div class="field">
+                <label for="cfSslMode">顺带设置 Zone 的 SSL 模式</label>
+                <div class="field-box">
+                  <select id="cfSslMode">
+                    <option value="">不改动（只做域名 / 小黄云）</option>
+                    <option value="flexible">Flexible（源站 http；对应 ①）</option>
+                    <option value="full">Full（源站自签也认；对应 ② 或 ④）</option>
+                    <option value="strict">Full (strict)（源站证书必须有效；对应 ③ 或 ④）</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="lbl"><b>打开小黄云（橙云代理）</b><span>关掉就是灰云：Cloudflare 只做 DNS，不走 CDN，也拿不到 CF 的防护 / 缓存</span></div>
+              <label class="switch"><input type="checkbox" id="cfProxied" checked><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="field" style="margin:4px 0 12px">
+              <label for="cfAlwaysHttps">Always Use HTTPS</label>
+              <div class="field-box">
+                <select id="cfAlwaysHttps">
+                  <option value="">不改动</option>
+                  <option value="on">开启（http 自动跳 https，推荐）</option>
+                  <option value="off">关闭</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-outlined" id="cfIpBtn" type="button">探测公网 IP</button>
+              <button class="btn btn-filled" id="cfBindBtn" type="button">绑定域名并打开小黄云</button>
+            </div>
+            <p class="field-hint" id="cfBindHint">绑定前会弹确认；只改上面「站点与访问」里那两个域名，成功后会顺手刷新站点测试结果。</p>
           </div>
 
           <div class="card panel">

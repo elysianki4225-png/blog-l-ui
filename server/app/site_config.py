@@ -1,9 +1,10 @@
-"""站点接入配置：域名 / 端口 / TLS 三模式（生成 Caddyfile 由 root 助手应用）
+"""站点接入配置：域名 / 端口 / TLS 四模式（生成 Caddyfile 由 root 助手应用）
 
-三种 TLS 模式，正好对应 Cloudflare 的三种 SSL 设置：
+四种 TLS 模式，覆盖 Cloudflare 的三种 SSL 设置 + 直连：
   off       —— 源站只跑 HTTP，配合 CF「Flexible」（不套小黄云直连也用它）
-  internal  —— 源站用自签证书，配合 CF「Full」（小黄云下最省事的一种）
+  internal  —— 源站用自签证书，配合 CF「Full」（小黄云下临时用）
   auto      —— Caddy 自动申请 Let's Encrypt 证书，配合 CF「Full (strict)」或直连
+  origin    —— Cloudflare Origin CA 源站证书（自己上传 PEM），配合「Full (strict)」最省心
 
 为什么应用配置要 root：改的是 /etc/caddy/Caddyfile 并 reload caddy。
 面板只负责写 desired state（data/site_config.json）+ 触发一次应用请求；
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 import time
 from dataclasses import asdict, dataclass
@@ -28,7 +30,24 @@ STATUS_FILE = DATA_DIR / "site_apply_status.json"
 HELPER_UNITS = (Path("/etc/systemd/system/myblog-site.path"), Path("/etc/systemd/system/myblog-site.service"))
 
 HOST_RE = re.compile(r"^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
-TLS_MODES = ("off", "internal", "auto")
+TLS_MODES = ("off", "internal", "auto", "origin")
+# 单独放一个子目录：root 助手只需把这个目录放开给 caddy 用户，数据库等文件仍保持私有
+ORIGIN_DIR = DATA_DIR / "origin"
+ORIGIN_CERT_FILE = ORIGIN_DIR / "origin_cert.pem"
+ORIGIN_KEY_FILE = ORIGIN_DIR / "origin_key.pem"
+
+# Cloudflare 官方公布的出口 IP 段（https://www.cloudflare.com/ips/）：
+# 套了小黄云后，源站看到的连接来自这些地址，用它们 + CF-Connecting-IP 才能还原访客真实 IP。
+CF_IPV4 = (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+    "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+    "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+)
+CF_IPV6 = (
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+    "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+)
 CF_PORTS = {80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096}
 
 
@@ -39,7 +58,7 @@ class SiteConfig:
     app_port: int = 8000          # 源站 uvicorn 端口（Caddy 反代到这里）
     http_port: int = 80           # 对外 HTTP 端口
     https_port: int = 443         # 对外 HTTPS 端口
-    tls_mode: str = "auto"        # off | internal | auto
+    tls_mode: str = "auto"        # off | internal | auto | origin
     cf_proxy: bool = False        # 域名是否套了 Cloudflare 小黄云
     le_email: str = ""            # ACME 邮箱（可选）
     updated_at: str = ""
@@ -112,7 +131,9 @@ def validate(cfg: SiteConfig) -> list[str]:
     if cfg.http_port == cfg.https_port:
         errors.append("HTTP 和 HTTPS 对外端口不能相同")
     if cfg.tls_mode not in TLS_MODES:
-        errors.append("TLS 模式只能是 off / internal / auto")
+        errors.append("TLS 模式只能是 off / internal / auto / origin")
+    if cfg.tls_mode == "origin" and not origin_cert_ready():
+        errors.append("选了「Cloudflare 源站证书」但还没上传证书和私钥（在上面粘贴 PEM 后保存）")
     if cfg.le_email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", cfg.le_email):
         errors.append("ACME 邮箱格式不对")
     if cfg.cf_proxy:
@@ -127,13 +148,106 @@ def warnings(cfg: SiteConfig) -> list[str]:
     """不阻止保存、但需要站长知道的风险提示。"""
     out: list[str] = []
     if cfg.cf_proxy and cfg.tls_mode == "auto":
-        out.append("小黄云 + 自动证书：Cloudflare 会挡住 TLS-ALPN 校验，Let's Encrypt 很可能签不下来。建议改成「② 自签 HTTPS + Full」，或在 Cloudflare 后台用源站证书。")
+        out.append("小黄云 + 自动证书：Cloudflare 会挡住 TLS-ALPN 校验，Let's Encrypt 很可能签不下来。建议改成「④ Cloudflare 源站证书 + Full (strict)」，或「② 自签 + Full」。")
+    if cfg.cf_proxy and cfg.tls_mode == "internal":
+        out.append("小黄云 + 自签证书：Cloudflare 只能选「Full」，访客浏览器看到的是 CF 的证书，所以能用；但源站证书不受信任，建议换成「④ Cloudflare 源站证书 + Full (strict)」。")
+    if cfg.cf_proxy and cfg.tls_mode == "origin":
+        out.append("小黄云 + 源站证书：Cloudflare 后台把 SSL 设为「Full (strict)」，源站证书就不用再管了（Origin CA 证书有效期通常 15 年）。")
+    if cfg.cf_proxy and cfg.tls_mode == "off":
+        out.append("小黄云 + HTTP：对应 Cloudflare 的「Flexible」，Cloudflare 到源站这一段是明文，安全性较差；有条件建议换成「④ 源站证书 + Full (strict)」。")
+    info = origin_cert_info()
+    if info.get("set") and info.get("days_left") is not None and info["days_left"] < 14:
+        out.append(f"源站证书还有 {info['days_left']} 天过期，记得去 Cloudflare 重新签发并粘贴。")
     if not cfg.cf_proxy and cfg.tls_mode == "off":
         out.append("没套小黄云又用 HTTP 明文：浏览器会提示不安全，建议至少用「② 自签」或「③ 自动证书」。")
     if cfg.http_port not in (80, 443) or cfg.https_port not in (80, 443):
         if not cfg.cf_proxy:
             out.append(f"用了非标准端口：访问时要带端口号（HTTP {cfg.http_port} / HTTPS {cfg.https_port}）。")
     return out
+
+
+# ---------- Cloudflare 源站证书（Origin CA） ----------
+def origin_cert_ready() -> bool:
+    return ORIGIN_CERT_FILE.is_file() and ORIGIN_KEY_FILE.is_file()
+
+
+def origin_cert_info() -> dict:
+    """读取源站证书信息：是否设置、域名、到期时间、剩余天数。"""
+    if not origin_cert_ready():
+        return {"set": False, "names": [], "not_after": "", "days_left": None}
+    info: dict = {"set": True, "names": [], "not_after": "", "days_left": None}
+    try:
+        import ssl as _ssl
+        import time as _time
+        cert = _ssl._ssl._test_decode_cert(str(ORIGIN_CERT_FILE))  # type: ignore[attr-defined]
+        names = {v for rdn in cert.get("subject", ()) for k, v in rdn if k == "commonName"}
+        for kind, value in cert.get("subjectAltName", ()):
+            if kind in ("DNS", "IP Address"):
+                names.add(value)
+        info["names"] = sorted(n for n in names if n)
+        not_after = cert.get("notAfter", "")
+        info["not_after"] = not_after
+        if not_after:
+            try:
+                expires = _ssl.cert_time_to_seconds(not_after)
+                info["days_left"] = int((expires - _time.time()) // 86400)
+            except Exception:
+                pass
+    except Exception as e:
+        info["error"] = f"证书解析失败：{e}"
+    return info
+
+
+def save_origin_cert(cert_pem: str, key_pem: str) -> dict:
+    """校验证书与私钥是否配对后落盘（0600），只给 Caddy 用。"""
+    cert_pem = (cert_pem or "").strip()
+    key_pem = (key_pem or "").strip()
+    if "BEGIN CERTIFICATE" not in cert_pem or "PRIVATE KEY-----" not in key_pem:
+        raise ValueError("需要粘贴完整的 PEM：证书以 -----BEGIN CERTIFICATE----- 开头，私钥以 -----BEGIN ... PRIVATE KEY----- 开头")
+    if len(cert_pem) > 64 * 1024 or len(key_pem) > 32 * 1024:
+        raise ValueError("内容太大（证书 ≤64KB，私钥 ≤32KB）")
+    import ssl as _ssl
+    import tempfile
+    ORIGIN_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(ORIGIN_DIR, 0o755)   # 目录可穿越（不列目录也会被 caddy 读到证书）
+    except OSError:
+        pass
+    # 临时文件必须和目标同盘（跨文件系统 replace 会 EXDEV）
+    tmp_cert = tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False, encoding="utf-8", dir=ORIGIN_DIR)
+    tmp_key = tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False, encoding="utf-8", dir=ORIGIN_DIR)
+    try:
+        tmp_cert.write(cert_pem + "\n")
+        tmp_key.write(key_pem + "\n")
+        tmp_cert.close()
+        tmp_key.close()
+        ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+        try:
+            ctx.load_cert_chain(tmp_cert.name, tmp_key.name)
+        except _ssl.SSLError as e:
+            raise ValueError("证书和私钥不匹配，或者格式不对：" + str(e)) from e
+        Path(tmp_cert.name).replace(ORIGIN_CERT_FILE)
+        Path(tmp_key.name).replace(ORIGIN_KEY_FILE)
+        try:
+            os.chmod(ORIGIN_KEY_FILE, 0o600)
+            os.chmod(ORIGIN_CERT_FILE, 0o644)
+        except OSError:
+            pass
+    finally:
+        for path in (tmp_cert.name, tmp_key.name):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    return origin_cert_info()
+
+
+def clear_origin_cert() -> None:
+    for path in (ORIGIN_CERT_FILE, ORIGIN_KEY_FILE):
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 # ---------- Caddyfile ----------
@@ -161,6 +275,13 @@ def build_caddyfile(cfg: SiteConfig) -> str:
     """按三种 TLS 模式生成 Caddyfile（和 install.sh 生成的保持同一套安全头）。"""
     app = f"127.0.0.1:{cfg.app_port}"
     lines: list[str] = ["# 我的博客 —— 由后台「站点与访问」生成（root 助手应用）", "{", "\tadmin localhost:2019"]
+    if cfg.cf_proxy:
+        # 套了小黄云：信任 Cloudflare 出口 IP，并用 CF-Connecting-IP 还原访客真实 IP
+        # （否则限流 / 封禁 / 访客日志看到的都是 Cloudflare 边缘节点的地址）
+        lines.append("\tservers {")
+        lines.append("\t\ttrusted_proxies static " + " ".join(CF_IPV4 + CF_IPV6))
+        lines.append("\t\tclient_ip_headers CF-Connecting-IP")
+        lines.append("\t}")
 
     def site_block(host: str, *, admin: bool) -> str:
         if cfg.tls_mode == "off":
@@ -172,6 +293,8 @@ def build_caddyfile(cfg: SiteConfig) -> str:
             out.append("\ttls internal")
         elif cfg.tls_mode == "auto":
             out.append(ACME_ISSUERS.rstrip())
+        elif cfg.tls_mode == "origin":
+            out.append(f"\ttls {ORIGIN_CERT_FILE} {ORIGIN_KEY_FILE}")
         out.append("\tencode zstd gzip")
         out.append(f"\treverse_proxy {app}")
         if cfg.tls_mode != "off":
@@ -225,6 +348,7 @@ def snapshot() -> dict:
             "https": bool(CONFIG.get("https")),
         },
         "helper_installed": helper_installed(),
+        "origin_cert": origin_cert_info(),
         "status": read_status(),
         "app_port": cfg.app_port,
     }

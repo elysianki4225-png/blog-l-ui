@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from . import admin_core, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, db, geo, public, security, turnstile, xray
+from . import admin_cf, admin_core, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, db, geo, public, security, turnstile, xray
 from .config import CONFIG, CONFIG_FILE, DATA_DIR, DEV_MODE
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -381,6 +381,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_passkeys.router, prefix="/api/admin")
     app.include_router(admin_site.router, prefix="/api/admin")
     app.include_router(admin_net.router, prefix="/api/admin")
+    app.include_router(admin_cf.router, prefix="/api/admin")
 
     @app.get("/robots.txt")
     async def robots():

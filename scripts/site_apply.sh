@@ -24,6 +24,30 @@ export MYBLOG_HOME="$INSTALL_DIR"
 note() { echo "[$(date -Is 2>/dev/null || date)] $*" >> "$LOG" 2>/dev/null || true; }
 status() { "$PY" -m app.site_config --status "$1" --detail "${2:-}" >/dev/null 2>&1 || true; }
 
+# Cloudflare 源站证书（Origin CA）：私钥是 0600，而 caddy 可能以 caddy 用户运行，
+# 读不到就会整站起不来。这里在 reload 前把 key 交给 caddy 服务的属主（root 运行则不用动）。
+prepare_origin_cert() {
+  local dir="$INSTALL_DIR/data/origin"
+  [ -f "$dir/origin_cert.pem" ] || return 0
+  chmod 0644 "$dir/origin_cert.pem" 2>/dev/null || true
+  chmod 0755 "$dir" 2>/dev/null || true
+  chmod o+x "$INSTALL_DIR/data" 2>/dev/null || true
+  local caddy_user
+  caddy_user="$(systemctl show -p User --value caddy 2>/dev/null | tr -d '[:space:]')"
+  case "$caddy_user" in
+    ""|root) chmod 0600 "$dir/origin_key.pem" 2>/dev/null || true ;;
+    *)
+      if id "$caddy_user" >/dev/null 2>&1; then
+        chown "$caddy_user" "$dir/origin_key.pem" 2>/dev/null || true
+        chmod 0600 "$dir/origin_key.pem" 2>/dev/null || true
+        note "origin key handed to $caddy_user"
+      fi
+      ;;
+  esac
+}
+
+prepare_origin_cert
+
 note "apply start"
 if [ ! -x "$PY" ]; then
   status fail "找不到 Python 环境：$PY"
