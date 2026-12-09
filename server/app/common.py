@@ -64,11 +64,11 @@ def session_cookie_secure() -> bool:
     return (CONFIG.get("https") and not DEV_MODE)
 
 
-def make_session(conn, user_id: int, ua: str) -> tuple[str, str]:
+def make_session(conn, user_id: int, ua: str, days: int = 7) -> tuple[str, str]:
     token, token_hash = security.new_session_token()
     conn.execute(
         "INSERT INTO sessions(token_hash, user_id, created_at, expires_at, ua) VALUES (?, ?, ?, ?, ?)",
-        (token_hash, user_id, security.iso_now(), security.iso_in(days=7), ua[:200]),
+        (token_hash, user_id, security.iso_now(), security.iso_in(days=days), ua[:200]),
     )
     return token, token_hash
 

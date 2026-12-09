@@ -51,6 +51,7 @@ class SetupPayload(BaseModel):
 class LoginPayload(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
+    remember: bool = False  # “保持登录”：30 天免登录（cookie + 服务端会话同步 30 天）
 
 
 _username_re = re.compile(r"^[A-Za-z0-9_.\-一-龥]{2,32}$")
@@ -105,23 +106,46 @@ async def login(payload: LoginPayload, request: Request, response: Response):
             raise HTTPException(status_code=401, detail="用户名或密码错误")
         if row["disabled"]:
             raise HTTPException(status_code=403, detail="该账号已被禁用")
-        token, _ = common.make_session(conn, row["id"], common.ua_of(request))
+        session_days = 30 if payload.remember else 7
+        token, _ = common.make_session(conn, row["id"], common.ua_of(request), days=session_days)
         conn.commit()
     _clear_attempts(ip)
-    _set_session_cookie(response, token, request)
+    _set_session_cookie(response, token, request, remember=payload.remember)
     return {"ok": True, "username": row["username"], "role": row["role"]}
 
 
-def _set_session_cookie(response: Response, token: str, request: Request) -> None:
-    response.set_cookie(
-        common.COOKIE_NAME,
-        token,
+def _cookie_secure(request: Request) -> bool:
+    """按浏览器实际看到的连接决定 Secure 属性。
+
+    修复历史 bug：配置里 https=True 但站点实际通过 HTTP 访问（例如 nip.io 证书签发失败、
+    或反代层异常）时，浏览器会拒收 Secure cookie → 登录后每个 API 都 401 →
+    被弹回登录页，表现为“退出一次后怎么也登不进去”。
+    优先信任 Origin/Referer（浏览器永远能如实报告地址栏协议），其次 forwarded 头，
+    最后回退到 request.url.scheme / 配置。"""
+    origin = (request.headers.get("origin") or request.headers.get("referer") or "").lower()
+    if origin.startswith("http"):
+        return origin.startswith("https://")
+    proto = (request.headers.get("x-forwarded-proto") or "").lower()
+    if proto:
+        return proto == "https"
+    if request.url.scheme:
+        return request.url.scheme == "https"
+    return common.session_cookie_secure()
+
+
+def _set_session_cookie(response: Response, token: str, request: Request,
+                        remember: bool = False) -> None:
+    kwargs = dict(
         httponly=True,
         samesite="lax",
-        secure=common.session_cookie_secure(),
-        max_age=7 * 86400,
+        secure=_cookie_secure(request),
         path="/",
     )
+    if remember:
+        kwargs["max_age"] = 30 * 86400
+    # 不勾选“保持登录”：不下发 Max-Age → 浏览器会话 cookie（关浏览器即失效），
+    # 服务端会话仍保留 7 天兜底
+    response.set_cookie(common.COOKIE_NAME, token, **kwargs)
 
 
 @router.post("/logout")
@@ -131,7 +155,13 @@ async def logout(request: Request, response: Response):
         with db.connect() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (security.session_token_hash(token),))
             conn.commit()
-    response.delete_cookie(common.COOKIE_NAME, path="/")
+    response.delete_cookie(
+        common.COOKIE_NAME,
+        path="/",
+        secure=_cookie_secure(request),
+        httponly=True,
+        samesite="lax",
+    )
     return {"ok": True}
 
 

@@ -81,7 +81,10 @@
         <div class="field-box"><input id="loginPass" name="password" type="password" autocomplete="current-password" required></div>
       </div>
       <div class="field"><span class="field-error" id="loginError"></span></div>
+      <label class="remember-row" for="rememberMe"><input type="checkbox" id="rememberMe" checked><span>保持登录（30 天内免登录）</span></label>
       <button type="submit" class="btn btn-filled"><span data-icon="logout" style="transform:rotate(180deg)"></span>登 录</button>
+      <button type="button" class="btn btn-outlined passkey-login-btn" id="passkeyLoginBtn"><span data-icon="key"></span>使用安全密钥登录</button>
+      <p class="passkey-hint" id="passkeyHint" hidden>忘记了密码？用安全密钥登录后，可在「设置 → 修改我的密码」里用安全密钥重置密码。</p>
     </form>
   </div>
 </div>
@@ -443,6 +446,23 @@
               <div class="field-box"><input id="newPass2" type="password" autocomplete="new-password" placeholder="请再输入一次" minlength="8"></div>
             </div>
             <div class="editor-actions"><button class="btn btn-filled" id="changePassBtn"><span data-icon="lock"></span>修改密码</button></div>
+            <div class="passkey-reset-wrap">
+              <p class="passkey-reset-hint">忘记了当前密码？如果已注册安全密钥，可<b>不输入旧密码</b>，直接用密钥验证后重置。</p>
+              <button class="btn btn-outlined" id="passkeyResetBtn" type="button"><span data-icon="key"></span>用安全密钥重置密码</button>
+            </div>
+          </div>
+
+          <div class="card panel" id="passkeyCard">
+            <h2><span data-icon="key" data-icon-class="sm"></span>安全密钥 · 免密登录</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">像 Google / 微软账号一样：用指纹、面容、Windows Hello 或 USB 安全钥匙登录，<b>手机和电脑都能用</b>；密钥不出你的设备，钓鱼网站也偷不走。注册后，登录页会出现「使用安全密钥登录」。</p>
+            <div class="passkey-list" id="passkeyList"></div>
+            <div class="passkey-empty" id="passkeyEmpty">还没有注册安全密钥——点下面「添加安全密钥」把当前设备设为免密登录。</div>
+            <div class="field" style="margin:12px 0">
+              <label for="passkeyLabel">密钥名称（可选）</label>
+              <div class="field-box"><input id="passkeyLabel" type="text" maxlength="60" autocomplete="off" placeholder="例如：我的 iPhone / 家里的 MacBook / USB 钥匙"></div>
+            </div>
+            <div class="editor-actions"><button class="btn btn-filled" id="passkeyAddBtn"><span data-icon="plus"></span>添加安全密钥</button></div>
+            <div class="field-hint">服务器只保存<b>公钥</b>和一个计数器，无法推算私钥；删除这里的记录即让该密钥失效。</div>
           </div>
 
           <div class="card panel">

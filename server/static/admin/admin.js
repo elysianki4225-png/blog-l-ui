@@ -204,7 +204,7 @@ $('#loginForm').addEventListener('submit', async (e) => {
   const errEl = $('#loginError');
   errEl.textContent = '';
   try {
-    const user = await api('/api/admin/login', { method: 'POST', body: { username: $('#loginUser').value.trim(), password: $('#loginPass').value } });
+    const user = await api('/api/admin/login', { method: 'POST', body: { username: $('#loginUser').value.trim(), password: $('#loginPass').value, remember: !!$('#rememberMe').checked } });
     enterApp(user);
   } catch (err) {
     errEl.textContent = err.message;
@@ -746,6 +746,7 @@ async function loadSettings() {
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
   } catch (e) { snack(e.message); }
   loadStorageInfo();
+  loadPasskeys();
 }
 
 /* ---------- 媒体存储位置：用量 / 选择 / 迁移 ---------- */
@@ -1195,3 +1196,172 @@ function renderGeo(d) {
   rank.innerHTML = rows.join('');
 }
 $('#geoRefreshBtn').addEventListener('click', () => loadGeo(true));
+/* ---------- 安全密钥（Passkey / WebAuthn） ---------- */
+const passkeySupported = !!(window.PublicKeyCredential && navigator.credentials &&
+  typeof navigator.credentials.create === 'function' && typeof navigator.credentials.get === 'function');
+if (!passkeySupported) {
+  const b = $('#passkeyLoginBtn'); if (b) b.hidden = true;
+  const card = $('#passkeyCard'); if (card) card.hidden = true;
+  const rb = $('#passkeyResetBtn'); if (rb) rb.hidden = true;
+} else {
+  const hint = $('#passkeyHint'); if (hint) hint.hidden = false;
+}
+function b64urlToBuf(str) {
+  const pad = '='.repeat((4 - (str.length % 4)) % 4);
+  const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  const buf = new ArrayBuffer(bin.length);
+  const view = new Uint8Array(buf);
+  for (let i = 0; i < bin.length; i++) view[i] = bin.charCodeAt(i);
+  return buf;
+}
+function bufToB64url(buf) {
+  const bytes = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function passkeyCreateOptions(o) {
+  const out = Object.assign({}, o);
+  out.challenge = b64urlToBuf(o.challenge);
+  out.user = Object.assign({}, o.user, { id: b64urlToBuf(o.user.id) });
+  if (Array.isArray(o.excludeCredentials)) {
+    out.excludeCredentials = o.excludeCredentials.map(c => Object.assign({}, c, { id: b64urlToBuf(c.id) }));
+  }
+  return out;
+}
+function passkeyGetOptions(o) {
+  const out = Object.assign({}, o);
+  out.challenge = b64urlToBuf(o.challenge);
+  if (Array.isArray(o.allowCredentials)) {
+    out.allowCredentials = o.allowCredentials.map(c => Object.assign({}, c, { id: b64urlToBuf(c.id) }));
+  }
+  return out;
+}
+function passkeyCredentialToJSON(cred) {
+  const r = cred.response;
+  const json = { id: cred.id, rawId: bufToB64url(cred.rawId), type: cred.type, response: {} };
+  if (r.attestationObject) {
+    json.response.attestationObject = bufToB64url(r.attestationObject);
+    json.response.clientDataJSON = bufToB64url(r.clientDataJSON);
+    try { json.response.transports = typeof r.getTransports === 'function' ? r.getTransports() : []; }
+    catch (_) { json.response.transports = []; }
+  } else {
+    json.response.authenticatorData = bufToB64url(r.authenticatorData);
+    json.response.clientDataJSON = bufToB64url(r.clientDataJSON);
+    json.response.signature = bufToB64url(r.signature);
+    if (r.userHandle) json.response.userHandle = bufToB64url(r.userHandle);
+  }
+  return json;
+}
+
+$('#passkeyLoginBtn').addEventListener('click', async () => {
+  if (!passkeySupported) { snack('此浏览器不支持安全密钥'); return; }
+  const btn = $('#passkeyLoginBtn');
+  btn.disabled = true;
+  try {
+    const opts = await api('/api/admin/passkeys/login/begin', { method: 'POST', body: {} });
+    const cred = await navigator.credentials.get({ publicKey: passkeyGetOptions(opts) });
+    if (!cred) throw new Error('未选择安全密钥');
+    const r = await api('/api/admin/passkeys/login/finish', {
+      method: 'POST',
+      body: { credential: passkeyCredentialToJSON(cred), remember: !!$('#rememberMe').checked },
+    });
+    snack(`欢迎回来，${r.username}`);
+    enterApp(r);
+  } catch (e) {
+    if (e && e.name === 'NotAllowedError') snack('已取消安全密钥验证');
+    else snack(e && e.message ? e.message : '安全密钥登录失败');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function loadPasskeys() {
+  const list = $('#passkeyList');
+  const empty = $('#passkeyEmpty');
+  if (!list) return;
+  try {
+    const d = await api('/api/admin/passkeys');
+    const items = d.items || [];
+    empty.hidden = items.length > 0;
+    list.innerHTML = items.map(p => `
+      <div class="passkey-item" data-id="${p.id}">
+        <div class="passkey-item-icon">${icon('key', 'sm')}</div>
+        <div class="passkey-item-body">
+          <b>${esc(p.label || '安全密钥')}</b>
+          <small>注册于 ${esc(fmtDateTime(p.created_at))}${p.last_used_at ? ' · 最近使用 ' + esc(fmtDateTime(p.last_used_at)) : ''}</small>
+        </div>
+        <button class="icon-btn small danger" data-pk-del aria-label="删除">${icon('trash', 'sm')}</button>
+      </div>`).join('');
+  } catch (e) { /* 列表加载失败不阻塞设置页 */ }
+}
+$('#passkeyList')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-pk-del]');
+  if (!btn) return;
+  const id = btn.closest('.passkey-item').dataset.id;
+  const ok = await confirmDialog({ title: '删除安全密钥', bodyHTML: '删除后该密钥将无法用于登录和重置密码。确定？', confirmLabel: '删除', danger: true });
+  if (!ok) return;
+  try { await api(`/api/admin/passkeys/${id}`, { method: 'DELETE' }); snack('已删除'); loadPasskeys(); }
+  catch (e) { snack(e.message); }
+});
+$('#passkeyAddBtn')?.addEventListener('click', async () => {
+  if (!passkeySupported) { snack('此浏览器不支持安全密钥'); return; }
+  const btn = $('#passkeyAddBtn');
+  btn.disabled = true;
+  try {
+    const label = $('#passkeyLabel').value.trim();
+    const opts = await api('/api/admin/passkeys/register/begin', { method: 'POST', body: {} });
+    const cred = await navigator.credentials.create({ publicKey: passkeyCreateOptions(opts) });
+    if (!cred) throw new Error('未完成注册');
+    await api('/api/admin/passkeys/register/finish', { method: 'POST', body: { credential: passkeyCredentialToJSON(cred), label } });
+    snack('安全密钥已添加');
+    $('#passkeyLabel').value = '';
+    loadPasskeys();
+  } catch (e) {
+    if (e && e.name === 'NotAllowedError') snack('已取消或被系统拒绝');
+    else snack(e && e.message ? e.message : '添加安全密钥失败');
+  } finally {
+    btn.disabled = false;
+  }
+});
+$('#passkeyResetBtn')?.addEventListener('click', async () => {
+  if (!passkeySupported) { snack('此浏览器不支持安全密钥'); return; }
+  const box = openDialog(`
+    <h2>用安全密钥重置密码</h2>
+    <div style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.9;margin-bottom:12px">
+      <b style="color:var(--md-on-surface)">不需要旧密码</b>：先用你的安全密钥验证身份，再直接设置新密码。<br>其他设备 / 浏览器会被退出，当前会话保留。
+    </div>
+    <div class="field" style="margin-bottom:10px">
+      <label for="pkNewPass">新密码（至少 8 位）</label>
+      <div class="field-box"><input id="pkNewPass" type="password" autocomplete="new-password" placeholder="请输入新密码" minlength="8"></div>
+    </div>
+    <div class="field" style="margin-bottom:4px">
+      <label for="pkNewPass2">再输入一次新密码</label>
+      <div class="field-box"><input id="pkNewPass2" type="password" autocomplete="new-password" placeholder="请再输入一次" minlength="8"></div>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-text" id="pkResetCancel">取消</button>
+      <button class="btn btn-filled" id="pkResetGo">${icon('key', 'sm')}验证并重置</button>
+    </div>`);
+  box.querySelector('#pkResetCancel').addEventListener('click', () => closeDialog(null));
+  box.querySelector('#pkResetGo').addEventListener('click', async () => {
+    const p1 = box.querySelector('#pkNewPass').value;
+    const p2 = box.querySelector('#pkNewPass2').value;
+    if (p1.length < 8) { snack('新密码至少 8 位'); return; }
+    if (p1 !== p2) { snack('两次输入的密码不一致'); return; }
+    const goBtn = box.querySelector('#pkResetGo');
+    goBtn.disabled = true;
+    try {
+      const opts = await api('/api/admin/passkeys/password/begin', { method: 'POST', body: {} });
+      const cred = await navigator.credentials.get({ publicKey: passkeyGetOptions(opts) });
+      if (!cred) throw new Error('未完成验证');
+      await api('/api/admin/passkeys/password/finish', { method: 'POST', body: { credential: passkeyCredentialToJSON(cred), new_password: p1 } });
+      closeDialog(true);
+      snack('密码已重置，其他设备已退出');
+    } catch (e) {
+      if (e && e.name === 'NotAllowedError') snack('已取消安全密钥验证');
+      else snack(e && e.message ? e.message : '重置失败');
+      goBtn.disabled = false;
+    }
+  });
+});

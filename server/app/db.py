@@ -113,6 +113,24 @@ CREATE TABLE IF NOT EXISTS stats_daily (
   day TEXT PRIMARY KEY,
   visits INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS passkey_credentials (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  credential_id TEXT NOT NULL UNIQUE,
+  public_key BLOB NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  transports TEXT NOT NULL DEFAULT '[]',
+  label TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id);
+CREATE TABLE IF NOT EXISTS passkey_challenges (
+  challenge TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  user_id INTEGER,
+  expires_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS media_parts (
   media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL,
