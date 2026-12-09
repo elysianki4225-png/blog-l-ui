@@ -14,21 +14,34 @@
 
   var FRAMES = [
     { id: 'none', name: '无', hint: '干净利落，什么都不加' },
-    { id: 'halo', name: '流光环', hint: '一道渐变高光慢慢绕着转' },
-    { id: 'glow', name: '柔光', hint: '外发光像呼吸一样明暗' },
-    { id: 'dashed', name: '虚线圈', hint: '缓慢旋转的裁切虚线' },
+    { id: 'halo', name: '流光环', hint: '一圈彩虹渐变慢慢转' },
+    { id: 'hologram', name: '全息', hint: '彩虹细边 + 身后的彩色柔光' },
+    { id: 'gold', name: '鎏金', hint: '金属渐变边，像烫金相框' },
+    { id: 'aurora', name: '极光', hint: '身后一团流动的彩色光晕' },
+    { id: 'sakura', name: '樱花', hint: '一圈花瓣，轻轻旋转' },
+    { id: 'orbit', name: '星轨', hint: '两颗小卫星反向绕圈' },
+    { id: 'glow', name: '霓虹', hint: '双色外发光，一明一暗地呼吸' },
+    { id: 'glass', name: '玻璃', hint: '磨砂厚边 + 顶部高光' },
     { id: 'sticker', name: '贴纸', hint: '白色厚边，像贴上去的' },
-    { id: 'orbit', name: '星轨', hint: '一颗小卫星绕圈' },
-    { id: 'aurora', name: '极光', hint: '身后一团流动的彩色柔光' }
+    { id: 'dashed', name: '虚线', hint: '渐变短划线缓慢旋转' }
   ];
 
   var TEMPLATE =
     SCOPE + '::before {\n' +
-    '  inset: -6px;\n' +
-    '  border: 2px solid var(--md-primary);\n' +
-    '  border-radius: 50%;\n' +
-    '  box-shadow: 0 0 16px color-mix(in srgb, var(--md-primary) 45%, transparent);\n' +
-    '}\n';
+    '  inset: -5px;\n' +
+    '  padding: 3px;\n' +
+    '  background: conic-gradient(from 0deg, #FF9AA2, #FFDAC1, #B5EAD7, #A0D8FF, #C7CEEA, #FF9AA2);\n' +
+    '  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);\n' +
+    '  -webkit-mask-composite: xor;\n' +
+    '  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);\n' +
+    '  mask-composite: exclude;\n' +
+    '  animation: my-frame-spin 9s linear infinite;\n' +
+    '}\n' +
+    SCOPE + '::after {\n' +
+    '  inset: -10px;\n' +
+    '  border: 1px solid rgba(255, 255, 255, .55);\n' +
+    '}\n' +
+    '@keyframes my-frame-spin { to { transform: rotate(360deg); } }\n';
 
   function byId(id) {
     for (var i = 0; i < FRAMES.length; i++) if (FRAMES[i].id === id) return FRAMES[i];

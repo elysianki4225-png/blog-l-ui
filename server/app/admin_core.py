@@ -30,7 +30,7 @@ def _rate_limited(ip: str) -> bool:
     if len(_login_attempts) > 10000:  # 防御性清理
         for k in list(_login_attempts)[:5000]:
             _login_attempts.pop(k, None)
-    return len(attempts) >= 5
+    return len(attempts) >= 12
 
 
 def _record_fail(ip: str) -> None:
@@ -48,6 +48,39 @@ def _fail_count(ip: str) -> int:
 
     now = time.time()
     return len([t for t in _login_attempts.get(ip, []) if now - t < 300])
+
+
+# ---------- 登录审计 + 账号级锁定 ----------
+LOGIN_FAIL_WINDOW_MIN = 15
+LOGIN_FAIL_LIMIT = 6  # 同一 IP + 账号 15 分钟内失败 6 次 → 锁 15 分钟
+
+
+def _audit_login(username: str, ip: str, ua: str, ok: bool, reason: str = "") -> None:
+    """记录每次后台登录尝试（成功 / 失败 / 被锁），安全页可查最近记录。"""
+    try:
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO admin_login_log(ts, username, ip, ok, reason, ua) VALUES (?, ?, ?, ?, ?, ?)",
+                (security.iso_now(), (username or "")[:64], (ip or "")[:64], 1 if ok else 0,
+                 (reason or "")[:120], (ua or "")[:200]),
+            )
+            # 只留最近 500 条，避免无限增长
+            conn.execute(
+                "DELETE FROM admin_login_log WHERE id <= (SELECT MAX(id) - 500 FROM admin_login_log)"
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _recent_failures(username: str, ip: str) -> int:
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM admin_login_log "
+            "WHERE ok = 0 AND username = ? AND ip = ? AND replace(ts, 'T', ' ') >= datetime('now', ?)",
+            ((username or "")[:64], (ip or "")[:64], f"-{LOGIN_FAIL_WINDOW_MIN} minutes"),
+        ).fetchone()
+    return int(row["c"] if row else 0)
 
 
 class SetupPayload(BaseModel):
@@ -92,7 +125,7 @@ async def setup(payload: SetupPayload, request: Request, response: Response):
             "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, 'admin', 0, ?)",
             (username, pw_hash, security.iso_now()),
         )
-        token, _ = common.make_session(conn, cur.lastrowid, common.ua_of(request))
+        token, _ = common.make_session(conn, cur.lastrowid, common.ua_of(request), ip=common.client_ip(request))
         conn.commit()
     common.set_setting("setup_done", "1")
     _set_session_cookie(response, token, request)
@@ -102,7 +135,17 @@ async def setup(payload: SetupPayload, request: Request, response: Response):
 @router.post("/login")
 async def login(payload: LoginPayload, request: Request, response: Response):
     ip = common.client_ip(request)
+    ua = common.ua_of(request)
+    username = (payload.username or "").strip()
+    # 同一 IP + 账号连续失败太多：先锁一段时间（防止慢速撞库，也不给别人锁死站长）
+    if username and _recent_failures(username, ip) >= LOGIN_FAIL_LIMIT:
+        _audit_login(username, ip, ua, False, "账号锁定中")
+        raise HTTPException(
+            status_code=429,
+            detail=f"这个账号连续登录失败太多次，请 {LOGIN_FAIL_WINDOW_MIN} 分钟后再试（或换个网络）",
+        )
     if _rate_limited(ip):
+        _audit_login(username, ip, ua, False, "IP 尝试过于频繁")
         raise HTTPException(status_code=429, detail="尝试过于频繁，请 5 分钟后再试")
 
     # 登录失败累计到阈值 → 必须过 Cloudflare Turnstile（可在后台关闭）
@@ -122,17 +165,20 @@ async def login(payload: LoginPayload, request: Request, response: Response):
     with db.connect() as conn:
         row = conn.execute(
             "SELECT id, username, password_hash, role, disabled FROM admin_users WHERE username = ?",
-            (payload.username.strip(),),
+            (username,),
         ).fetchone()
         if row is None or not security.verify_password(payload.password, row["password_hash"]):
             _record_fail(ip)
+            _audit_login(username, ip, ua, False, "用户名或密码错误")
             raise HTTPException(status_code=401, detail="用户名或密码错误")
         if row["disabled"]:
+            _audit_login(username, ip, ua, False, "账号已被禁用")
             raise HTTPException(status_code=403, detail="该账号已被禁用")
         session_days = 30 if payload.remember else 7
-        token, _ = common.make_session(conn, row["id"], common.ua_of(request), days=session_days)
+        token, _ = common.make_session(conn, row["id"], ua, days=session_days, ip=ip)
         conn.commit()
     _clear_attempts(ip)
+    _audit_login(username, ip, ua, True, "")
     _set_session_cookie(response, token, request, remember=payload.remember)
     return {"ok": True, "username": row["username"], "role": row["role"]}
 
@@ -191,7 +237,13 @@ async def logout(request: Request, response: Response):
 @router.get("/me")
 async def me(request: Request):
     user = common.current_admin(request)
-    return {"username": user["username"], "role": user["role"]}
+    return {
+        "username": user["username"],
+        "role": user["role"],
+        "role_label": common.ROLE_LABELS.get(user["role"], user["role"]),
+        "caps": user["caps"],
+        "all_caps": list(common.CAP_LABELS),
+    }
 
 
 # ---------- 仪表盘 ----------
@@ -302,12 +354,21 @@ class SettingsPayload(BaseModel):
     risk_scan_block: Optional[bool] = None
     risk_preview_block: Optional[bool] = None
     media_storage: Optional[str] = None  # auto | telegram | local
+    # ---- 备案信息（中国大陆部署时显示在页脚） ----
+    icp_enabled: Optional[bool] = None
+    icp_number: Optional[str] = None
+    # ---- 博客广告 ----
+    ads_enabled: Optional[bool] = None
+    ads_slot_top: Optional[str] = None     # 首页列表顶部（自定义 HTML / 第三方广告位代码）
+    ads_slot_post: Optional[str] = None    # 文章正文下方
+    ads_script: Optional[str] = None       # 全站第三方脚本（如 AdSense loader）
+    adblock_block: Optional[bool] = None   # 检测到广告拦截器时阻止阅读
     verify: bool = True  # 校验 token 是否可连接；失败时前端可带 verify=false 强制保存
 
 
 @router.get("/settings")
 async def get_settings(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "settings")
     s = common.get_settings_dict([
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
         "site_title", "setup_done", "media_storage",
@@ -317,6 +378,8 @@ async def get_settings(request: Request):
         "turnstile_site_key", "turnstile_secret", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
         "tg_backup_file_id", "tg_backup_at", "tg_backup_name",
+        "icp_enabled", "icp_number",
+        "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
     ])
     return {
         "telegram_bot_token_masked": common.mask_token(s["tg_bot_token"]),
@@ -346,6 +409,13 @@ async def get_settings(request: Request):
         "tg_backup_name": s["tg_backup_name"] or "",
         "tg_backup_available": bool(s["tg_backup_file_id"]),
         "media_storage": s["media_storage"] or "auto",
+        "icp_enabled": s["icp_enabled"] == "1",
+        "icp_number": s["icp_number"] or "",
+        "ads_enabled": s["ads_enabled"] == "1",
+        "ads_slot_top": s["ads_slot_top"] or "",
+        "ads_slot_post": s["ads_slot_post"] or "",
+        "ads_script": s["ads_script"] or "",
+        "adblock_block": s["adblock_block"] == "1",
         "blog_host": CONFIG.get("blog_host", ""),
         "admin_host": CONFIG.get("admin_host", ""),
     }
@@ -353,7 +423,7 @@ async def get_settings(request: Request):
 
 @router.put("/settings")
 async def put_settings(payload: SettingsPayload, request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "settings")
     if payload.telegram_bot_token is not None:
         token = payload.telegram_bot_token.strip()
         if token:
@@ -436,12 +506,41 @@ async def put_settings(payload: SettingsPayload, request: Request):
         if pref not in ("auto", "telegram", "local"):
             raise HTTPException(status_code=400, detail="media_storage 必须是 auto / telegram / local")
         common.set_setting("media_storage", pref)
+    # ---- 备案信息 ----
+    if payload.icp_number is not None:
+        number = payload.icp_number.strip()[:60]
+        if number and not re.fullmatch(r"[\u4e00-\u9fa5A-Za-z0-9()（）\-—·]{2,60}", number):
+            raise HTTPException(status_code=400, detail="备案号格式不对（示例：京ICP备12345678号-1）")
+        common.set_setting("icp_number", number)
+    if payload.icp_enabled is not None:
+        common.set_setting("icp_enabled", "1" if payload.icp_enabled else "0")
+    # ---- 博客广告 ----
+    for field, key, label in (
+        ("ads_slot_top", "ads_slot_top", "列表广告代码"),
+        ("ads_slot_post", "ads_slot_post", "文章广告代码"),
+    ):
+        value = getattr(payload, field)
+        if value is None:
+            continue
+        code = value.strip()
+        if len(code) > 8000:
+            raise HTTPException(status_code=400, detail=f"{label}最多 8000 个字符")
+        common.set_setting(key, code)
+    if payload.ads_script is not None:
+        script = payload.ads_script.strip()
+        if len(script) > 8000:
+            raise HTTPException(status_code=400, detail="第三方脚本最多 8000 个字符")
+        common.set_setting("ads_script", script)
+    if payload.ads_enabled is not None:
+        common.set_setting("ads_enabled", "1" if payload.ads_enabled else "0")
+    if payload.adblock_block is not None:
+        common.set_setting("adblock_block", "1" if payload.adblock_block else "0")
     return {"ok": True}
 
 
 @router.post("/settings/test-telegram")
 async def test_telegram(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "settings")
     s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
     if not s["tg_bot_token"]:
         return {"ok": False, "detail": "尚未配置 Bot Token"}
@@ -765,7 +864,7 @@ def restore_settings_bundle(raw: bytes) -> dict:
 @router.get("/settings/export")
 async def export_settings(request: Request):
     """把「设置」单独导出成 JSON（不含文章、媒体、密码、Token、代理地址、域名）。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "backup")
     payload = build_settings_payload()
     stamp = security.iso_now().replace("T", "-").replace(":", "")[:15]
     filename = f"myblog-settings-{stamp}.json"
@@ -779,7 +878,7 @@ async def export_settings(request: Request):
 @router.post("/settings/import")
 async def import_settings(request: Request, confirm: int = 0, file: UploadFile = File(...)):
     """从设置 JSON（或整站备份文件里的 settings 部分）恢复设置。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "backup")
     if confirm != 1:
         raise HTTPException(status_code=400, detail="请确认导入：会用文件里的设置覆盖当前同名设置")
     raw = await file.read()
@@ -792,7 +891,7 @@ async def import_settings(request: Request, confirm: int = 0, file: UploadFile =
 
 @router.get("/backup/download")
 async def backup_download(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "backup")
     payload = build_backup_payload()
     filename = f"myblog-backup-{security.today_str()}.json"
     return Response(
@@ -804,7 +903,7 @@ async def backup_download(request: Request):
 
 @router.post("/backup")
 async def backup_to_telegram(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "backup")
     s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
     if not (s["tg_bot_token"] and s["tg_chat_id"]):
         raise HTTPException(status_code=400, detail="请先在设置中绑定 Telegram Bot 与存储会话")
@@ -827,7 +926,7 @@ async def backup_to_telegram(request: Request):
 @router.post("/import")
 async def import_backup(request: Request, confirm: int = 0, file: UploadFile = File(...)):
     """从本地上传的 JSON 备份恢复（会先自动快照当前数据库）。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "backup")
     if confirm != 1:
         raise HTTPException(status_code=400, detail="请确认导入：这会覆盖当前文章、媒体索引、封禁与统计")
     raw = await file.read()
@@ -841,7 +940,7 @@ async def import_backup(request: Request, confirm: int = 0, file: UploadFile = F
 @router.post("/import/tg")
 async def import_from_telegram(request: Request, confirm: int = 0):
     """从 Telegram 拉回「最近一次发送的备份」并恢复。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "backup")
     if confirm != 1:
         raise HTTPException(status_code=400, detail="请确认导入：这会覆盖当前文章、媒体索引、封禁与统计")
     s = common.get_settings_dict(["tg_bot_token", "tg_chat_id", "tg_backup_file_id"])
@@ -885,7 +984,7 @@ class ResetPayload(BaseModel):
 @router.post("/settings/reset")
 async def reset_settings(payload: ResetPayload, request: Request):
     """恢复默认设置：只清站点配置项，不动管理员账号、文章、媒体与封禁。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "backup")
     scope = (payload.scope or "").strip().lower()
     if scope not in ("appearance", "security", "all"):
         raise HTTPException(status_code=400, detail="scope 只能是 appearance / security / all")
@@ -907,7 +1006,7 @@ async def reset_settings(payload: ResetPayload, request: Request):
 
 @router.post("/backup")
 async def backup_to_telegram(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "backup")
     s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
     if not (s["tg_bot_token"] and s["tg_chat_id"]):
         raise HTTPException(status_code=400, detail="请先在设置中绑定 Telegram Bot 与存储会话")

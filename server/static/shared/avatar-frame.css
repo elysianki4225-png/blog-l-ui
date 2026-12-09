@@ -24,69 +24,182 @@
 .avatar-frame-host[data-avatar-frame="none"]::before,
 .avatar-frame-host[data-avatar-frame="none"]::after { content: none; }
 
-/* —— 1. halo 流光环：一道绕着走的渐变高光 —— */
+/* 统一的小工具：环形挖空（只留 padding 那一圈，不挡住头像本身） */
+.avatar-frame-host[data-avatar-frame]:not([data-avatar-frame="none"])::before,
+.avatar-frame-host[data-avatar-frame]:not([data-avatar-frame="none"])::after {
+  will-change: transform, opacity;
+}
+
+/* —— 1. halo 流光环：一整圈彩色渐变慢慢转 —— */
 .avatar-frame-host[data-avatar-frame="halo"]::before {
   inset: -4px;
-  padding: 3px; /* 挖空中间，只留 3px 的一圈 */
-  background: conic-gradient(from 0deg,
-    transparent 0 52%,
-    color-mix(in srgb, var(--md-primary) 85%, #FFFFFF) 68%,
-    #8AB4F8 78%,
-    transparent 92%);
+  padding: 3px;
+  background: conic-gradient(from 210deg,
+    #7C4DFF, #29B6F6, #4ADE80, #FFD54F, #FF7A59, #F472B6, #7C4DFF);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
-  animation: af-spin 6.5s linear infinite;
+  filter: saturate(1.15) drop-shadow(0 2px 6px rgba(90, 120, 255, .3));
+  animation: af-spin 7s linear infinite;
+}
+.avatar-frame-host[data-avatar-frame="halo"]::after {
+  inset: -4px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .3);
 }
 
-/* —— 2. glow 柔光：呼吸的外发光 —— */
+/* —— 2. glow 霓虹呼吸：双色光晕一明一暗 —— */
 .avatar-frame-host[data-avatar-frame="glow"]::before {
   inset: -5px;
+  border: 2px solid color-mix(in srgb, var(--md-primary) 72%, #FFFFFF);
   box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--md-primary) 32%, transparent),
-    0 0 26px color-mix(in srgb, var(--md-primary) 40%, transparent);
-  animation: af-breathe 4.4s ease-in-out infinite;
+    0 0 16px color-mix(in srgb, var(--md-primary) 48%, transparent),
+    inset 0 0 10px color-mix(in srgb, var(--md-primary) 22%, transparent);
+  animation: af-breathe 3.6s ease-in-out infinite;
+}
+.avatar-frame-host[data-avatar-frame="glow"]::after {
+  inset: -10px;
+  border: 1px solid color-mix(in srgb, var(--md-primary) 22%, transparent);
+  opacity: .75;
 }
 
-/* —— 3. dashed 虚线圈：慢慢转的裁切线 —— */
-.avatar-frame-host[data-avatar-frame="dashed"]::before {
-  inset: -7px;
-  border: 2px dashed color-mix(in srgb, var(--md-primary) 52%, transparent);
-  animation: af-spin 26s linear infinite;
+/* —— 3. gold 鎏金：金属渐变边 + 外层细金线 —— */
+.avatar-frame-host[data-avatar-frame="gold"]::before {
+  inset: -5px;
+  padding: 3px;
+  background: conic-gradient(from 0deg,
+    #B8860B, #FFF6CF, #D4AF37, #8A6A12, #FFE9A8, #C9A227, #B8860B);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  filter: drop-shadow(0 3px 7px rgba(160, 120, 20, .35));
+  animation: af-spin 12s linear infinite;
+}
+.avatar-frame-host[data-avatar-frame="gold"]::after {
+  inset: -9px;
+  border: 1px solid rgba(212, 175, 55, .42);
+  box-shadow: 0 6px 20px -10px rgba(160, 120, 20, .5);
 }
 
-/* —— 4. sticker 贴纸：白色厚边 + 一小段蓝弧 —— */
+/* —— 4. hologram 全息：彩虹边 + 身后彩色柔光 —— */
+.avatar-frame-host[data-avatar-frame="hologram"]::before {
+  inset: -4px;
+  padding: 2.5px;
+  background: conic-gradient(from 0deg,
+    #FF9AA2, #FFDAC1, #B5EAD7, #A0D8FF, #C7CEEA, #F8B4FF, #FF9AA2);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: af-spin 9s linear infinite;
+}
+.avatar-frame-host[data-avatar-frame="hologram"]::after {
+  inset: -14px;
+  z-index: -1;
+  background: conic-gradient(from 90deg,
+    #FFB3C1, #B5EAD7, #A0D8FF, #D9C6F5, #FFB3C1);
+  filter: blur(14px);
+  opacity: .5;
+  animation: af-spin 15s linear infinite reverse;
+}
+
+/* —— 5. sakura 樱花：一圈花瓣状扇形，轻轻转 —— */
+.avatar-frame-host[data-avatar-frame="sakura"]::before {
+  inset: -6px;
+  padding: 5px;
+  background: repeating-conic-gradient(from 0deg,
+    #FFB7D2 0 10deg, rgba(255, 183, 210, 0) 10deg 36deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: af-spin 34s linear infinite;
+}
+.avatar-frame-host[data-avatar-frame="sakura"]::after {
+  inset: -6px;
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, .66),
+    0 10px 24px -14px rgba(236, 72, 153, .55);
+}
+
+/* —— 6. orbit 星轨：两颗小卫星反向绕圈 —— */
+.avatar-frame-host[data-avatar-frame="orbit"]::before {
+  inset: -3px;
+  z-index: -1;
+  background: radial-gradient(circle 4px at 50% 0%, #FFD54F 99%, transparent 100%);
+  animation: af-spin 6.5s linear infinite;
+}
+.avatar-frame-host[data-avatar-frame="orbit"]::after {
+  inset: -10px;
+  z-index: -1;
+  background: radial-gradient(circle 3px at 50% 0%, #64B5F6 99%, transparent 100%);
+  animation: af-spin 11s linear infinite reverse;
+}
+
+/* —— 7. aurora 极光：身后一团流动的彩色柔光 —— */
+.avatar-frame-host[data-avatar-frame="aurora"]::before {
+  inset: -22px;
+  z-index: -1;
+  background: conic-gradient(from 0deg,
+    #4F8CFF, #38CFC0, #9C8CF7, #F472B6, #4F8CFF);
+  filter: blur(16px);
+  opacity: .55;
+  animation: af-spin 18s linear infinite;
+}
+.avatar-frame-host[data-avatar-frame="aurora"]::after {
+  inset: -3px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28);
+}
+
+/* —— 8. glass 玻璃：磨砂厚边 + 高光 —— */
+.avatar-frame-host[data-avatar-frame="glass"]::before {
+  inset: -6px;
+  padding: 6px;
+  background: linear-gradient(150deg,
+    rgba(255, 255, 255, .92), rgba(255, 255, 255, .2) 46%, rgba(255, 255, 255, .7));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  -webkit-backdrop-filter: blur(6px) saturate(1.2);
+  backdrop-filter: blur(6px) saturate(1.2);
+}
+.avatar-frame-host[data-avatar-frame="glass"]::after {
+  inset: -6px;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .72),
+    0 10px 26px -12px rgba(20, 24, 40, .38);
+}
+
+/* —— 9. sticker 贴纸：白色厚边 + 一小段彩色弧 —— */
 .avatar-frame-host[data-avatar-frame="sticker"]::before {
   inset: -6px;
   border: 3px solid var(--md-surface);
   box-shadow:
-    0 10px 22px color-mix(in srgb, var(--md-primary) 18%, transparent),
-    0 2px 6px rgba(0, 0, 0, .06);
+    0 12px 24px color-mix(in srgb, var(--md-primary) 16%, transparent),
+    0 2px 6px rgba(0, 0, 0, .07);
 }
 .avatar-frame-host[data-avatar-frame="sticker"]::after {
   inset: -6px;
   border: 3px solid transparent;
-  border-top-color: var(--md-primary);
-  border-right-color: color-mix(in srgb, var(--md-primary) 40%, transparent);
+  border-top-color: #FF7A59;
+  border-right-color: #FFD54F;
   transform: rotate(-38deg);
 }
 
-/* —— 5. orbit 星轨：一颗小卫星绕着转 —— */
-.avatar-frame-host[data-avatar-frame="orbit"]::after {
-  inset: -3px;
-  background: radial-gradient(circle 5px at 50% 0%, var(--md-primary) 97%, transparent 100%);
-  animation: af-spin 9s linear infinite;
-}
-
-/* —— 6. aurora 极光：身后一团缓慢流动的柔光 —— */
-.avatar-frame-host[data-avatar-frame="aurora"]::before {
-  inset: -22px;
-  z-index: -1;
-  background: conic-gradient(from 0deg, #4F8CFF, #38CFC0, #9C8CF7, #4F8CFF);
-  filter: blur(15px);
-  opacity: .5;
-  animation: af-spin 16s linear infinite;
+/* —— 10. dashed 虚线：渐变短划线，慢慢转 —— */
+.avatar-frame-host[data-avatar-frame="dashed"]::before {
+  inset: -7px;
+  padding: 2px;
+  background: repeating-conic-gradient(from 0deg,
+    color-mix(in srgb, var(--md-primary) 68%, transparent) 0 9deg,
+    transparent 9deg 20deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: af-spin 26s linear infinite;
 }
 
 @keyframes af-spin { to { transform: rotate(360deg); } }

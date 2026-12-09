@@ -158,7 +158,7 @@ async def get_post(post_id: int, request: Request):
 
 @router.post("/posts")
 async def create_post(payload: PostPayload, request: Request):
-    user = common.require_admin(request)
+    user = common.require_cap(request, "content")
     status = payload.status if payload.status in ("draft", "published") else "draft"
     slug = (payload.slug or "").strip().lower()
     if slug and not _slug_re.match(slug):
@@ -188,7 +188,7 @@ async def create_post(payload: PostPayload, request: Request):
 
 @router.put("/posts/{post_id}")
 async def update_post(post_id: int, payload: PostPayload, request: Request):
-    user = common.require_admin(request)
+    user = common.require_cap(request, "content")
     status = payload.status if payload.status in ("draft", "published") else None
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM posts WHERE id = ?", (post_id,)).fetchone()
@@ -224,7 +224,7 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
 
 @router.post("/posts/{post_id}/toggle")
 async def toggle_post(post_id: int, request: Request):
-    common.require_admin(request)
+    common.require_cap(request, "content")
     with db.connect() as conn:
         row = conn.execute("SELECT status, title FROM posts WHERE id = ?", (post_id,)).fetchone()
         if row is None:
@@ -243,7 +243,7 @@ async def toggle_post(post_id: int, request: Request):
 
 @router.delete("/posts/{post_id}")
 async def delete_post(post_id: int, request: Request):
-    common.require_admin(request)
+    common.require_cap(request, "content")
     with db.connect() as conn:
         cur = conn.execute("DELETE FROM posts WHERE id = ?", (post_id,))
         if cur.rowcount == 0:
@@ -272,7 +272,7 @@ async def list_media(request: Request, page: int = 1, per_page: int = 30):
 
 @router.post("/media")
 async def upload_media(request: Request, file: UploadFile = File(...)):
-    common.require_admin(request)
+    common.require_cap(request, "content")
     # 先落临时文件（spooled），最大 2GB；之后按大小分流，避免整个文件读进内存
     tmp_fd, tmp_path = tempfile.mkstemp(prefix="myblog-upload-")
     size = 0
@@ -378,7 +378,7 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
 
 @router.delete("/media/{media_id}")
 async def delete_media(media_id: int, request: Request):
-    common.require_admin(request)
+    common.require_cap(request, "content")
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
         if row is None:

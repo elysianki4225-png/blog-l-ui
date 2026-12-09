@@ -33,6 +33,8 @@ const pager = $('#pager');
 const pageNum = $('#pageNum');
 const pagePrev = $('#pagePrev');
 const pageNext = $('#pageNext');
+const pagerPages = $('#pagerPages');
+const pageJump = $('#pageJump');
 const searchInput = $('#searchInput');
 const searchClear = $('#searchClear');
 const pageSub = $('#pageSub');
@@ -159,10 +161,7 @@ async function loadPosts(page) {
     pageSub.textContent = state.q
       ? `找到 ${fmtNum(data.total)} 篇与“${state.q}”相关的文章`
       : `共 ${fmtNum(data.total)} 篇文章`;
-    pageNum.textContent = `${state.page} / ${state.pages}`;
-    pager.hidden = state.pages <= 1;
-    pagePrev.disabled = state.page <= 1;
-    pageNext.disabled = state.page >= state.pages;
+    renderPager();
   } catch (e) {
     grid.innerHTML = '';
     pageSub.textContent = '加载失败';
@@ -172,12 +171,48 @@ async function loadPosts(page) {
   }
 }
 
-function goPage(next) {
+function pageList(current, total) {
+  const out = [];
+  if (total <= 7) {
+    for (let i = 1; i <= total; i++) out.push(i);
+    return out;
+  }
+  out.push(1);
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) out.push('…');
+  for (let i = start; i <= end; i++) out.push(i);
+  if (end < total - 1) out.push('…');
+  out.push(total);
+  return out;
+}
+
+function renderPager() {
+  if (pagerPages) {
+    pagerPages.innerHTML = pageList(state.page, state.pages).map((it) => it === '…'
+      ? '<span class="pager-gap" aria-hidden="true">…</span>'
+      : `<button type="button" class="pager-page${it === state.page ? ' active' : ''}" data-page="${it}"${it === state.page ? ' aria-current="page"' : ''}>${it}</button>`).join('');
+  }
+  if (pageNum) pageNum.textContent = `${state.page} / ${state.pages}`;
+  if (pageJump) {
+    pageJump.max = String(state.pages);
+    pageJump.placeholder = String(state.page);
+    pageJump.value = '';
+  }
+  pager.hidden = state.pages <= 1;
+  pagePrev.disabled = state.page <= 1;
+  pageNext.disabled = state.page >= state.pages;
+}
+
+function goPage(next, opts) {
   const target = Math.min(state.pages, Math.max(1, next));
   if (target === state.page) return;
   loadPosts(target);
-  const top = grid.getBoundingClientRect().top + window.scrollY - 90;
-  window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  if (!(opts && opts.silent)) {
+    try { history.replaceState(null, '', '#/page/' + target); } catch (e) { /* ignore */ }
+    const top = grid.getBoundingClientRect().top + window.scrollY - 90;
+    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }
 }
 
 /* ---------- 阅读视图 ---------- */
@@ -214,6 +249,7 @@ async function openPost(slug) {
     // 内容由 md 渲染器安全输出（HTML 已转义，链接协议白名单）
     $('#readerBody').innerHTML = MyBlogMarkdown.renderMarkdown(p.content_md || '');
     applyPostCustom(p.post_css, p.post_js);
+    renderPostAd();
   } catch (e) {
     $('#readerBody').innerHTML = '';
     $('#readerTitle').textContent = '文章不可用';
@@ -334,10 +370,12 @@ function showAbout() {
 
 function route() {
   const hash = location.hash || '#/';
-  const m = hash.match(/^#\/post\/([^/?#]+)/);
-  if (m) openPost(decodeURIComponent(m[1]));
+  const post = hash.match(/^#\/post\/([^/?#]+)/);
+  const page = hash.match(/^#\/page\/(\d+)/);
+  if (post) openPost(decodeURIComponent(post[1]));
   else if (/^#\/about\/?$/.test(hash)) showAbout();
-  else showHome();
+  else if (page) { showHome(); loadPosts(Number(page[1])); }
+  else { showHome(); loadPosts(1); }
 }
 
 /* ---------- 导航高亮 ---------- */
@@ -425,6 +463,23 @@ searchClear.addEventListener('click', () => {
 });
 pagePrev.addEventListener('click', () => goPage(state.page - 1));
 pageNext.addEventListener('click', () => goPage(state.page + 1));
+if (pagerPages) {
+  pagerPages.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pager-page');
+    if (!btn) return;
+    const n = Number(btn.dataset.page);
+    if (Number.isFinite(n)) goPage(n);
+  });
+}
+if (pageJump) {
+  const jump = () => {
+    const n = Number(pageJump.value);
+    if (!Number.isFinite(n) || n < 1) return;
+    goPage(Math.min(state.pages, Math.round(n)));
+  };
+  pageJump.addEventListener('change', jump);
+  pageJump.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); jump(); } });
+}
 $('#backBtn').addEventListener('click', () => { location.hash = '#/'; });
 window.addEventListener('hashchange', route);
 
@@ -440,9 +495,153 @@ async function boot() {
     }
   } catch (e) { /* 验证组件不可用时不阻塞阅读；服务端仍会兜底 */ }
   loadStats();
+  loadSiteMeta();
   route();
-  loadPosts(1);
   setInterval(loadStats, 60000); // 每分钟静默刷新访问计数（单定时器，无泄漏）
+}
+
+
+/* ---------- 备案信息 / 广告 / 广告拦截检测 ---------- */
+const siteBoot = window.__SITE_BOOT__ || null;
+if (siteBoot) {
+  // 服务端已经把资料渲染进 HTML；这里只同步状态，避免二次请求前的空档
+  if (siteBoot.site_title) state.siteTitle = siteBoot.site_title;
+  if (siteBoot.author) {
+    const a = siteBoot.author;
+    if (a.name) state.authorName = a.name;
+    if (window.AvatarFrame) AvatarFrame.applyAll(document, a.frame || 'none');
+  }
+}
+
+let adState = null;
+let adsScriptLoaded = false;
+
+function applyIcp(icp) {
+  const foot = $('.site-footer');
+  if (!foot) return;
+  let link = document.getElementById('siteIcp');
+  if (icp && icp.enabled && icp.number) {
+    if (!link) {
+      const wrap = document.createElement('span');
+      wrap.className = 'footer-icp';
+      wrap.innerHTML = ' · ';
+      link = document.createElement('a');
+      link.id = 'siteIcp';
+      link.className = 'footer-icp-link';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer nofollow';
+      wrap.appendChild(link);
+      foot.firstElementChild.appendChild(wrap);
+    }
+    link.href = icp.link || 'https://beian.miit.gov.cn/';
+    link.textContent = icp.number;
+  } else if (link) {
+    const wrap = link.closest('.footer-icp');
+    (wrap || link).remove();
+  }
+}
+
+/* 把一段 HTML 插进容器；其中的 <script> 重新创建一遍才会执行（管理员自己填的内容） */
+function injectHtmlWithScripts(target, html) {
+  if (!target) return;
+  target.innerHTML = html || '';
+  Array.from(target.querySelectorAll('script')).forEach((old) => {
+    const fresh = document.createElement('script');
+    Array.from(old.attributes).forEach((attr) => fresh.setAttribute(attr.name, attr.value));
+    fresh.textContent = old.textContent;
+    old.replaceWith(fresh);
+  });
+  target.hidden = !target.innerHTML.trim();
+}
+
+function renderPostAd() {
+  const slot = $('#adPostSlot');
+  if (!slot) return;
+  const html = (adState && adState.enabled) ? (adState.post || '') : '';
+  if (!html) { slot.hidden = true; slot.innerHTML = ''; return; }
+  if (!slot.dataset.filled) {
+    injectHtmlWithScripts(slot, html);
+    slot.dataset.filled = '1';
+  }
+  slot.hidden = false;
+}
+
+function loadAdsScript(script) {
+  if (!script || adsScriptLoaded) return;
+  adsScriptLoaded = true;
+  try {
+    injectHtmlWithScripts(document.body.appendChild(Object.assign(document.createElement('div'), { className: 'ads-script-host', hidden: true })), script);
+  } catch (e) { /* 第三方脚本失败不影响阅读 */ }
+}
+
+function applyAds(ads) {
+  adState = ads || null;
+  const top = $('#adTopSlot');
+  if (top) {
+    if (ads && ads.enabled && ads.top) injectHtmlWithScripts(top, ads.top);
+    else { top.hidden = true; top.innerHTML = ''; }
+  }
+  const post = $('#adPostSlot');
+  if (post) post.dataset.filled = '';
+  renderPostAd();
+  const hasAds = !!(ads && ads.enabled && (ads.top || ads.post || ads.script));
+  if (hasAds) loadAdsScript(ads.script);
+  // 只有真的放了广告才检测拦截；否则开关开着也不会骚扰正常访客
+  if (hasAds && ads.block_adblock) checkAdblock();
+  else showAdblockLock(false);
+}
+
+function detectAdblock() {
+  return new Promise((resolve) => {
+    const bait = document.createElement('div');
+    bait.className = 'adsbox ad-banner ad-placement adsbygoogle ad-slot-bait';
+    bait.setAttribute('aria-hidden', 'true');
+    bait.style.cssText = 'position:absolute;left:-9999px;top:-9999px;width:12px;height:12px;pointer-events:none';
+    document.body.appendChild(bait);
+    setTimeout(() => {
+      let blocked = bait.offsetHeight === 0 || bait.clientHeight === 0;
+      try {
+        const cs = getComputedStyle(bait);
+        blocked = blocked || cs.display === 'none' || cs.visibility === 'hidden';
+      } catch (e) { /* ignore */ }
+      bait.remove();
+      resolve(blocked);
+    }, 320);
+  });
+}
+
+function showAdblockLock(show) {
+  const overlay = $('#adblockOverlay');
+  if (!overlay) return;
+  overlay.hidden = !show;
+  document.body.classList.toggle('adblock-lock', !!show);
+  if (show) {
+    const btn = $('#adblockRetry');
+    if (btn) btn.focus({ preventScroll: true });
+  }
+}
+
+async function checkAdblock() {
+  const blocked = await detectAdblock();
+  showAdblockLock(blocked);
+  return blocked;
+}
+
+const adblockRetry = $('#adblockRetry');
+if (adblockRetry) {
+  adblockRetry.addEventListener('click', async () => {
+    const blocked = await checkAdblock();
+    if (blocked) snack('还是检测到广告拦截，请把本站加入白名单后重试');
+  });
+}
+
+async function loadSiteMeta() {
+  try {
+    const meta = await api('/api/site/meta');
+    if (!meta) return;
+    if (meta.icp) applyIcp(meta.icp);
+    if (meta.ads) applyAds(meta.ads);
+  } catch (e) { /* 拿不到配置不影响阅读 */ }
 }
 
 hydrateIcons(document);

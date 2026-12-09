@@ -65,7 +65,7 @@ async def change_password(payload: ChangePasswordPayload, request: Request):
 # ---------- 访客日志（管理员只能看到脱敏 IP） ----------
 @router.get("/visits")
 async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_page: int = 50):
-    common.require_admin(request)
+    common.require_cap(request, "ip")
     page = max(1, page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
@@ -98,7 +98,7 @@ async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_p
 @router.get("/visits/geo")
 async def visits_geo(request: Request):
     """各国家访问累计（geo_daily，不随 48h 日志清理）。"""
-    common.require_admin(request)
+    common.require_cap(request, "ip")
     from . import geo
     try:
         import asyncio
@@ -115,7 +115,7 @@ class BanFromLogPayload(BaseModel):
 
 @router.post("/visits/{visit_id}/ban")
 async def ban_from_visit(visit_id: int, payload: BanFromLogPayload, request: Request):
-    user = common.require_full_admin(request)
+    user = common.require_cap(request, "ip")
     import ipaddress
 
     with db.connect() as conn:
@@ -144,7 +144,7 @@ async def ban_from_visit(visit_id: int, payload: BanFromLogPayload, request: Req
 # ---------- IP 封禁（支持 IPv4/IPv6/CIDR/批量） ----------
 @router.get("/blocks")
 async def list_blocks(request: Request):
-    common.require_admin(request)
+    common.require_cap(request, "ip")
     with db.connect() as conn:
         rows = conn.execute("SELECT id, cidr, reason, created_at, created_by FROM ip_blocks ORDER BY id DESC").fetchall()
     return {"items": [dict(r) for r in rows], "total": len(rows)}
@@ -162,7 +162,7 @@ class BlockBulkPayload(BaseModel):
 
 @router.post("/blocks")
 async def add_block(payload: BlockPayload, request: Request):
-    user = common.require_full_admin(request)
+    user = common.require_cap(request, "ip")
     cidr = security.normalize_ip_or_cidr(payload.entry)
     if not cidr:
         raise HTTPException(status_code=400, detail="无法识别的 IP/CIDR（支持 IPv4、IPv6，如 1.2.3.4 或 203.0.113.0/24）")
@@ -178,7 +178,7 @@ async def add_block(payload: BlockPayload, request: Request):
 
 @router.post("/blocks/bulk")
 async def add_blocks_bulk(payload: BlockBulkPayload, request: Request):
-    user = common.require_full_admin(request)
+    user = common.require_cap(request, "ip")
     entries, invalid = security.parse_block_list(payload.text)
     if not entries:
         return {"ok": True, "added": 0, "invalid": invalid}
@@ -198,7 +198,7 @@ async def add_blocks_bulk(payload: BlockBulkPayload, request: Request):
 
 @router.delete("/blocks/{block_id}")
 async def remove_block(block_id: int, request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "ip")
     with db.connect() as conn:
         cur = conn.execute("DELETE FROM ip_blocks WHERE id = ?", (block_id,))
         if cur.rowcount == 0:
@@ -210,7 +210,7 @@ async def remove_block(block_id: int, request: Request):
 
 @router.get("/blocks/export")
 async def export_blocks(request: Request):
-    common.require_admin(request)
+    common.require_cap(request, "ip")
     with db.connect() as conn:
         rows = conn.execute("SELECT cidr, reason, created_at FROM ip_blocks ORDER BY id").fetchall()
     lines = ["# 我的博客 - IP 封禁清单（CIDR）"]
@@ -245,7 +245,7 @@ async def create_account(payload: AccountPayload, request: Request):
     username = payload.username.strip()
     if not _valid_username(username):
         raise HTTPException(status_code=400, detail="用户名需为 2-32 位字母、数字、-_. 或中文")
-    role = payload.role if payload.role in ("admin", "editor") else "editor"
+    role = payload.role if payload.role in common.ROLES else "editor"
     password = payload.password or _gen_password()
     with db.connect() as conn:
         if conn.execute("SELECT 1 FROM admin_users WHERE username = ?", (username,)).fetchone():
@@ -268,7 +268,7 @@ class AccountBulkPayload(BaseModel):
 async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
     """批量建号：每行一个用户名，或 用户名:密码；缺省密码时自动生成随机密码。"""
     common.require_full_admin(request)
-    role = payload.role if payload.role in ("admin", "editor") else "editor"
+    role = payload.role if payload.role in common.ROLES else "editor"
     created, skipped, invalid = [], [], []
     with db.connect() as conn:
         for raw in payload.text.splitlines():
@@ -318,7 +318,15 @@ async def update_account(user_id: int, payload: AccountUpdatePayload, request: R
         if actor["id"] == user_id and payload.disabled:
             raise HTTPException(status_code=400, detail="不能禁用自己")
         updates, params = [], []
-        if payload.role in ("admin", "editor"):
+        if payload.role in common.ROLES:
+            if user_id == actor["id"] and payload.role != "admin":
+                raise HTTPException(status_code=400, detail="不能把自己降级（避免把自己锁在门外）")
+            if row["role"] == "admin" and payload.role != "admin":
+                admins = conn.execute(
+                    "SELECT COUNT(*) AS c FROM admin_users WHERE role='admin' AND disabled=0"
+                ).fetchone()["c"]
+                if admins <= 1:
+                    raise HTTPException(status_code=400, detail="至少需要保留一个可用的站长账号")
             updates.append("role = ?")
             params.append(payload.role)
         if payload.disabled is not None:
@@ -397,3 +405,68 @@ async def bulk_action_accounts(payload: BulkActionPayload, request: Request):
                 results.append({"id": uid, "username": row["username"], "ok": True, "password": new_pw})
         conn.commit()
     return {"ok": True, "results": results}
+
+
+# ---------- 登录设备与会话（安全页） ----------
+@router.get("/sessions")
+async def list_sessions(request: Request):
+    """当前账号的登录设备：创建时间、到期时间、IP、UA，可单独下线。"""
+    user = common.require_admin(request)
+    token = request.cookies.get(common.COOKIE_NAME, "")
+    current_hash = security.session_token_hash(token) if token else ""
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT rowid AS sid, token_hash, created_at, expires_at, ua, ip "
+            "FROM sessions WHERE user_id = ? ORDER BY created_at DESC",
+            (user["id"],),
+        ).fetchall()
+    items = []
+    for r in rows:
+        items.append({
+            "id": r["sid"],
+            "created_at": r["created_at"],
+            "expires_at": r["expires_at"],
+            "ua": r["ua"] or "",
+            "ip": r["ip"] or "",
+            "current": r["token_hash"] == current_hash,
+        })
+    return {"items": items}
+
+
+@router.delete("/sessions/{sid}")
+async def revoke_session(sid: int, request: Request):
+    user = common.require_admin(request)
+    with db.connect() as conn:
+        row = conn.execute("SELECT user_id FROM sessions WHERE rowid = ?", (sid,)).fetchone()
+        if row is None or row["user_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        conn.execute("DELETE FROM sessions WHERE rowid = ?", (sid,))
+        conn.commit()
+    return {"ok": True}
+
+
+@router.post("/sessions/revoke-others")
+async def revoke_other_sessions(request: Request):
+    user = common.require_admin(request)
+    token = request.cookies.get(common.COOKIE_NAME, "")
+    keep = security.session_token_hash(token) if token else ""
+    with db.connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user["id"], keep)
+        )
+        conn.commit()
+        removed = cur.rowcount
+    return {"ok": True, "removed": removed}
+
+
+@router.get("/security/audit")
+async def security_audit(request: Request, limit: int = 20):
+    """最近的后台登录记录（含失败原因、IP、UA），只给管理员 / 站长看。"""
+    common.require_cap(request, "settings")
+    limit = min(100, max(1, limit))
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT ts, username, ip, ok, reason, ua FROM admin_login_log ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return {"items": [dict(r) for r in rows]}

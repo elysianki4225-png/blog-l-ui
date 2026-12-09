@@ -3,6 +3,7 @@
 """
 from typing import Optional
 import asyncio
+import html as _html
 import json
 import mimetypes
 import time
@@ -10,6 +11,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.datastructures import Headers, MutableHeaders
+from urllib.parse import urlparse
 
 from . import admin_cf, admin_core, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, db, geo, public, security, turnstile, xray
 from .config import CONFIG, CONFIG_FILE, DATA_DIR, DEV_MODE
@@ -41,6 +44,83 @@ background:#141218;color:#e6e0e9;font-family:system-ui,-apple-system,"PingFang S
 .card{max-width:420px;padding:40px 32px;border-radius:28px;background:#1d1b20;text-align:center}
 h1{font-size:22px;margin:0 0 12px}p{margin:0;color:#cac4d0;line-height:1.7;font-size:14px}</style>
 </head><body><div class="card"><h1>访问被拒绝</h1><p>该地址已被加入本站的访问限制列表。如果您认为这是误封，请联系站长。</p></div></body></html>"""
+
+
+ADMIN_CSP = (
+    "default-src 'self'; "
+    "img-src 'self' data: blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "connect-src 'self'; "
+    "font-src 'self' data:; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+
+
+def _origin_ok(scope) -> bool:
+    """CSRF 兜底：带 Origin/Referer 的写请求必须是自己的域名。
+
+    curl / 脚本没有这两个头，直接放行（它们本来也不带 cookie 域限制问题）；
+    浏览器跨站提交表单 / fetch 时一定会带 Origin，对不上就 403。
+    """
+    headers = Headers(scope=scope)
+    raw = headers.get("origin") or headers.get("referer") or ""
+    if not raw:
+        return True
+    try:
+        host = (urlparse(raw).netloc or "").lower()
+    except Exception:
+        return False
+    host = host.split(":")[0]
+    req_host = (headers.get("host", "").split(":")[0] or "").lower()
+    allowed = {req_host}
+    for key in ("blog_host", "admin_host"):
+        value = (CONFIG.get(key) or "").lower().split(":")[0]
+        if value:
+            allowed.add(value)
+    return host in allowed
+
+
+class AdminSecurityMiddleware:
+    """管理后台加固：CSRF 同源校验 + 安全响应头（禁止被嵌套 / 禁止缓存 / CSP）。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "") or ""
+        is_admin = path == "/admin" or path.startswith("/admin/") or path.startswith("/api/admin")
+        if not is_admin:
+            await self.app(scope, receive, send)
+            return
+        if path.startswith("/api/admin") and scope.get("method") in ("POST", "PUT", "PATCH", "DELETE"):
+            if not _origin_ok(scope):
+                body = '{"detail":"跨站请求被拒绝（Origin 不匹配）"}'.encode()
+                await send({"type": "http.response.start", "status": 403,
+                            "headers": [(b"content-type", b"application/json; charset=utf-8"),
+                                        (b"content-length", str(len(body)).encode())]})
+                await send({"type": "http.response.body", "body": body})
+                return
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Frame-Options"] = "DENY"
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["Referrer-Policy"] = "no-referrer"
+                headers["X-Robots-Tag"] = "noindex, nofollow"
+                headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+                if not path.startswith("/api/admin"):
+                    headers["Cache-Control"] = "no-store"
+                ctype = (headers.get("content-type") or "").lower()
+                if "text/html" in ctype:
+                    headers["Content-Security-Policy"] = ADMIN_CSP
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 class CacheControlMiddleware:
@@ -367,6 +447,7 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+    app.add_middleware(AdminSecurityMiddleware)
     app.add_middleware(VisitGuardMiddleware)
     app.add_middleware(CacheControlMiddleware)
     app.add_middleware(TurnstileMiddleware)
@@ -480,6 +561,11 @@ def serve_spa(full_path: str, request: Request):
         scope = "admin"
         rel = rel[len("admin"):].lstrip("/")
 
+    # 未匹配到的 /api/* 一律 404，不能把首页 HTML 当成接口返回（否则前端等 JSON 会莫名其妙失败）
+    if rel == "api" or rel.startswith("api/"):
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"detail": "接口不存在"}, status_code=404)
+
     # /static/* 静态资源（找不到一律 404，绝不回退 SPA）
     if rel == "static" or rel.startswith("static/"):
         candidate = _safe_join(APP_DIR, rel[len("static"):].lstrip("/"))
@@ -496,7 +582,72 @@ def serve_spa(full_path: str, request: Request):
     index = base / "index.html"
     if not index.is_file():
         return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
+    if base == BLOG_DIR:
+        # 首页直接带出站长资料 / 头像 / 头像框 / 备案号：首帧就是对的，
+        # 不会再出现「先看到默认头像，过几秒才换成真的」那种闪烁。
+        return render_blog_index()
     return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+_blog_tpl = {"mtime": 0.0, "text": ""}
+
+
+def _blog_template() -> str:
+    path = BLOG_DIR / "index.html"
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return ""
+    if _blog_tpl["mtime"] != mtime or not _blog_tpl["text"]:
+        _blog_tpl["text"] = path.read_text(encoding="utf-8")
+        _blog_tpl["mtime"] = mtime
+    return _blog_tpl["text"]
+
+
+def render_blog_index() -> HTMLResponse:
+    """把站长资料 / 备案信息直接渲染进首页（无闪烁），其余保持原静态页。"""
+    tpl = _blog_template()
+    if not tpl:
+        return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
+    profile = public.get_author_profile()
+    icp = public.get_icp()
+    title = public.get_site_title()
+    name = _html.escape((profile.get("name") or "站长").strip() or "站长")
+    bio = _html.escape(profile.get("bio") or "")
+    avatar = _html.escape(profile.get("avatar") or "/static/shared/avatar-placeholder.jpg")
+    frame = profile.get("frame") or {}
+    frame_id = _html.escape(str(frame.get("id") or "none"))
+    frame_css = frame.get("css") or ""
+    page = tpl
+    page = page.replace("<title>我的博客</title>", f"<title>{_html.escape(title)}</title>", 1)
+    page = page.replace("data-site-name>我的博客<", f"data-site-name>{_html.escape(title)}<")
+    page = page.replace('id="authorName">站长<', f'id="authorName">{name}<')
+    page = page.replace('id="aboutName">站长<', f'id="aboutName">{name}<')
+    page = page.replace('id="authorBio">记录值得记录的事，也记录不想忘记的人。<', f'id="authorBio">{bio}<')
+    page = page.replace('id="aboutBio">记录值得记录的事，也记录不想忘记的人。<', f'id="aboutBio">{bio}<')
+    page = page.replace('src="/static/shared/avatar-placeholder.jpg"', f'src="{avatar}"')
+    page = page.replace('data-avatar-frame="none"', f'data-avatar-frame="{frame_id}"')
+    extra = ""
+    if frame_id == "custom" and frame_css:
+        extra += f'<style id="avatar-frame-custom-style">{frame_css}</style>'
+    boot = {
+        "site_title": title,
+        "author": profile,
+        "icp": icp,
+    }
+    boot_json = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
+    extra += f'<script>window.__SITE_BOOT__ = {boot_json};</script>'
+    page = page.replace("</head>", extra + "\n</head>", 1)
+    if icp.get("enabled"):
+        link = (f'<a class="footer-icp-link" id="siteIcp" href="{public.ICP_LINK}" '
+                f'target="_blank" rel="noopener noreferrer nofollow">{_html.escape(icp["number"])}</a>')
+        page = page.replace(
+            '<span>© <span id="footYear">2026</span> <b data-site-name>我的博客</b></span>',
+            f'<span>© <span id="footYear">2026</span> <b data-site-name>{_html.escape(title)}</b>'
+            f'<span class="footer-icp"> · {link}</span></span>',
+            1,
+        )
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
 def _safe_join(base: Path, rel: str) -> Optional[Path]:

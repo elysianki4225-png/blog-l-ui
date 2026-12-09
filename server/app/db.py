@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS admin_users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','editor')),
+  role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','manager','editor','viewer')),
   disabled INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
@@ -39,9 +39,21 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
-  ua TEXT NOT NULL DEFAULT ''
+  ua TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+CREATE TABLE IF NOT EXISTS admin_login_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  username TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  ok INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  ua TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_admin_login_ts ON admin_login_log(ts);
+CREATE INDEX IF NOT EXISTS idx_admin_login_user ON admin_login_log(username, ts);
 CREATE TABLE IF NOT EXISTS posts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,
@@ -176,10 +188,43 @@ def _migrate_post_custom(conn) -> None:
         conn.execute("ALTER TABLE posts ADD COLUMN post_js TEXT NOT NULL DEFAULT ''")
 
 
+def _migrate_admin_roles(conn) -> None:
+    """老库升级：admin_users.role 的 CHECK 只允许 admin/editor，需要放宽到四级角色。
+
+    SQLite 改不了 CHECK，只能重建表；sessions / passkey_credentials 有外键引用，
+    重建期间先把外键关掉，拷完数据再打开（id 原样保留，外键关系不丢）。
+    """
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='admin_users'").fetchone()
+    if row and "'manager'" not in (row["sql"] or ""):
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            conn.executescript("""
+                ALTER TABLE admin_users RENAME TO admin_users_old;
+                CREATE TABLE admin_users (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                  password_hash TEXT NOT NULL,
+                  role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','manager','editor','viewer')),
+                  disabled INTEGER NOT NULL DEFAULT 0,
+                  created_at TEXT NOT NULL
+                );
+                INSERT INTO admin_users(id, username, password_hash, role, disabled, created_at)
+                  SELECT id, username, password_hash, role, disabled, created_at FROM admin_users_old;
+                DROP TABLE admin_users_old;
+            """)
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+    # sessions.ip（记录登录来源，安全页展示 + 下线设备）
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+    if cols and "ip" not in cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''")
+
+
 def init_db() -> None:
     global _fts_mode
     with _lock, connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate_admin_roles(conn)
         _migrate_media_message_ids(conn)
         _migrate_post_custom(conn)
         for mode, ddl in (("trigram", FTS_TRIGRAM), ("unicode61", FTS_UNICODE), ("plain", FTS_PLAIN)):

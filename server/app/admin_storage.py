@@ -17,13 +17,13 @@ class MigratePayload(BaseModel):
 
 @router.get("/storage/info")
 async def storage_info(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "storage")
     return storage_migrate.storage_info()
 
 
 @router.get("/storage/plan")
 async def storage_plan(request: Request, direction: str = ""):
-    common.require_full_admin(request)
+    common.require_cap(request, "storage")
     if direction not in ("tg_to_local", "local_to_tg"):
         raise HTTPException(status_code=400, detail="direction 必须是 tg_to_local 或 local_to_tg")
     try:
@@ -34,7 +34,7 @@ async def storage_plan(request: Request, direction: str = ""):
 
 @router.post("/storage/migrate")
 async def storage_migrate_start(payload: MigratePayload, request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "storage")
     try:
         return await storage_migrate.start_migration(payload.direction)
     except RuntimeError as e:
@@ -43,13 +43,13 @@ async def storage_migrate_start(payload: MigratePayload, request: Request):
 
 @router.get("/storage/migrate/status")
 async def storage_migrate_status(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "storage")
     return storage_migrate.job.snapshot()
 
 
 @router.post("/storage/migrate/cancel")
 async def storage_migrate_cancel(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "storage")
     if storage_migrate.job.state == "running":
         storage_migrate.job.cancel_requested = True
         return {"ok": True}
@@ -58,7 +58,7 @@ async def storage_migrate_cancel(request: Request):
 
 @router.get("/storage/export")
 async def storage_export(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "storage")
     filename = f"myblog-export-{date.today().isoformat()}.tar.gz"
     return StreamingResponse(
         storage_migrate.export_tar_gz_stream(),

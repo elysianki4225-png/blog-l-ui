@@ -47,13 +47,13 @@ class XrayConfirmPayload(BaseModel):
 
 @router.get("/net/disclaimer")
 async def get_disclaimer(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     return {"text": DISCLAIMER, "supported": ["http", "https", "socks5", "socks5h"]}
 
 
 @router.get("/net/proxy")
 async def get_proxy(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     s = common.get_settings_dict(["tg_proxy_url", "xray_download_url", "xray_autostart"])
     raw = (s["tg_proxy_url"] or "").strip()
     return {
@@ -67,7 +67,7 @@ async def get_proxy(request: Request):
 @router.put("/net/proxy")
 async def put_proxy(payload: ProxyPayload, request: Request):
     """保存 Telegram Bot API 的代理；传空字符串 = 恢复直连。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     try:
         url = normalize_proxy_url(payload.url or "")
     except ValueError as e:
@@ -79,7 +79,7 @@ async def put_proxy(payload: ProxyPayload, request: Request):
 @router.post("/net/proxy/test")
 async def test_proxy(payload: TestProxyPayload, request: Request):
     """用「已保存的 Bot Token」走代理调一次 getMe，验证代理是否真的通。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     s = common.get_settings_dict(["tg_bot_token", "tg_proxy_url"])
     if not s["tg_bot_token"]:
         return {"ok": False, "detail": "还没有配置 Telegram Bot Token"}
@@ -106,7 +106,7 @@ async def test_proxy(payload: TestProxyPayload, request: Request):
 @router.post("/net/proxy/use-xray")
 async def use_xray(request: Request):
     """一键把 Telegram 代理指向本机 Xray 的 SOCKS 入站。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     st = xray.status()
     if not st["installed"]:
         raise HTTPException(status_code=400, detail="还没有安装 Xray")
@@ -131,7 +131,7 @@ def _xray_call(fn, *args, **kwargs):
 
 @router.get("/xray/status")
 async def xray_status(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     s = common.get_settings_dict(["tg_proxy_url"])
     st = _xray_call(xray.status)
     st["disclaimer"] = DISCLAIMER
@@ -146,7 +146,7 @@ async def xray_status(request: Request):
 
 @router.post("/xray/install")
 async def xray_install(payload: XrayInstallPayload, request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     if not payload.agree:
         raise HTTPException(status_code=400, detail="请先阅读并勾选免责声明：" + DISCLAIMER)
     url = (payload.url or "").strip()
@@ -165,7 +165,7 @@ async def xray_install(payload: XrayInstallPayload, request: Request):
 @router.post("/xray/update")
 async def xray_update(payload: XrayConfirmPayload, request: Request):
     """把已安装的 Xray 更新到官方最新版（沿用设置里的下载地址）。"""
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="更新前请确认：会短暂停止代理，下载完成后自动恢复")
     try:
@@ -178,7 +178,7 @@ async def xray_update(payload: XrayConfirmPayload, request: Request):
 
 @router.post("/xray/node")
 async def xray_node(payload: XrayNodePayload, request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     if not (1024 <= payload.socks_port <= 65535 and 1024 <= payload.http_port <= 65535):
         raise HTTPException(status_code=400, detail="端口需要在 1024-65535 之间")
     return _xray_call(xray.import_node, payload.link, payload.socks_port, payload.http_port)
@@ -186,28 +186,28 @@ async def xray_node(payload: XrayNodePayload, request: Request):
 
 @router.post("/xray/start")
 async def xray_start(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     common.set_setting("xray_autostart", "1")
     return _xray_call(xray.start)
 
 
 @router.post("/xray/stop")
 async def xray_stop(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     common.set_setting("xray_autostart", "0")
     return _xray_call(xray.stop)
 
 
 @router.post("/xray/restart")
 async def xray_restart(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     _xray_call(xray.stop)
     return _xray_call(xray.start)
 
 
 @router.post("/xray/uninstall")
 async def xray_uninstall(payload: XrayConfirmPayload, request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="卸载前请确认：会停止代理并删除 data/xray/ 下的程序与配置")
     # 先把 Telegram 指向本机 Xray 的代理清掉，避免卸载后连不上 TG
@@ -221,7 +221,7 @@ async def xray_uninstall(payload: XrayConfirmPayload, request: Request):
 
 @router.get("/xray/log")
 async def xray_log(request: Request, lines: int = 40):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     lines = min(200, max(1, lines))
     try:
         raw = (xray.LOGFILE.read_text(encoding="utf-8", errors="ignore") if xray.LOGFILE.exists() else "")
@@ -232,7 +232,7 @@ async def xray_log(request: Request, lines: int = 40):
 
 @router.post("/xray/test")
 async def xray_test(request: Request):
-    common.require_full_admin(request)
+    common.require_cap(request, "network")
     try:
         return await xray.test()
     except xray.XrayError as e:

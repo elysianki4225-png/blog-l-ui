@@ -100,13 +100,16 @@
         </div>
       </div>
 
+      <div class="ad-slot" id="adTopSlot" hidden></div>
       <div class="post-grid" id="postGrid" aria-live="polite"></div>
       <div class="list-status" id="listStatus"></div>
-      <div class="pager" id="pager" hidden>
+      <nav class="pager" id="pager" hidden aria-label="文章分页">
         <button class="pager-btn" id="pagePrev" type="button" aria-label="上一页"><span data-icon="chevronLeft" data-icon-class="sm"></span></button>
-        <span class="pager-num" id="pageNum">1 / 1</span>
+        <div class="pager-pages" id="pagerPages"></div>
         <button class="pager-btn" id="pageNext" type="button" aria-label="下一页"><span data-icon="chevronRight" data-icon-class="sm"></span></button>
-      </div>
+        <label class="pager-jump">跳至 <input id="pageJump" type="number" min="1" step="1" inputmode="numeric" aria-label="输入页码后回车跳转"> 页</label>
+        <span class="pager-num" id="pageNum" aria-live="polite">1 / 1</span>
+      </nav>
     </section>
 
     <!-- 关于 -->
@@ -148,6 +151,7 @@
           </div>
           <div class="md-body" id="readerBody"></div>
         </article>
+        <div class="ad-slot" id="adPostSlot" hidden></div>
       </div>
     </section>
 
@@ -158,6 +162,15 @@
 </div>
 
 <button class="to-top" id="toTop" aria-label="回到顶部" hidden><span data-icon="arrowUp"></span></button>
+
+<div class="adblock-overlay" id="adblockOverlay" hidden>
+  <div class="adblock-card glass" role="dialog" aria-modal="true" aria-labelledby="adblockTitle">
+    <span class="adblock-ic" data-icon="shield"></span>
+    <h2 id="adblockTitle">请先关闭广告拦截器</h2>
+    <p>本站的文章、图片和服务器都靠广告收入维持。检测到你的浏览器正在拦截广告，关掉拦截器（或把本站加入白名单）后就能继续阅读。</p>
+    <button class="btn btn-filled" id="adblockRetry" type="button">我已关闭，重新检测</button>
+  </div>
+</div>
 
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
 
