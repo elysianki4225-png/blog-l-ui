@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="我的博客 —— 简单纯粹的个人博客，文章快速全文搜索">
+<meta name="theme-color" content="#6750A4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
+<title>我的博客</title>
+<link rel="icon" href="/favicon.ico" type="image/svg+xml">
+<link rel="stylesheet" href="/static/shared/m3.css">
+<link rel="stylesheet" href="/static/blog/blog.css">
+</head>
+<body>
+
+<header class="top-bar blog-top">
+  <a class="brand" href="#/" aria-label="我的博客首页">
+    <span class="logo" data-icon="edit" data-icon-class=""></span>
+    <span class="brand-name">我的博客</span>
+  </a>
+  <div class="spacer"></div>
+  <span class="visit-chip chip outline" id="visitChip" title="本站总访问量"><span data-icon="eye" data-icon-class="sm"></span><b id="visitChipNum">–</b></span>
+  <button class="icon-btn" id="themeToggle" aria-label="切换亮色/暗色主题"><span data-icon="moon" id="themeIcon"></span></button>
+</header>
+
+<main>
+  <!-- ============ 首页视图 ============ -->
+  <section id="viewHome">
+    <div class="hero anim-fade-up">
+      <h1>我的博客</h1>
+      <p class="hero-sub">记录值得记录的事 · 快速全文搜索每一篇文章</p>
+      <div class="hero-stats">
+        <span class="chip primary"><span data-icon="chart" data-icon-class="sm"></span>总访问 <b id="statTotal">–</b></span>
+        <span class="chip outline"><span data-icon="calendar" data-icon-class="sm"></span>今日 <b id="statToday">–</b></span>
+        <span class="chip outline"><span data-icon="fileText" data-icon-class="sm"></span>文章 <b id="statPosts">–</b></span>
+      </div>
+      <div class="search-bar card" role="search">
+        <span class="search-icon" data-icon="search"></span>
+        <input type="search" id="searchInput" placeholder="搜索文章标题或内容…" aria-label="搜索文章" autocomplete="off" spellcheck="false">
+        <button class="icon-btn" id="searchClear" aria-label="清空搜索" style="display:none"><span data-icon="close"></span></button>
+      </div>
+      <div class="search-meta" id="searchMeta"></div>
+    </div>
+
+    <div class="post-grid" id="postGrid" aria-live="polite"></div>
+    <div class="list-status" id="listStatus"></div>
+    <div class="load-more-wrap">
+      <button class="btn btn-tonal" id="loadMoreBtn" style="display:none"><span data-icon="chevronDown"></span>加载更多</button>
+    </div>
+  </section>
+
+  <!-- ============ 阅读视图 ============ -->
+  <section id="viewReader" hidden>
+    <div class="reader-wrap anim-fade-in">
+      <button class="btn btn-text back-btn" id="backBtn"><span data-icon="arrowLeft"></span>返回列表</button>
+      <article class="reader card">
+        <h1 class="reader-title" id="readerTitle"></h1>
+        <div class="reader-meta">
+          <span><span data-icon="calendar" data-icon-class="sm"></span><span id="readerDate"></span></span>
+          <span><span data-icon="clock" data-icon-class="sm"></span><span id="readerTime"></span> 分钟阅读</span>
+          <span><span data-icon="eye" data-icon-class="sm"></span><span id="readerViews"></span> 次阅读</span>
+        </div>
+        <div class="md-body" id="readerBody"></div>
+      </article>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div><b>我的博客</b></div>
+  <div>总访问量 <b id="footTotal">–</b> 次 · 今日 <b id="footToday">–</b> 次 · 文章 <b id="footPosts">–</b> 篇</div>
+  <div class="foot-note">内容经 Telegram Bot 加速存储 · 图片/视频由本站代理分发</div>
+</footer>
+
+<div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
+
+<script src="/static/shared/icons.js"></script>
+<script src="/static/shared/md.js"></script>
+<script src="/static/blog/blog.js"></script>
+</body>
+</html>

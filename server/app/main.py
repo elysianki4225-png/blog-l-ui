@@ -1,0 +1,260 @@
+"""我的博客 —— FastAPI 主程序
+博客前台（blog host）+ 管理后台（admin host）同一进程同一端口，由 Caddy 按域名分发。
+"""
+import asyncio
+import mimetypes
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+
+from . import admin_core, admin_posts, admin_sec, common, db, public, security
+from .config import CONFIG, DATA_DIR
+
+APP_DIR = Path(__file__).resolve().parent.parent / "static"
+BLOG_DIR = APP_DIR / "blog"
+ADMIN_DIR = APP_DIR / "admin"
+
+APP_VERSION = admin_core.APP_VERSION
+
+
+def _host_scope(host: str) -> str:
+    host = (host or "").split(":")[0].lower()
+    admin_host = (CONFIG.get("admin_host") or "").lower()
+    blog_host = (CONFIG.get("blog_host") or "").lower()
+    if admin_host and host == admin_host:
+        return "admin"
+    if blog_host and host == blog_host:
+        return "blog"
+    if host.startswith("admin") and not blog_host:
+        return "admin"
+    return "blog"
+
+
+BLOCKED_PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>访问被拒绝</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#141218;color:#e6e0e9;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+.card{max-width:420px;padding:40px 32px;border-radius:28px;background:#1d1b20;text-align:center}
+h1{font-size:22px;margin:0 0 12px}p{margin:0;color:#cac4d0;line-height:1.7;font-size:14px}</style>
+</head><body><div class="card"><h1>访问被拒绝</h1><p>该地址已被加入本站的访问限制列表。如果您认为这是误封，请联系站长。</p></div></body></html>"""
+
+
+class VisitGuardMiddleware:
+    """纯 ASGI 中间件：IP 封禁拦截 + 访客日志（仅博客域名），含恶意评分与 48h 留存。
+    不依赖 BaseHTTPMiddleware，内存占用低、无响应体缓冲。"""
+
+    EXCLUDED = ("/api", "/media", "/static", "/favicon", "/robots", "/healthz")
+    ADMIN_API = "/api/admin"  # 管理 API 不拦封禁，避免管理员误封自己后无法解封
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        method = scope.get("method", "GET")
+        headers = {}
+        for k, v in scope.get("headers", []):
+            try:
+                headers[k.decode("latin-1").lower()] = v.decode("latin-1")
+            except Exception:
+                continue
+        host = headers.get("host", "")
+        scope_kind = _host_scope(host)
+        ip = _client_ip(scope, headers)
+
+        # 1) IP 封禁（博客侧生效；admin 域名与 /api/admin 保持可达用于自救解封）
+        if scope_kind != "admin" and not path.startswith(self.ADMIN_API) and security.ip_is_blocked(ip, db.connect):
+            body = BLOCKED_PAGE.encode("utf-8")
+            await send({
+                "type": "http.response.start",
+                "status": 403,
+                "headers": [(b"content-type", b"text/html; charset=utf-8"),
+                            (b"content-length", str(len(body)).encode())],
+            })
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        status_holder = {"status": 200}
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                status_holder["status"] = message.get("status", 200)
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+        # 2) 访客记录（仅博客域名，排除静态/API/媒体资源）
+        if scope_kind != "blog" or path.startswith(self.EXCLUDED) or method not in ("GET", "HEAD"):
+            return
+        ua = headers.get("user-agent", "")[:200]
+        status_code = status_holder["status"]
+        score, reasons = security.score_request(path, status_code, ua)
+        malicious = 1 if score >= 4 else 0
+        now = security.iso_now()
+        day = security.today_str()
+        ip_mask = security.mask_ip(ip)
+        tag = security.ip_tag(ip)
+        is_page_view = (path == "/" or path.startswith("/post/")) and status_code == 200
+        try:
+            with db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO visit_log(ts, day, ip_raw, ip_mask, ip_tag, ua, path, score, malicious, reasons) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (now, day, ip, ip_mask, tag, ua, path[:200], score, malicious, "; ".join(reasons)[:200]),
+                )
+                if is_page_view:
+                    db.bump_daily_counter(conn, day, 1)
+                conn.commit()
+            # 3) 高危且开关开启 → 自动封禁
+            if malicious and score >= 6 and common.get_setting("auto_block", "0") == "1":
+                cidr = f"{ip}/{'32' if '.' in ip else '128'}"
+                with db.connect() as conn:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO ip_blocks(cidr, reason, created_at, created_by) "
+                        "VALUES (?, ?, ?, 'auto')",
+                        (cidr, f"自动封禁（评分 {score}：{'; '.join(reasons)}）"[:200], now),
+                    )
+                    conn.commit()
+                security.invalidate_blocklist()
+        except Exception:
+            pass  # 日志失败绝不影响博客可用性
+
+
+def _client_ip(scope, headers: dict) -> str:
+    peer = ""
+    client = scope.get("client")
+    if client:
+        peer = client[0] if isinstance(client, (list, tuple)) else str(client)
+    if peer in ("127.0.0.1", "::1"):
+        xff = headers.get("x-forwarded-for", "")
+        if xff:
+            candidate = xff.split(",")[-1].strip()
+            if candidate:
+                return candidate
+    return peer or "0.0.0.0"
+
+
+def create_app() -> FastAPI:
+    db.init_db()
+    _seed_from_config()
+
+    app = FastAPI(
+        title="我的博客",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.add_middleware(VisitGuardMiddleware)
+
+    app.include_router(public.router)
+    app.include_router(admin_core.router, prefix="/api/admin")
+    app.include_router(admin_posts.router, prefix="/api/admin")
+    app.include_router(admin_sec.router, prefix="/api/admin")
+
+    @app.get("/robots.txt")
+    async def robots():
+        return HTMLResponse("User-agent: *\nAllow: /\n", media_type="text/plain")
+
+    @app.get("/favicon.ico")
+    async def favicon():
+        icon = APP_DIR / "shared" / "icon.svg"
+        if icon.is_file():
+            return FileResponse(icon, media_type="image/svg+xml")
+        return JSONResponse({}, status_code=204)
+
+    @app.get("/healthz")
+    async def healthz():
+        return {"ok": True, "version": APP_VERSION}
+
+    @app.on_event("startup")
+    async def _startup() -> None:
+        asyncio.create_task(_prune_loop())
+
+    @app.get("/{full_path:path}")
+    async def spa(full_path: str, request: Request):
+        return serve_spa(full_path, request)
+
+    return app
+
+
+def _seed_from_config() -> None:
+    """安装脚本可在 config.json 预置 Telegram 凭据，首次启动时落库。"""
+    token = (CONFIG.get("telegram_bot_token") or "").strip()
+    chat = (CONFIG.get("telegram_chat_id") or "").strip()
+    if token and not common.get_setting("tg_bot_token"):
+        common.set_setting("tg_bot_token", token)
+    if chat and not common.get_setting("tg_chat_id"):
+        common.set_setting("tg_chat_id", chat)
+    if not common.get_setting("site_title"):
+        common.set_setting("site_title", "我的博客")
+
+
+async def _prune_loop() -> None:
+    while True:
+        try:
+            db.prune_visit_log(days=2)
+            with db.connect() as conn:
+                conn.execute("DELETE FROM sessions WHERE expires_at < ?", (security.iso_now(),))
+                conn.commit()
+        except Exception:
+            pass
+        await asyncio.sleep(1800)
+
+
+def serve_spa(full_path: str, request: Request):
+    host = request.headers.get("host", "")
+    scope = _host_scope(host)
+    rel = full_path.lstrip("/")
+
+    admin_host = (CONFIG.get("admin_host") or "").strip()
+    # /admin 路径：仅在未配置独立管理域名（或开发模式）时作为管理端入口；
+    # 生产环境配置了 admin_host 后，博客域名上的 /admin/* 永久重定向到管理域名（严格分域）
+    if scope != "admin" and admin_host and not DEV_MODE and (rel == "admin" or rel.startswith("admin/")):
+        from fastapi.responses import RedirectResponse
+        scheme = "https" if CONFIG.get("https", True) else "http"
+        return RedirectResponse(url=f"{scheme}://{admin_host}/", status_code=301)
+    if scope != "admin" and (not admin_host or DEV_MODE) and (rel == "admin" or rel.startswith("admin/")):
+        scope = "admin"
+        rel = rel[len("admin"):].lstrip("/")
+
+    # /static/* 静态资源（找不到一律 404，绝不回退 SPA）
+    if rel == "static" or rel.startswith("static/"):
+        candidate = _safe_join(APP_DIR, rel[len("static"):].lstrip("/"))
+        if candidate is None:
+            return HTMLResponse("Not Found", status_code=404)
+        media_type, _ = mimetypes.guess_type(str(candidate))
+        return FileResponse(candidate, media_type=media_type or "application/octet-stream")
+
+    base = ADMIN_DIR if scope == "admin" else BLOG_DIR
+    candidate = _safe_join(base, rel)
+    if candidate is not None:
+        media_type, _ = mimetypes.guess_type(str(candidate))
+        return FileResponse(candidate, media_type=media_type or "application/octet-stream")
+    index = base / "index.html"
+    if not index.is_file():
+        return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
+    return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+def _safe_join(base: Path, rel: str) -> Path | None:
+    """把 rel 安全解析到 base 之内；越界或非文件返回 None。"""
+    rel = rel.strip("/")
+    if not rel:
+        return None
+    try:
+        root = base.resolve()
+        candidate = (root / rel).resolve()
+        if candidate == root or root in candidate.parents:
+            if candidate.is_file():
+                return candidate
+    except OSError:
+        pass
+    return None
+
+
+app = create_app()

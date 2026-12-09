@@ -1,0 +1,792 @@
+/* 我的博客 —— 管理后台逻辑（原生 JS，单状态源 + 事件委托，无内存泄漏） */
+'use strict';
+
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtNum = (n) => Number(n || 0).toLocaleString('zh-CN');
+const fmtBytes = (n) => {
+  n = Number(n || 0);
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' MB';
+  return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+};
+const fmtDateTime = (iso) => {
+  if (!iso) return '–';
+  const d = new Date(String(iso).replace(' ', 'T') + (String(iso).includes('Z') || String(iso).includes('+') ? '' : 'Z'));
+  if (isNaN(d)) return String(iso).replace('T', ' ').slice(0, 16);
+  return d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+};
+const fmtDayShort = (isoDay) => { const [, m, d] = String(isoDay).split('-'); return `${Number(m)}/${Number(d)}`; };
+
+/* ---------- 主题 ---------- */
+const theme = (() => {
+  const saved = localStorage.getItem('myblog-admin-theme');
+  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  let current = saved || (prefersDark ? 'dark' : 'light');
+  const apply = (t) => {
+    current = t;
+    document.documentElement.setAttribute('data-theme', t);
+    const ic = $('#themeIcon');
+    if (ic) { ic.innerHTML = icon(t === 'dark' ? 'sun' : 'moon'); ic.removeAttribute('data-icon'); }
+    localStorage.setItem('myblog-admin-theme', t);
+  };
+  return { apply, toggle: () => apply(current === 'dark' ? 'light' : 'dark'), get: () => current };
+})();
+
+/* ---------- API ---------- */
+class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+async function api(path, options = {}) {
+  const opts = Object.assign({ credentials: 'same-origin' }, options);
+  if (opts.body && !(opts.body instanceof FormData) && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
+  if (opts.body && typeof opts.body === 'string') opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers);
+  const res = await fetch(path, opts);
+  if (res.status === 401) { enterLogin('登录已过期，请重新登录'); throw new ApiError('未登录', 401); }
+  if (!res.ok) {
+    let msg = '请求失败（' + res.status + '）';
+    try { const j = await res.json(); if (j && j.detail) msg = typeof j.detail === 'string' ? j.detail : msg; } catch (e) { /* 忽略 */ }
+    throw new ApiError(msg, res.status);
+  }
+  const ct = res.headers.get('content-type') || '';
+  return ct.includes('application/json') ? res.json() : res.text();
+}
+
+let snackTimer = null;
+function snack(msg) {
+  const el = $('#snackbar');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(snackTimer);
+  snackTimer = setTimeout(() => el.classList.remove('show'), 3600);
+}
+
+/* ---------- 对话框 ---------- */
+const dialogScrim = $('#dialogScrim');
+const dialogBox = $('#dialogBox');
+let dialogResolver = null;
+function openDialog(html) {
+  dialogBox.innerHTML = html;
+  dialogScrim.classList.add('open');
+  return dialogBox;
+}
+function closeDialog(result) {
+  dialogScrim.classList.remove('open');
+  dialogBox.innerHTML = '';
+  if (dialogResolver) { const r = dialogResolver; dialogResolver = null; r(result); }
+}
+function confirmDialog({ title, bodyHTML = '', confirmLabel = '确定', danger = false }) {
+  return new Promise((resolve) => {
+    dialogResolver = resolve;
+    const box = openDialog(`
+      <h2>${esc(title)}</h2>
+      ${bodyHTML ? `<div style="font-size:14px;line-height:1.8;color:var(--md-on-surface-variant)">${bodyHTML}</div>` : ''}
+      <div class="dialog-actions">
+        <button class="btn btn-text" data-dialog-cancel>取消</button>
+        <button class="btn ${danger ? 'btn-danger' : 'btn-filled'}" data-dialog-confirm>${esc(confirmLabel)}</button>
+      </div>`);
+    box.querySelector('[data-dialog-cancel]').addEventListener('click', () => closeDialog(false));
+    box.querySelector('[data-dialog-confirm]').addEventListener('click', () => closeDialog(true));
+  });
+}
+dialogScrim.addEventListener('click', (e) => { if (e.target === dialogScrim) closeDialog(null); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && dialogScrim.classList.contains('open')) closeDialog(null); });
+
+function showPasswordsDialog(title, entries) {
+  // entries: [{username, password}] —— 仅展示一次
+  const lines = entries.map(e => `${e.username}  →  ${e.password}`).join('\n');
+  const box = openDialog(`
+    <h2>${esc(title)}</h2>
+    <p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">以下为自动生成的随机密码，<b>仅展示这一次</b>，请立即复制保存。</p>
+    <div class="generated-list" id="generatedList">${esc(lines)}</div>
+    <div class="dialog-actions">
+      <button class="btn btn-outlined" id="copyGeneratedBtn">${icon('copy', 'sm')}复制全部</button>
+      <button class="btn btn-filled" data-dialog-ok>知道了</button>
+    </div>`);
+  $('#copyGeneratedBtn', box).addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(lines); snack('已复制到剪贴板'); }
+    catch (e) { snack('复制失败，请手动选择复制'); }
+  });
+  $('[data-dialog-ok]', box).addEventListener('click', () => closeDialog(true));
+}
+
+/* ---------- 视图切换 ---------- */
+const views = { loading: $('#viewLoading'), setup: $('#viewSetup'), login: $('#viewLogin'), app: $('#viewApp') };
+function showView(name) {
+  Object.entries(views).forEach(([k, el]) => { el.hidden = k !== name; });
+}
+function enterLogin(msg) { showView('login'); if (msg) snack(msg); }
+function enterSetup() { showView('setup'); }
+function enterApp(user) {
+  showView('app');
+  $('#navUsername').textContent = user.username;
+  $('#navRole').textContent = user.role === 'admin' ? '完整管理员' : '编辑';
+  $('#navAvatar').textContent = (user.username || '管').trim().charAt(0).toUpperCase();
+  const isAdmin = user.role === 'admin';
+  $$('.nav-admin-only').forEach(el => { el.style.display = isAdmin ? '' : 'none'; });
+  activatePage('dashboard');
+  loadDashboard();
+}
+
+/* ---------- 导航 ---------- */
+const pageTitles = { dashboard: '概览', posts: '文章管理', editor: '写文章', media: '媒体库', ip: '访问与 IP', accounts: '账号管理', settings: '设置' };
+let currentPage = 'dashboard';
+function activatePage(name) {
+  currentPage = name;
+  $$('.admin-page').forEach(p => p.classList.toggle('active', p.dataset.page === name));
+  $$('.nav-item[data-nav]').forEach(n => n.classList.toggle('active', n.dataset.nav === name));
+  $('#pageTitle').textContent = pageTitles[name] || '管理后台';
+  closeMobileNav();
+  if (name === 'media') loadMedia(1);
+  if (name === 'ip') { loadVisits(1); loadBlocks(); }
+  if (name === 'accounts') loadAccounts();
+  if (name === 'settings') loadSettings();
+  if (name === 'posts') loadPosts(true);
+  window.scrollTo(0, 0);
+}
+$$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', () => activatePage(btn.dataset.nav)));
+$('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('settings'));
+
+function closeMobileNav() { $('#sidenav').classList.remove('open'); $('#navScrim').classList.remove('open'); }
+$('#hamburger').addEventListener('click', () => { $('#sidenav').classList.add('open'); $('#navScrim').classList.add('open'); });
+$('#navScrim').addEventListener('click', closeMobileNav);
+
+/* ---------- 首次设置 ---------- */
+$('#setupForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = $('#setupError');
+  errEl.textContent = '';
+  const username = $('#setupUser').value.trim();
+  const pass = $('#setupPass').value;
+  const pass2 = $('#setupPass2').value;
+  if (pass !== pass2) { errEl.textContent = '两次输入的密码不一致'; return; }
+  if (pass.length < 8) { errEl.textContent = '密码至少需要 8 位'; return; }
+  try {
+    await api('/api/admin/setup', { method: 'POST', body: { username, password: pass } });
+    snack('初始化完成，欢迎使用我的博客');
+    enterApp({ username, role: 'admin' });
+  } catch (err) {
+    errEl.textContent = err.message;
+  }
+});
+
+/* ---------- 登录 / 退出 ---------- */
+$('#loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = $('#loginError');
+  errEl.textContent = '';
+  try {
+    const user = await api('/api/admin/login', { method: 'POST', body: { username: $('#loginUser').value.trim(), password: $('#loginPass').value } });
+    enterApp(user);
+  } catch (err) {
+    errEl.textContent = err.message;
+  }
+});
+$('#logoutBtn').addEventListener('click', async () => {
+  try { await api('/api/admin/logout', { method: 'POST' }); } catch (e) { /* 忽略 */ }
+  enterLogin();
+});
+$('#themeToggle').addEventListener('click', () => theme.toggle());
+
+/* ---------- 概览仪表盘 ---------- */
+async function loadDashboard() {
+  try {
+    const d = await api('/api/admin/dashboard');
+    $('#stPublished').textContent = fmtNum(d.published);
+    $('#stDrafts').textContent = fmtNum(d.drafts);
+    $('#stTotalVisits').textContent = fmtNum(d.total_visits);
+    $('#stTodayVisits').textContent = fmtNum(d.today_visits);
+    $('#stMalicious').textContent = fmtNum(d.malicious_48h);
+    $('#stBlocked').textContent = fmtNum(d.blocked);
+    $('#stMedia').textContent = fmtNum(d.media_count);
+    $('#kvTelegram').textContent = d.telegram_configured ? '已绑定 · TG 落盘 + VPS 中转' : '未绑定（媒体暂存服务器磁盘）';
+    $('#kvCache').textContent = (d.proxy_cache_mb || '64') + ' MB';
+    $('#kvFts').textContent = (d.fts_mode || 'LIKE').toUpperCase();
+    $('#kvMediaSize').textContent = fmtBytes(d.media_bytes);
+    $('#kv48h').textContent = fmtNum(d.visits_48h) + ' 次请求';
+    renderChart(d.chart || []);
+  } catch (e) { snack(e.message); }
+}
+function renderChart(chart) {
+  const wrap = $('#chartBars');
+  if (!chart.length) { wrap.innerHTML = ''; return; }
+  const max = Math.max(1, ...chart.map(c => c.visits));
+  wrap.innerHTML = chart.map(c => {
+    const h = Math.max(3, Math.round((c.visits / max) * 120));
+    return `<div class="chart-col" title="${esc(c.day)}：${fmtNum(c.visits)} 次访问"><div class="chart-bar" style="height:${h}px"></div><span>${esc(fmtDayShort(c.day))}</span></div>`;
+  }).join('');
+}
+
+/* ---------- 文章列表 ---------- */
+const postsState = { page: 1, perPage: 10, q: '', status: 'all', total: 0, pages: 1, timer: null };
+async function loadPosts(reset) {
+  if (reset) postsState.page = 1;
+  const params = new URLSearchParams({ q: postsState.q, status: postsState.status, page: String(postsState.page), per_page: String(postsState.perPage) });
+  try {
+    const d = await api('/api/admin/posts?' + params);
+    postsState.total = d.total;
+    postsState.pages = d.pages;
+    renderPostsTable(d.items);
+    $('#postsPageInfo').textContent = `第 ${d.page} / ${Math.max(1, d.pages)} 页 · 共 ${d.total} 篇`;
+    $('#postsPrev').disabled = d.page <= 1;
+    $('#postsNext').disabled = d.page >= d.pages;
+  } catch (e) { snack(e.message); }
+}
+function renderPostsTable(items) {
+  const tbody = $('#postsTbody');
+  if (!items.length) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--md-on-surface-variant)">${postsState.q ? '没有匹配的文章' : '还没有文章，点击右上角「写新文章」开始'}</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = items.map(p => `
+    <tr data-id="${p.id}">
+      <td><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div></td>
+      <td>${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
+      <td>${fmtNum(p.view_count)}</td>
+      <td>${esc(fmtDateTime(p.updated_at))}</td>
+      <td>
+        <button class="icon-btn small" data-action="edit" title="编辑" aria-label="编辑">${icon('edit', 'sm')}</button>
+        <button class="icon-btn small" data-action="toggle" title="${p.status === 'published' ? '转为草稿' : '发布'}" aria-label="${p.status === 'published' ? '转为草稿' : '发布'}">${icon(p.status === 'published' ? 'archive' : 'send', 'sm')}</button>
+        <button class="icon-btn small danger" data-action="delete" title="删除" aria-label="删除">${icon('trash', 'sm')}</button>
+      </td>
+    </tr>`).join('');
+}
+$('#postsTbody').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const tr = btn.closest('tr');
+  const id = Number(tr.dataset.id);
+  const action = btn.dataset.action;
+  if (action === 'edit') { openEditor(id); }
+  else if (action === 'toggle') {
+    try { const r = await api(`/api/admin/posts/${id}/toggle`, { method: 'POST' }); snack(r.status === 'published' ? '已发布' : '已转为草稿'); if (r.warning) snack(r.warning); loadPosts(false); }
+    catch (err) { snack(err.message); }
+  } else if (action === 'delete') {
+    const ok = await confirmDialog({ title: '删除文章', bodyHTML: '删除后无法恢复，确定继续？', confirmLabel: '删除', danger: true });
+    if (!ok) return;
+    try { await api(`/api/admin/posts/${id}`, { method: 'DELETE' }); snack('已删除'); loadPosts(false); }
+    catch (err) { snack(err.message); }
+  }
+});
+$('#postsSearch').addEventListener('input', (e) => {
+  clearTimeout(postsState.timer);
+  postsState.timer = setTimeout(() => { postsState.q = e.target.value.trim(); loadPosts(true); }, 200);
+});
+$$('.filter-chip[data-status]').forEach(btn => btn.addEventListener('click', () => {
+  postsState.status = btn.dataset.status;
+  $$('.filter-chip[data-status]').forEach(b => b.classList.toggle('active', b === btn));
+  loadPosts(true);
+}));
+$('#postsPrev').addEventListener('click', () => { if (postsState.page > 1) { postsState.page -= 1; loadPosts(false); } });
+$('#postsNext').addEventListener('click', () => { if (postsState.page < postsState.pages) { postsState.page += 1; loadPosts(false); } });
+$('#newPostBtn').addEventListener('click', () => openEditor(null));
+
+/* ---------- 编辑器 ---------- */
+const editorState = { postId: null, previewTimer: null };
+const editorBody = $('#editorBody');
+const editorTitle = $('#editorTitle');
+const editorSlug = $('#editorSlug');
+const editorPreview = $('#editorPreview');
+const wordCountEl = $('#editorWordCount');
+
+function updateWordCount() { wordCountEl.textContent = fmtNum(editorBody.value.replace(/\s+/g, '').length) + ' 字'; }
+function renderPreview() { editorPreview.innerHTML = MyBlogMarkdown.renderMarkdown(editorBody.value || ''); }
+editorBody.addEventListener('input', () => {
+  updateWordCount();
+  clearTimeout(editorState.previewTimer);
+  editorState.previewTimer = setTimeout(renderPreview, 280);
+});
+
+async function openEditor(postId) {
+  editorState.postId = postId;
+  activatePage('editor');
+  $('#editorStateChip').textContent = postId ? '编辑文章' : '新文章';
+  if (postId) {
+    try {
+      const p = await api(`/api/admin/posts/${postId}`);
+      editorTitle.value = p.title;
+      editorSlug.value = p.slug;
+      editorBody.value = p.content_md || '';
+    } catch (e) { snack(e.message); return; }
+  } else {
+    editorTitle.value = '';
+    editorSlug.value = '';
+    editorBody.value = '';
+  }
+  updateWordCount();
+  renderPreview();
+  setTimeout(() => editorTitle.focus(), 50);
+}
+$('#editorBackBtn').addEventListener('click', () => activatePage('posts'));
+
+async function savePost(status) {
+  const title = editorTitle.value.trim();
+  if (!title) { snack('请先填写标题'); editorTitle.focus(); return; }
+  const payload = {
+    title,
+    content_md: editorBody.value,
+    status,
+    slug: editorSlug.value.trim() || null,
+  };
+  try {
+    let r;
+    if (editorState.postId) r = await api(`/api/admin/posts/${editorState.postId}`, { method: 'PUT', body: payload });
+    else r = await api('/api/admin/posts', { method: 'POST', body: payload });
+    if (r.warning) snack(r.warning); else snack(status === 'published' ? '已发布' : '草稿已保存');
+    editorSlug.value = r.slug || editorSlug.value;
+    activatePage('posts');
+  } catch (e) { snack(e.message); }
+}
+$('#saveDraftBtn').addEventListener('click', () => savePost('draft'));
+$('#publishBtn').addEventListener('click', () => savePost('published'));
+
+$('#editorUploadBtn').addEventListener('click', () => $('#editorFileInput').click());
+$('#editorFileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('file', file);
+  snack('正在上传…');
+  try {
+    const r = await api('/api/admin/media', { method: 'POST', body: fd });
+    const insert = (file.type.startsWith('image/'))
+      ? `![${file.name}](${r.url})`
+      : `[${file.type.startsWith('video/') ? '视频' : '文件'}：${file.name}](${r.url})`;
+    insertAtCursor(editorBody, insert);
+    renderPreview();
+    updateWordCount();
+    if (r.warning) snack(r.warning); else snack(r.storage === 'telegram' ? '已上传到 Telegram 存储' : '已上传到服务器磁盘');
+  } catch (err) { snack(err.message); }
+  e.target.value = '';
+});
+function insertAtCursor(textarea, text) {
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? textarea.value.length;
+  textarea.value = textarea.value.slice(0, start) + text + textarea.value.slice(end);
+  textarea.selectionStart = textarea.selectionEnd = start + text.length;
+  textarea.focus();
+}
+
+/* ---------- 媒体库 ---------- */
+const mediaState = { page: 1 };
+async function loadMedia(page) {
+  mediaState.page = page || 1;
+  try {
+    const d = await api(`/api/admin/media?page=${mediaState.page}&per_page=60`);
+    $('#mediaCountChip').textContent = `共 ${fmtNum(d.total)} 个文件`;
+    $('#mediaPageInfo').textContent = d.total > 60 ? `第 ${d.page} 页` : '';
+    const grid = $('#mediaGrid');
+    if (!d.items.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>媒体库是空的</h3><p>上传的图片、视频与文件会出现在这里</p></div>`;
+      return;
+    }
+    grid.innerHTML = d.items.map(m => {
+      const isImage = (m.mime || '').startsWith('image/');
+      const thumb = isImage
+        ? `<img class="media-thumb-img" src="${esc(m.url)}" alt="${esc(m.filename)}" loading="lazy" style="width:100%;height:120px;object-fit:cover">`
+        : `<div class="media-thumb">${icon(m.mime.startsWith('video/') ? 'eye' : 'fileText', 'lg')}</div>`;
+      return `<div class="card media-item anim-fade-in" data-id="${m.id}">
+        ${thumb}
+        <div class="media-meta">
+          <div class="name" title="${esc(m.filename)}">${esc(m.filename)}</div>
+          <div class="sub"><span>${fmtBytes(m.size)}</span><span class="storage-tag ${m.storage === 'local' ? 'local' : ''}">${m.storage === 'telegram' ? 'TG' : '磁盘'}</span><button class="icon-btn small danger" data-media-delete aria-label="删除">${icon('trash', 'sm')}</button></div>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) { snack(e.message); }
+}
+$('#mediaUploadBtn').addEventListener('click', () => $('#mediaFileInput').click());
+$('#mediaFileInput').addEventListener('change', async (e) => {
+  const files = Array.from(e.target.files || []);
+  for (const file of files) {
+    const fd = new FormData();
+    fd.append('file', file);
+    snack(`正在上传 ${file.name}…`);
+    try {
+      const r = await api('/api/admin/media', { method: 'POST', body: fd });
+      if (r.warning) snack(r.warning);
+    } catch (err) { snack(`${file.name}：${err.message}`); }
+  }
+  e.target.value = '';
+  loadMedia(1);
+});
+$('#mediaGrid').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-media-delete]');
+  if (!btn) return;
+  const card = btn.closest('.media-item');
+  const id = card.dataset.id;
+  const ok = await confirmDialog({ title: '删除媒体', bodyHTML: '仅删除索引（Telegram 上已发送的文件仍保留在你的存储会话中）。确定？', confirmLabel: '删除', danger: true });
+  if (!ok) return;
+  try { await api(`/api/admin/media/${id}`, { method: 'DELETE' }); snack('已删除'); loadMedia(mediaState.page); }
+  catch (err) { snack(err.message); }
+});
+
+/* ---------- 访问与 IP ---------- */
+const visitsState = { page: 1, malicious: 0, pages: 1 };
+$$('.tab[data-ip-tab]').forEach(tab => tab.addEventListener('click', () => {
+  $$('.tab[data-ip-tab]').forEach(t => t.classList.toggle('active', t === tab));
+  $('#ipTabVisits').hidden = tab.dataset.ipTab !== 'visits';
+  $('#ipTabBlocks').hidden = tab.dataset.ipTab !== 'blocks';
+}));
+$('#visitsAllChip').addEventListener('click', () => { visitsState.malicious = 0; $('#visitsAllChip').classList.add('active'); $('#visitsMalChip').classList.remove('active'); loadVisits(1); });
+$('#visitsMalChip').addEventListener('click', () => { visitsState.malicious = 1; $('#visitsMalChip').classList.add('active'); $('#visitsAllChip').classList.remove('active'); loadVisits(1); });
+
+async function loadVisits(page) {
+  visitsState.page = page || 1;
+  try {
+    const d = await api(`/api/admin/visits?malicious=${visitsState.malicious}&page=${visitsState.page}&per_page=50`);
+    visitsState.pages = d.pages;
+    const tbody = $('#visitsTbody');
+    if (!d.items.length) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--md-on-surface-variant)">${visitsState.malicious ? '48h 内没有恶意请求记录' : '暂无访问记录'}</td></tr>`;
+    } else {
+      tbody.innerHTML = d.items.map(v => `
+        <tr>
+          <td class="mono">${esc(String(v.ts).replace('T', ' ').slice(5, 19))}</td>
+          <td class="mono">${esc(v.ip_mask)}</td>
+          <td><span class="chip outline" style="height:26px;font-size:11px">~${esc(v.ip_tag)}</span></td>
+          <td class="mono reason-cell" title="${esc(v.path)}${v.reasons ? ' · ' + esc(v.reasons) : ''}">${esc(v.path)}</td>
+          <td>${v.malicious ? `<span class="chip error">恶意 ${v.score}</span>` : `<span class="chip">正常 ${v.score}</span>`}</td>
+          <td><button class="btn btn-outlined btn-sm" data-ban="${v.id}">${icon('ban', 'sm')}封禁</button></td>
+        </tr>`).join('');
+    }
+    $('#visitsPageInfo').textContent = `第 ${d.page} / ${Math.max(1, d.pages)} 页 · 共 ${fmtNum(d.total)} 条（仅保留 48 小时）`;
+    $('#visitsPrev').disabled = d.page <= 1;
+    $('#visitsNext').disabled = d.page >= d.pages;
+  } catch (e) { snack(e.message); }
+}
+$('#visitsPrev').addEventListener('click', () => { if (visitsState.page > 1) loadVisits(visitsState.page - 1); });
+$('#visitsNext').addEventListener('click', () => { if (visitsState.page < visitsState.pages) loadVisits(visitsState.page + 1); });
+$('#visitsTbody').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-ban]');
+  if (!btn) return;
+  const id = Number(btn.dataset.ban);
+  const choice = await banDialog();
+  if (!choice) return;
+  try {
+    const r = await api(`/api/admin/visits/${id}/ban`, { method: 'POST', body: { scope: choice.scope, reason: choice.reason } });
+    snack(`已封禁 ${r.cidr}`);
+    if (r.self) snack('注意：你封禁的是自己当前的 IP，博客对你将返回 403（管理后台仍可通过管理域名访问并解封）');
+    loadBlocks();
+  } catch (err) { snack(err.message); }
+});
+function banDialog() {
+  return new Promise((resolve) => {
+    dialogResolver = resolve;
+    const box = openDialog(`
+      <h2>封禁该访客</h2>
+      <p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">管理员无法查看访客完整 IP，封禁由服务器直接按日志内的原始地址执行。</p>
+      <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
+        <label class="check"><input type="radio" name="banScope" value="ip" checked> 仅封禁该 IP（/32 · /128）</label>
+        <label class="check"><input type="radio" name="banScope" value="subnet"> 封禁所在网段（IPv4 /24 · IPv6 /48，用于清理僵尸网段）</label>
+      </div>
+      <div class="field" style="margin-top:14px">
+        <label for="banReasonInput">理由（可选）</label>
+        <div class="field-box"><input id="banReasonInput" type="text" placeholder="例如：恶意扫描后台路径" maxlength="200"></div>
+      </div>
+      <div class="dialog-actions">
+        <button class="btn btn-text" data-cancel>取消</button>
+        <button class="btn btn-danger" data-confirm>${icon('ban', 'sm')}确认封禁</button>
+      </div>`);
+    box.querySelector('[data-cancel]').addEventListener('click', () => closeDialog(null));
+    box.querySelector('[data-confirm]').addEventListener('click', () => {
+      const scope = box.querySelector('input[name=banScope]:checked').value;
+      const reason = box.querySelector('#banReasonInput').value.trim();
+      closeDialog({ scope, reason });
+    });
+  });
+}
+
+/* —— 封禁列表 —— */
+async function loadBlocks() {
+  try {
+    const d = await api('/api/admin/blocks');
+    $('#blocksCount').textContent = `${d.total} 条`;
+    const tbody = $('#blocksTbody');
+    if (!d.items.length) {
+      tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;padding:28px;color:var(--md-on-surface-variant)">暂无封禁记录</td></tr>';
+      return;
+    }
+    tbody.innerHTML = d.items.map(b => `
+      <tr><td class="mono">${esc(b.cidr)}</td><td class="reason-cell" title="${esc(b.reason)}">${esc(b.reason || '–')}</td><td class="mono">${esc(String(b.created_at).replace('T', ' ').slice(0, 16))}</td>
+      <td><button class="btn btn-text btn-sm" data-unban="${b.id}">解封</button></td></tr>`).join('');
+  } catch (e) { snack(e.message); }
+}
+$('#blockAddBtn').addEventListener('click', async () => {
+  const entry = $('#blockEntry').value.trim();
+  const reason = $('#blockReason').value.trim();
+  if (!entry) { snack('请输入 IP 或 CIDR'); return; }
+  try {
+    const r = await api('/api/admin/blocks', { method: 'POST', body: { entry, reason } });
+    snack(`已封禁 ${r.cidr}`);
+    if (r.self) snack('注意：该网段包含你当前的 IP，博客对你将返回 403（管理后台不受影响）');
+    $('#blockEntry').value = '';
+    $('#blockReason').value = '';
+    loadBlocks();
+  } catch (e) { snack(e.message); }
+});
+$('#blockBulkBtn').addEventListener('click', async () => {
+  const text = $('#blockBulkText').value.trim();
+  if (!text) { snack('请先粘贴要封禁的列表'); return; }
+  try {
+    const r = await api('/api/admin/blocks/bulk', { method: 'POST', body: { text, reason: '批量封禁' } });
+    snack(`新增封禁 ${r.added} 条${r.invalid.length ? `，${r.invalid.length} 行无法识别（已忽略）` : ''}`);
+    if (r.self) snack('注意：包含你当前的 IP 段，博客对你将返回 403（管理后台不受影响）');
+    $('#blockBulkText').value = '';
+    loadBlocks();
+  } catch (e) { snack(e.message); }
+});
+$('#blocksExportBtn').addEventListener('click', () => { window.location.href = '/api/admin/blocks/export'; });
+$('#blocksTbody').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-unban]');
+  if (!btn) return;
+  try { await api(`/api/admin/blocks/${btn.dataset.unban}`, { method: 'DELETE' }); snack('已解封'); loadBlocks(); }
+  catch (err) { snack(err.message); }
+});
+
+/* ---------- 账号管理 ---------- */
+const selectedAccounts = new Set();
+async function loadAccounts() {
+  selectedAccounts.clear();
+  updateBulkBar();
+  try {
+    const d = await api('/api/admin/accounts');
+    $('#accountsCount').textContent = String(d.items.length);
+    $('#accountsTbody').innerHTML = d.items.map(u => `
+      <tr>
+        <td><input type="checkbox" class="js-row-check" value="${u.id}" aria-label="选择 ${esc(u.username)}"></td>
+        <td><b>${esc(u.username)}</b></td>
+        <td><span class="role-pill ${u.role === 'admin' ? 'admin' : ''}">${u.role === 'admin' ? '完整管理员' : '编辑'}</span></td>
+        <td><span class="status-dot ${u.disabled ? 'off' : ''}">${u.disabled ? '已禁用' : '正常'}</span></td>
+        <td class="mono">${esc(String(u.created_at).replace('T', ' ').slice(0, 16))}</td>
+        <td>
+          <button class="icon-btn small" data-acc="toggle-disable" data-id="${u.id}" data-disabled="${u.disabled ? 1 : 0}" title="${u.disabled ? '启用' : '禁用'}">${icon(u.disabled ? 'checkCircle' : 'ban', 'sm')}</button>
+          <button class="icon-btn small" data-acc="reset" data-id="${u.id}" title="重置密码（自动生成）">${icon('key', 'sm')}</button>
+          <button class="icon-btn small danger" data-acc="delete" data-id="${u.id}" title="删除">${icon('trash', 'sm')}</button>
+        </td>
+      </tr>`).join('');
+    $('#accountsSelectAll').checked = false;
+  } catch (e) { snack(e.message); }
+}
+function updateBulkBar() {
+  $('#bulkCount').textContent = `已选 ${selectedAccounts.size} 项`;
+  $('#bulkBar').classList.toggle('show', selectedAccounts.size > 0);
+}
+$('#accountsTbody').addEventListener('change', (e) => {
+  const box = e.target.closest('.js-row-check');
+  if (!box) return;
+  const id = Number(box.value);
+  if (box.checked) selectedAccounts.add(id); else selectedAccounts.delete(id);
+  updateBulkBar();
+});
+$('#accountsSelectAll').addEventListener('change', (e) => {
+  $$('.js-row-check').forEach(box => {
+    box.checked = e.target.checked;
+    const id = Number(box.value);
+    if (e.target.checked) selectedAccounts.add(id); else selectedAccounts.delete(id);
+  });
+  updateBulkBar();
+});
+$('#bulkClearBtn').addEventListener('click', () => {
+  selectedAccounts.clear();
+  $$('.js-row-check').forEach(b => { b.checked = false; });
+  $('#accountsSelectAll').checked = false;
+  updateBulkBar();
+});
+$('#bulkApplyBtn').addEventListener('click', async () => {
+  const action = $('#bulkActionSelect').value;
+  if (!selectedAccounts.size) return;
+  if (action === 'delete') {
+    const ok = await confirmDialog({ title: '批量删除账号', bodyHTML: `即将删除选中的 ${selectedAccounts.size} 个账号，确定？`, confirmLabel: '删除', danger: true });
+    if (!ok) return;
+  }
+  try {
+    const r = await api('/api/admin/accounts/bulk-action', { method: 'POST', body: { ids: [...selectedAccounts], action } });
+    const failed = (r.results || []).filter(x => !x.ok);
+    const resetEntries = (r.results || []).filter(x => x.password).map(x => ({ username: x.username, password: x.password }));
+    if (resetEntries.length) showPasswordsDialog('已重置密码', resetEntries);
+    snack(failed.length ? `完成，其中 ${failed.length} 项失败：${failed.map(f => f.username).join('、')}` : '操作完成');
+    loadAccounts();
+  } catch (e) { snack(e.message); }
+});
+$('#accountsTbody').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-acc]');
+  if (!btn) return;
+  const id = Number(btn.dataset.id);
+  const action = btn.dataset.acc;
+  if (action === 'toggle-disable') {
+    const disable = btn.dataset.disabled !== '1';
+    try { await api(`/api/admin/accounts/${id}`, { method: 'PUT', body: { disabled: disable } }); snack(disable ? '已禁用' : '已启用'); loadAccounts(); }
+    catch (err) { snack(err.message); }
+  } else if (action === 'reset') {
+    try {
+      const r = await api('/api/admin/accounts/bulk-action', { method: 'POST', body: { ids: [id], action: 'reset_password' } });
+      const entry = (r.results || []).find(x => x.password);
+      if (entry) showPasswordsDialog('密码已重置', [entry]);
+      loadAccounts();
+    } catch (err) { snack(err.message); }
+  } else if (action === 'delete') {
+    const ok = await confirmDialog({ title: '删除账号', bodyHTML: '删除后该账号将无法登录，确定？', confirmLabel: '删除', danger: true });
+    if (!ok) return;
+    try { await api(`/api/admin/accounts/${id}`, { method: 'DELETE' }); snack('已删除'); loadAccounts(); }
+    catch (err) { snack(err.message); }
+  }
+});
+
+/* 单个新建 */
+$('#createAccountBtn').addEventListener('click', () => {
+  const box = openDialog(`
+    <h2>新建账号</h2>
+    <div class="field" style="margin-bottom:12px"><label for="naUser">用户名</label>
+      <div class="field-box"><input id="naUser" type="text" placeholder="2-32 位字母/数字/-_." maxlength="32" autocomplete="off"></div></div>
+    <div class="field" style="margin-bottom:12px"><label for="naPass">密码（留空则自动生成）</label>
+      <div class="field-box"><input id="naPass" type="text" placeholder="至少 8 位" autocomplete="off"></div></div>
+    <div class="field"><label for="naRole">角色</label>
+      <div class="field-box"><select id="naRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
+        <option value="editor">编辑（仅内容）</option>
+        <option value="admin">完整管理员</option>
+      </select></div></div>
+    <div class="dialog-actions">
+      <button class="btn btn-text" data-cancel>取消</button>
+      <button class="btn btn-filled" data-ok>创建</button>
+    </div>`);
+  box.querySelector('[data-cancel]').addEventListener('click', () => closeDialog(null));
+  box.querySelector('[data-ok]').addEventListener('click', async () => {
+    const username = box.querySelector('#naUser').value.trim();
+    const password = box.querySelector('#naPass').value;
+    const role = box.querySelector('#naRole').value;
+    try {
+      const r = await api('/api/admin/accounts', { method: 'POST', body: { username, password: password || null, role } });
+      closeDialog(true);
+      if (r.password) showPasswordsDialog('账号已创建', [{ username, password: r.password }]);
+      else snack('账号已创建');
+      loadAccounts();
+    } catch (e) { snack(e.message); }
+  });
+});
+
+/* 批量建号 */
+$('#bulkCreateBtn').addEventListener('click', () => {
+  const box = openDialog(`
+    <h2>批量建号</h2>
+    <p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">每行一个账号；格式：<code>用户名</code> 或 <code>用户名:密码</code>。密码留空时自动生成随机密码并在完成后统一展示。</p>
+    <textarea id="bulkUsersText" rows="9" spellcheck="false" style="width:100%;margin-top:12px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:12px 14px;background:var(--md-surface-container-low);outline:none;font-family:var(--mono);font-size:12px" placeholder="editor01&#10;editor02&#10;ops03:自定义密码123&#10;# 注释行忽略"></textarea>
+    <div class="field" style="margin-top:12px"><label for="bulkRole">角色</label>
+      <div class="field-box"><select id="bulkRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
+        <option value="editor">编辑（仅内容）</option>
+        <option value="admin">完整管理员</option>
+      </select></div></div>
+    <div class="dialog-actions">
+      <button class="btn btn-text" data-cancel>取消</button>
+      <button class="btn btn-filled" data-ok>批量创建</button>
+    </div>`);
+  box.querySelector('[data-cancel]').addEventListener('click', () => closeDialog(null));
+  box.querySelector('[data-ok]').addEventListener('click', async () => {
+    const text = box.querySelector('#bulkUsersText').value;
+    const role = box.querySelector('#bulkRole').value;
+    try {
+      const r = await api('/api/admin/accounts/bulk', { method: 'POST', body: { text, role } });
+      closeDialog(true);
+      if (r.created.length) showPasswordsDialog(`已创建 ${r.created.length} 个账号`, r.created);
+      snack(`创建 ${r.created.length} 个${r.skipped.length ? `，跳过已存在 ${r.skipped.length} 个` : ''}${r.invalid.length ? `，无效 ${r.invalid.length} 行` : ''}`);
+      loadAccounts();
+    } catch (e) { snack(e.message); }
+  });
+});
+
+/* ---------- 设置 ---------- */
+async function loadSettings() {
+  try {
+    const s = await api('/api/admin/settings');
+    $('#tgStatusText').textContent = s.telegram_configured ? `已绑定 ${s.telegram_bot_token_masked} · ${s.telegram_chat_id}` : '未绑定（媒体存储于服务器磁盘）';
+    $('#tgDot').className = 'dot ' + (s.telegram_configured ? 'ok' : 'bad');
+    $('#tgChatId').value = s.telegram_chat_id || '';
+    $('#tgToken').value = '';
+    $('#tgToken').placeholder = s.telegram_configured ? '已保存（输入新 Token 可更换）' : '123456:ABC-DEF…';
+    $('#proxyCacheMb').value = s.proxy_cache_mb;
+    $('#autoBackupSwitch').checked = !!s.auto_backup;
+    $('#autoBlockSwitch').checked = !!s.auto_block;
+    $('#siteTitle').value = s.site_title || '我的博客';
+    $('#infoBlogHost').textContent = s.blog_host || '（当前由安装脚本写入的域名生效）';
+    $('#infoAdminHost').textContent = s.admin_host || '（同上）';
+    $('#infoVersion').textContent = 'v' + '1.0.0';
+  } catch (e) { snack(e.message); }
+}
+$('#tgTokenToggle').addEventListener('click', () => {
+  const input = $('#tgToken');
+  input.type = input.type === 'password' ? 'text' : 'password';
+});
+$('#tgSaveBtn').addEventListener('click', async () => {
+  const token = $('#tgToken').value.trim();
+  const chatId = $('#tgChatId').value.trim();
+  const body = { telegram_chat_id: chatId };
+  if (token) body.telegram_bot_token = token;
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: Object.assign({ verify: true }, body) });
+    snack('Telegram 已保存并验证成功');
+    loadSettings();
+  } catch (e) {
+    if (String(e.message).includes('仍然保存')) {
+      const ok = await confirmDialog({ title: '无法连接 Telegram', bodyHTML: esc(e.message), confirmLabel: '仍然保存' });
+      if (ok) {
+        try { await api('/api/admin/settings', { method: 'PUT', body: Object.assign({ verify: false }, body) }); snack('已保存（未验证连接）'); loadSettings(); }
+        catch (e2) { snack(e2.message); }
+      }
+    } else snack(e.message);
+  }
+});
+$('#tgTestBtn').addEventListener('click', async () => {
+  const btn = $('#tgTestBtn');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/admin/settings/test-telegram', { method: 'POST' });
+    if (r.ok) snack(`连接正常：Bot @${r.bot_username || ''}${r.chat_title ? ' · 存储会话「' + r.chat_title + '」' : ''}`);
+    else snack(r.detail || '连接失败');
+  } catch (e) { snack(e.message); }
+  btn.disabled = false;
+});
+$('#generalSaveBtn').addEventListener('click', async () => {
+  try {
+    await api('/api/admin/settings', {
+      method: 'PUT',
+      body: {
+        proxy_cache_mb: Number($('#proxyCacheMb').value || 0),
+        auto_backup: $('#autoBackupSwitch').checked,
+        auto_block: $('#autoBlockSwitch').checked,
+        site_title: $('#siteTitle').value.trim() || '我的博客',
+      },
+    });
+    snack('已保存');
+  } catch (e) { snack(e.message); }
+});
+$('#backupDownloadBtn').addEventListener('click', () => { window.location.href = '/api/admin/backup/download'; });
+$('#backupTgBtn').addEventListener('click', async () => {
+  try { const r = await api('/api/admin/backup', { method: 'POST' }); snack(`已发送备份到 TG（${fmtBytes(r.bytes)}）`); }
+  catch (e) { snack(e.message); }
+});
+
+/* ---------- 启动：状态机 ---------- */
+hydrateIcons(document);
+theme.apply(theme.get());
+hydrateIcons(document);
+(async function boot() {
+  try {
+    const s = await api('/api/admin/status');
+    // “查看博客首页”：管理域名访问时跳到博客域名（否则就地 /）
+    const btn = $('#viewBlogBtn');
+    if (btn && s.blog_host) {
+      const scheme = (location.protocol === 'https:' || s.blog_host.endsWith('nip.io') || !s.blog_host.includes('local')) ? 'https' : 'http';
+      btn.href = location.host === s.blog_host ? '/' : `${scheme}://${s.blog_host}/`;
+    }
+    if (!s.setup_done) { enterSetup(); return; }
+    try {
+      const user = await api('/api/admin/me');
+      enterApp(user);
+    } catch (e) {
+      enterLogin();
+    }
+  } catch (e) {
+    showView('login');
+    snack('无法连接服务器：' + e.message);
+  }
+})();
