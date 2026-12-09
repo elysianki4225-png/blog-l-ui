@@ -257,8 +257,8 @@
    ============================================================ */
 .profile-editor { display: grid; grid-template-columns: 164px minmax(0, 1fr); gap: 22px; align-items: start; }
 .profile-avatar-col { display: flex; flex-direction: column; gap: 10px; align-items: center; }
-.profile-avatar-wrap { position: relative; width: 112px; height: 112px; border-radius: 50%; }
-.profile-avatar-wrap img { width: 112px; height: 112px; border-radius: 50%; object-fit: cover; display: block; background: var(--md-surface-container-high); border: 1px solid var(--md-outline-variant); }
+.profile-avatar-wrap { position: relative; width: 112px; height: 112px; border-radius: 30px; }
+.profile-avatar-wrap img { width: 112px; height: 112px; border-radius: 26px; object-fit: cover; display: block; background: var(--md-surface-container-high); border: 1px solid var(--md-outline-variant); }
 .profile-avatar-badge { position: absolute; right: -6px; bottom: -6px; width: 30px; height: 30px; border-radius: 50%; background: var(--md-primary); color: var(--md-on-primary); display: grid; place-items: center; border: 3px solid var(--md-surface-container-low); }
 .profile-avatar-actions { display: flex; flex-direction: column; gap: 6px; width: 100%; }
 .profile-avatar-actions .btn { width: 100%; justify-content: center; }
@@ -269,7 +269,8 @@
 @media (max-width: 720px) {
   .profile-editor { grid-template-columns: 1fr; gap: 16px; }
   .profile-avatar-col { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 14px; }
-  .profile-avatar-wrap, .profile-avatar-wrap img { width: 84px; height: 84px; border-radius: 50%; }
+  .profile-avatar-wrap { width: 84px; height: 84px; border-radius: 24px; }
+  .profile-avatar-wrap img { width: 84px; height: 84px; border-radius: 20px; }
   .profile-avatar-actions { width: auto; flex-direction: row; }
   .profile-avatar-actions .btn { width: auto; }
   .profile-avatar-col .field-hint { flex-basis: 100%; text-align: left !important; }
@@ -358,8 +359,8 @@
 }
 .frame-tile:hover { background: var(--md-surface-container); color: var(--md-on-surface); }
 .frame-tile.active { border-color: var(--md-primary); background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
-.frame-demo { width: 50px; height: 50px; display: grid; place-items: center; border-radius: 50%; }
-.frame-demo img { width: 50px; height: 50px; border-radius: 50%; object-fit: cover; display: block; background: var(--md-surface-container-high); }
+.frame-demo { width: 50px; height: 50px; display: grid; place-items: center; border-radius: 15px; }
+.frame-demo img { width: 50px; height: 50px; border-radius: 12px; object-fit: cover; display: block; background: var(--md-surface-container-high); }
 .frame-custom { margin-top: 14px; }
 .frame-custom-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .frame-custom-top > label { font-size: 13px; font-weight: 600; }
@@ -397,3 +398,13 @@
 }
 .frame-doc-note { font-weight: 600; color: var(--md-on-surface); margin-top: 12px !important; }
 
+
+/* ============================================================
+   后台 · 人机验证与风控卡片
+   ============================================================ */
+.ts-keys, .ts-nums { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 4px 0 10px; }
+.ts-subhead { margin: 22px 0 8px; font-size: 11.5px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: var(--md-on-surface-variant); }
+#tsCard .field-hint { margin-top: 4px; display: block; }
+@media (max-width: 720px) {
+  .ts-keys, .ts-nums { grid-template-columns: 1fr; }
+}

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import common, db, security
+from . import common, db, security, turnstile
 from .config import CONFIG, DEV_MODE
 from .telegram import TelegramClient, TelegramError
 
@@ -43,6 +43,13 @@ def _clear_attempts(ip: str) -> None:
     _login_attempts.pop(ip, None)
 
 
+def _fail_count(ip: str) -> int:
+    import time
+
+    now = time.time()
+    return len([t for t in _login_attempts.get(ip, []) if now - t < 300])
+
+
 class SetupPayload(BaseModel):
     username: str = Field(min_length=2, max_length=32)
     password: str = Field(min_length=common.MIN_PASSWORD_LEN, max_length=256)
@@ -52,6 +59,7 @@ class LoginPayload(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
     remember: bool = False  # “保持登录”：30 天免登录（cookie + 服务端会话同步 30 天）
+    turnstile_token: Optional[str] = Field(default=None, max_length=2048)
 
 
 _username_re = re.compile(r"^[A-Za-z0-9_.\-一-龥]{2,32}$")
@@ -96,6 +104,21 @@ async def login(payload: LoginPayload, request: Request, response: Response):
     ip = common.client_ip(request)
     if _rate_limited(ip):
         raise HTTPException(status_code=429, detail="尝试过于频繁，请 5 分钟后再试")
+
+    # 登录失败累计到阈值 → 必须过 Cloudflare Turnstile（可在后台关闭）
+    ts = turnstile.config()
+    if ts["enabled"] and ts["login"] and _fail_count(ip) >= ts["login_threshold"]:
+        ok_ts, ts_err = await turnstile.verify_token(payload.turnstile_token or "", ip)
+        if not ok_ts:
+            return JSONResponse(
+                status_code=428,
+                content={
+                    "detail": ts_err or "登录尝试较多，请先完成人机验证",
+                    "turnstile_required": True,
+                    "site_key": ts["site_key"],
+                },
+            )
+
     with db.connect() as conn:
         row = conn.execute(
             "SELECT id, username, password_hash, role, disabled FROM admin_users WHERE username = ?",
@@ -267,6 +290,17 @@ class SettingsPayload(BaseModel):
     author_avatar: Optional[str] = None
     author_frame: Optional[str] = None
     author_frame_css: Optional[str] = None
+    turnstile_enabled: Optional[bool] = None
+    turnstile_login: Optional[bool] = None
+    turnstile_blog_gate: Optional[bool] = None
+    turnstile_api_guard: Optional[bool] = None
+    turnstile_site_key: Optional[str] = None
+    turnstile_secret: Optional[str] = None
+    turnstile_secret_clear: Optional[bool] = None
+    turnstile_login_threshold: Optional[int] = None
+    turnstile_pass_minutes: Optional[int] = None
+    risk_scan_block: Optional[bool] = None
+    risk_preview_block: Optional[bool] = None
     media_storage: Optional[str] = None  # auto | telegram | local
     verify: bool = True  # 校验 token 是否可连接；失败时前端可带 verify=false 强制保存
 
@@ -279,6 +313,9 @@ async def get_settings(request: Request):
         "site_title", "setup_done", "media_storage",
         "author_name", "author_bio", "author_avatar",
         "author_frame", "author_frame_css",
+        "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
+        "turnstile_site_key", "turnstile_secret", "turnstile_login_threshold", "turnstile_pass_minutes",
+        "risk_scan_block", "risk_preview_block",
     ])
     return {
         "telegram_bot_token_masked": common.mask_token(s["tg_bot_token"]),
@@ -293,6 +330,17 @@ async def get_settings(request: Request):
         "author_avatar": s["author_avatar"] or "",
         "author_frame": s["author_frame"] or "none",
         "author_frame_css": s["author_frame_css"] or "",
+        "turnstile_enabled": s["turnstile_enabled"] == "1",
+        "turnstile_login": s["turnstile_login"] == "1",
+        "turnstile_blog_gate": s["turnstile_blog_gate"] == "1",
+        "turnstile_api_guard": s["turnstile_api_guard"] == "1",
+        "turnstile_site_key": s["turnstile_site_key"] or "",
+        "turnstile_secret_set": bool(s["turnstile_secret"]),
+        "turnstile_secret_masked": common.mask_token(s["turnstile_secret"] or ""),
+        "turnstile_login_threshold": int(s["turnstile_login_threshold"] or 3),
+        "turnstile_pass_minutes": int(s["turnstile_pass_minutes"] or 120),
+        "risk_scan_block": (s["risk_scan_block"] or "1") == "1",
+        "risk_preview_block": s["risk_preview_block"] == "1",
         "media_storage": s["media_storage"] or "auto",
         "blog_host": CONFIG.get("blog_host", ""),
         "admin_host": CONFIG.get("admin_host", ""),
@@ -343,6 +391,42 @@ async def put_settings(payload: SettingsPayload, request: Request):
         common.set_setting("author_frame", frame or "none")
     if payload.author_frame_css is not None:
         common.set_setting("author_frame_css", clean_frame_css(payload.author_frame_css))
+    # ---- Cloudflare Turnstile ----
+    if payload.turnstile_site_key is not None:
+        key = payload.turnstile_site_key.strip()[:100]
+        if key and not re.fullmatch(r"[A-Za-z0-9_-]{10,100}", key):
+            raise HTTPException(status_code=400, detail="Site Key 格式不对（应为 0x4AAAA… 这类字符）")
+        common.set_setting("turnstile_site_key", key)
+    if payload.turnstile_secret_clear:
+        common.set_setting("turnstile_secret", "")
+    if payload.turnstile_secret is not None:
+        secret = payload.turnstile_secret.strip()[:200]
+        if secret and not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", secret):
+            raise HTTPException(status_code=400, detail="Secret Key 格式不对（应为 0x4AAAA… 这类字符）")
+        if secret:
+            common.set_setting("turnstile_secret", secret)
+    for field, key in (
+        ("turnstile_enabled", "turnstile_enabled"),
+        ("turnstile_login", "turnstile_login"),
+        ("turnstile_blog_gate", "turnstile_blog_gate"),
+        ("turnstile_api_guard", "turnstile_api_guard"),
+        ("risk_scan_block", "risk_scan_block"),
+        ("risk_preview_block", "risk_preview_block"),
+    ):
+        value = getattr(payload, field)
+        if value is not None:
+            common.set_setting(key, "1" if value else "0")
+    if payload.turnstile_login_threshold is not None:
+        common.set_setting("turnstile_login_threshold", str(min(20, max(1, payload.turnstile_login_threshold))))
+    if payload.turnstile_pass_minutes is not None:
+        common.set_setting("turnstile_pass_minutes", str(min(1440, max(5, payload.turnstile_pass_minutes))))
+    if any(v is not None for v in (
+        payload.turnstile_enabled, payload.turnstile_login, payload.turnstile_blog_gate,
+        payload.turnstile_api_guard, payload.turnstile_site_key, payload.turnstile_secret,
+        payload.turnstile_secret_clear, payload.turnstile_login_threshold, payload.turnstile_pass_minutes,
+        payload.risk_scan_block, payload.risk_preview_block,
+    )):
+        turnstile.invalidate_cache()
     if payload.media_storage is not None:
         pref = payload.media_storage.strip().lower()
         if pref not in ("auto", "telegram", "local"):

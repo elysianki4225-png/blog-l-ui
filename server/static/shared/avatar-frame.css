@@ -9,7 +9,7 @@
 
 .avatar-frame-host {
   position: relative;
-  border-radius: 50%;
+  border-radius: 30px; /* 头像本体是圆角方形，框跟着走 */
   isolation: isolate; /* 让 aurora 的 z-index:-1 只退到自己内容后面 */
 }
 .avatar-frame-host::before,
@@ -17,7 +17,7 @@
   content: "";
   position: absolute;
   box-sizing: border-box;
-  border-radius: 50%;
+  border-radius: inherit;
   pointer-events: none;
   inset: 0;
 }
@@ -27,13 +27,16 @@
 /* —— 1. halo 流光环：一道绕着走的渐变高光 —— */
 .avatar-frame-host[data-avatar-frame="halo"]::before {
   inset: -4px;
+  padding: 3px; /* 挖空中间，只留 3px 的一圈 */
   background: conic-gradient(from 0deg,
     transparent 0 52%,
     color-mix(in srgb, var(--md-primary) 85%, #FFFFFF) 68%,
     #8AB4F8 78%,
     transparent 92%);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.6px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.6px));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
   animation: af-spin 6.5s linear infinite;
 }
 

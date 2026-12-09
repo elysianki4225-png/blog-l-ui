@@ -1,0 +1,159 @@
+/* ============================================================
+   Cloudflare Turnstile 前端：进站验证弹层 + 组件渲染
+   ------------------------------------------------------------
+   只在后台开启了「博客入口验证 / 接口高频挑战」时才出现；
+   验证通过后服务端会种一个签名 Cookie，N 分钟内不再打扰。
+   脚本从 Cloudflare 官方 CDN 加载（国内可访问；被墙时会给出可读错误）。
+   ============================================================ */
+(function () {
+  'use strict';
+
+  var SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  var loading = null;
+  var cfgCache = null;
+  var gateEl = null;
+  var widgetId = null;
+  var resolveGate = null;
+
+  function loadScript() {
+    if (window.turnstile) return Promise.resolve(window.turnstile);
+    if (loading) return loading;
+    loading = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = SCRIPT_SRC;
+      s.async = true;
+      s.defer = true;
+      s.onload = function () {
+        window.turnstile ? resolve(window.turnstile) : reject(new Error('验证组件没有正确加载'));
+      };
+      s.onerror = function () {
+        loading = null;
+        reject(new Error('连不上 Cloudflare 验证服务，请检查网络后重试'));
+      };
+      document.head.appendChild(s);
+    });
+    return loading;
+  }
+
+  function config() {
+    if (cfgCache) return Promise.resolve(cfgCache);
+    return fetch('/api/turnstile/config', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : { enabled: false }; })
+      .then(function (json) {
+        cfgCache = json || { enabled: false };
+        return cfgCache;
+      })
+      .catch(function () { return { enabled: false }; });
+  }
+
+  function currentTheme() {
+    var t = document.documentElement.getAttribute('data-theme');
+    if (t === 'dark') return 'dark';
+    if (t === 'light') return 'light';
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+
+  function buildGate() {
+    if (gateEl) return gateEl;
+    gateEl = document.createElement('div');
+    gateEl.className = 'ts-gate';
+    gateEl.hidden = true;
+    gateEl.innerHTML =
+      '<div class="ts-gate-card" role="dialog" aria-modal="true" aria-labelledby="tsGateTitle">' +
+        '<div class="ts-gate-badge" aria-hidden="true">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+            '<path d="M12 3l7 3v6c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/>' +
+          '</svg>' +
+        '</div>' +
+        '<h2 id="tsGateTitle">进站前先确认一下</h2>' +
+        '<p class="ts-gate-sub">为了挡住刷流量的脚本，先完成一次人机验证，之后 ' +
+          '<b class="ts-gate-minutes">120</b> 分钟内不再打扰。</p>' +
+        '<div class="ts-gate-widget"></div>' +
+        '<p class="ts-gate-err" hidden></p>' +
+        '<button type="button" class="ts-gate-retry" hidden>重新加载验证</button>' +
+      '</div>';
+    document.body.appendChild(gateEl);
+    return gateEl;
+  }
+
+  function renderWidget(container, siteKey, onToken, onError) {
+    return loadScript().then(function (ts) {
+      container.innerHTML = '';
+      widgetId = ts.render(container, {
+        sitekey: siteKey,
+        theme: currentTheme(),
+        language: 'zh-cn',
+        callback: function (token) { onToken(token); },
+        'error-callback': function (code) { if (onError) onError('验证组件出错（' + (code || 'unknown') + '），请重试'); },
+        'expired-callback': function () { if (onError) onError('验证已过期，请重新勾选'); },
+      });
+      return widgetId;
+    }).catch(function (err) {
+      if (onError) onError(err.message || '验证组件加载失败');
+      throw err;
+    });
+  }
+
+  function postVerify(token, purpose) {
+    return fetch('/api/turnstile/verify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: token, purpose: purpose || 'blog' }),
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) throw new Error((body && body.detail) || '验证失败，请重试');
+        return body;
+      });
+    });
+  }
+
+  function showGate(opts) {
+    opts = opts || {};
+    var el = buildGate();
+    var widget = el.querySelector('.ts-gate-widget');
+    var errEl = el.querySelector('.ts-gate-err');
+    var retryBtn = el.querySelector('.ts-gate-retry');
+    el.hidden = false;
+    document.body.classList.add('ts-gate-open');
+
+    return new Promise(function (resolve) {
+      resolveGate = resolve;
+      function fail(msg) {
+        errEl.textContent = msg;
+        errEl.hidden = false;
+        retryBtn.hidden = false;
+      }
+      function start(siteKey, minutes) {
+        if (minutes) el.querySelector('.ts-gate-minutes').textContent = String(minutes);
+        errEl.hidden = true;
+        retryBtn.hidden = true;
+        renderWidget(widget, siteKey, function (token) {
+          errEl.hidden = true;
+          postVerify(token, opts.purpose || 'blog')
+            .then(function () {
+              el.hidden = true;
+              document.body.classList.remove('ts-gate-open');
+              if (resolveGate) { resolveGate(true); resolveGate = null; }
+            })
+            .catch(function (err) { fail(err.message || '验证失败'); });
+        }, fail);
+      }
+
+      retryBtn.onclick = function () {
+        config().then(function (cfg) { start(opts.siteKey || cfg.site_key, cfg.pass_minutes); });
+      };
+
+      if (opts.siteKey) start(opts.siteKey, opts.passMinutes);
+      else config().then(function (cfg) { start(cfg.site_key, cfg.pass_minutes); });
+    });
+  }
+
+  window.TurnstileGate = {
+    config: config,
+    showGate: showGate,
+    renderWidget: renderWidget,
+    verify: postVerify,
+    isOpen: function () { return !!(gateEl && !gateEl.hidden); },
+  };
+})();

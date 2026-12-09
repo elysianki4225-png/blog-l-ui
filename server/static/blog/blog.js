@@ -49,12 +49,18 @@ function fmtDate(iso) {
 }
 async function api(path, options) {
   const res = await fetch(path, Object.assign({ credentials: 'same-origin' }, options));
+  let body = null;
+  try { body = await res.json(); } catch (e) { body = null; }
   if (!res.ok) {
-    let msg = '请求失败（' + res.status + '）';
-    try { const j = await res.json(); if (j && j.detail) msg = typeof j.detail === 'string' ? j.detail : msg; } catch (e) { /* 忽略 */ }
+    // 服务端要求人机验证（站点开了 Turnstile 入口验证 / 高频挑战）
+    if (body && body.turnstile_required && window.TurnstileGate) {
+      TurnstileGate.showGate({ siteKey: body.site_key }).then(() => location.reload());
+      throw new Error('请先完成人机验证');
+    }
+    const msg = (body && typeof body.detail === 'string') ? body.detail : '请求失败（' + res.status + '）';
     throw new Error(msg);
   }
-  return res.json();
+  return body;
 }
 let snackTimer = null;
 function snack(msg) {
@@ -71,10 +77,10 @@ function showView(view) { views.forEach((v) => { v.hidden = v !== view; }); }
 /* ---------- 站点信息 / 站长资料 ---------- */
 function applySiteInfo(s) {
   if (!s) return;
+  if (window.AvatarFrame) {
+    AvatarFrame.applyAll(document, (s.author && s.author.frame) || 'none');
+  }
   if (s.site_title) {
-    if (window.AvatarFrame) {
-      AvatarFrame.applyAll(document, (s.author && s.author.frame) || 'none');
-    }
     state.siteTitle = s.site_title;
     // 只有首页才用站点名做标题；阅读页 / 关于页有自己的标题，别被 60s 轮询覆盖
     if (!listView.hidden) document.title = state.siteTitle;
@@ -313,10 +319,23 @@ $('#backBtn').addEventListener('click', () => { location.hash = '#/'; });
 window.addEventListener('hashchange', route);
 
 /* ---------- 启动 ---------- */
+async function boot() {
+  // 站点开了「入口验证」且还没验证过 → 先弹出 Turnstile，过了再加载内容
+  try {
+    if (window.TurnstileGate) {
+      const cfg = await TurnstileGate.config();
+      if (cfg && cfg.enabled && cfg.blog_gate && !cfg.verified) {
+        await TurnstileGate.showGate({ siteKey: cfg.site_key, passMinutes: cfg.pass_minutes });
+      }
+    }
+  } catch (e) { /* 验证组件不可用时不阻塞阅读；服务端仍会兜底 */ }
+  loadStats();
+  route();
+  loadPosts(1);
+  setInterval(loadStats, 60000); // 每分钟静默刷新访问计数（单定时器，无泄漏）
+}
+
 hydrateIcons(document);
 if (theme && theme.init) theme.init(); // 主题由 shared/theme.js 自绘，这里只确保图标已就绪
 setText('footYear', String(new Date().getFullYear()));
-loadStats();
-route();
-loadPosts(1);
-setInterval(loadStats, 60000); // 每分钟静默刷新访问计数（单定时器，无泄漏）
+boot();

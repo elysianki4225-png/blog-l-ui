@@ -93,6 +93,8 @@
         <div class="field-box"><input id="loginPass" name="password" type="password" autocomplete="current-password" required></div>
       </div>
       <div class="field"><span class="field-error" id="loginError"></span></div>
+      <div class="login-ts" id="loginTs" hidden></div>
+      <p class="login-ts-hint" id="loginTsHint" hidden>登录尝试较多，请先完成人机验证</p>
       <label class="remember-row" for="rememberMe"><input type="checkbox" id="rememberMe" checked><span>保持登录（30 天内免登录）</span></label>
       <button type="submit" class="btn btn-filled"><span data-icon="logout" style="transform:rotate(180deg)"></span>登 录</button>
       <button type="button" class="btn btn-outlined passkey-login-btn" id="passkeyLoginBtn"><span data-icon="key"></span>使用安全密钥登录</button>
@@ -516,6 +518,70 @@
             </div>
           </div>
 
+          <div class="card panel" id="tsCard">
+            <h2><span data-icon="shield" data-icon-class="sm"></span>人机验证与风控</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">
+              Cloudflare Turnstile 是免费的「点一下就好」验证，不用做拼图。密钥在 Cloudflare 控制台
+              <b>Turnstile → Add widget</b> 里创建，域名填你的博客域名；没配好密钥时下面所有开关都会自动跳过，不会把站点锁死。
+            </p>
+
+            <div class="setting-row">
+              <div class="lbl"><b>启用 Turnstile</b><span>总开关；关闭后下面三项全部失效</span></div>
+              <label class="switch"><input type="checkbox" id="tsEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+
+            <div class="ts-keys">
+              <div class="field">
+                <label for="tsSiteKey">Site Key（公开）</label>
+                <div class="field-box"><input id="tsSiteKey" type="text" maxlength="100" autocomplete="off" spellcheck="false" placeholder="0x4AAAAAAA…"></div>
+              </div>
+              <div class="field">
+                <label for="tsSecret">Secret Key（保密）</label>
+                <div class="field-box"><input id="tsSecret" type="password" maxlength="200" autocomplete="new-password" spellcheck="false" placeholder="留空表示不修改"></div>
+                <span class="field-hint" id="tsSecretHint">还没设置</span>
+              </div>
+            </div>
+            <div class="editor-actions" style="margin:-6px 0 6px">
+              <button type="button" class="btn btn-text btn-sm" id="tsSecretClear"><span data-icon="close" data-icon-class="sm"></span>清除 Secret Key</button>
+            </div>
+
+            <div class="setting-row">
+              <div class="lbl"><b>后台登录保护</b><span>同一 IP 登录失败达到阈值后，必须过验证码才能继续登录</span></div>
+              <label class="switch"><input type="checkbox" id="tsLogin"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><b>博客入口验证</b><span>进站先验证，没验证拿不到文章接口数据；通过后默认 120 分钟免验证</span></div>
+              <label class="switch"><input type="checkbox" id="tsBlogGate"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><b>接口高频挑战</b><span>同一 IP 一分钟刷 40 次以上公开接口且没验证过 → 要求人机验证（防无脑调用）</span></div>
+              <label class="switch"><input type="checkbox" id="tsApiGuard"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+
+            <div class="ts-nums">
+              <div class="field">
+                <label for="tsThreshold">登录失败阈值（次）</label>
+                <div class="field-box"><input id="tsThreshold" type="number" min="1" max="20" step="1"></div>
+              </div>
+              <div class="field">
+                <label for="tsPassMinutes">验证有效期（分钟）</label>
+                <div class="field-box"><input id="tsPassMinutes" type="number" min="5" max="1440" step="5"></div>
+              </div>
+            </div>
+
+            <h3 class="ts-subhead">风控拦截（与 Turnstile 无关，独立生效）</h3>
+            <div class="setting-row">
+              <div class="lbl"><b>拦截扫描器</b><span>sqlmap / nuclei / nmap 这类明确自报家门的扫描器直接 403，并记进「访客日志」</span></div>
+              <label class="switch"><input type="checkbox" id="riskScanBlock"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><b>拦截微信 / QQ 链接预览抓取</b><span>只拦「没有 Cookie、没有 Accept-Language」的一次性预览抓取，正常微信/QQ 浏览器不受影响；拿不准就先关着</span></div>
+              <label class="switch"><input type="checkbox" id="riskPreviewBlock"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+
+            <div class="editor-actions"><button class="btn btn-filled" id="tsSaveBtn"><span data-icon="save"></span>保存验证与风控设置</button></div>
+          </div>
+
           <div class="card panel">
             <h2><span data-icon="lock" data-icon-class="sm"></span>修改我的密码</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">仅修改当前登录账号的密码；修改后其他设备 / 浏览器会自动退出，当前会话保留。忘记密码可在服务器执行 <code class="mono">l-ui</code> →「修改管理员密码」重置。</p>
@@ -593,6 +659,7 @@
 <script src="/static/shared/md.js"></script>
 <script src="/static/shared/geo-names.js"></script>
 <script src="/static/shared/avatar-frame.js"></script>
+<script src="/static/shared/turnstile.js"></script>
 <script src="/static/admin/admin.js"></script>
 </body>
 </html>

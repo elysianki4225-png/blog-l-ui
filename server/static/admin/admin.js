@@ -208,15 +208,49 @@ $('#setupForm').addEventListener('submit', async (e) => {
 });
 
 /* ---------- 登录 / 退出 ---------- */
+let loginTsToken = '';
+function showLoginTurnstile() {
+  const box = $('#loginTs');
+  const hint = $('#loginTsHint');
+  if (!box || !hint) return;
+  box.hidden = false;
+  hint.hidden = false;
+  hint.textContent = '登录尝试较多，请先完成人机验证';
+  if (!window.TurnstileGate) { hint.textContent = '人机验证组件没加载出来，刷新页面再试'; return; }
+  TurnstileGate.config().then((cfg) => {
+    if (!cfg || !cfg.site_key) { hint.textContent = '后台还没配置 Turnstile 密钥'; return; }
+    TurnstileGate.renderWidget(
+      box, cfg.site_key,
+      (token) => { loginTsToken = token; },
+      (msg) => { hint.textContent = msg; loginTsToken = ''; }
+    );
+  });
+}
+
 $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const errEl = $('#loginError');
   errEl.textContent = '';
   try {
-    const user = await api('/api/admin/login', { method: 'POST', body: { username: $('#loginUser').value.trim(), password: $('#loginPass').value, remember: !!$('#rememberMe').checked } });
+    const payload = {
+      username: $('#loginUser').value.trim(),
+      password: $('#loginPass').value,
+      remember: !!$('#rememberMe').checked,
+    };
+    if (loginTsToken) payload.turnstile_token = loginTsToken;
+    const user = await api('/api/admin/login', { method: 'POST', body: payload });
+    loginTsToken = '';
+    const box = $('#loginTs');
+    if (box) box.hidden = true;
+    const hint = $('#loginTsHint');
+    if (hint) hint.hidden = true;
     enterApp(user);
   } catch (err) {
     errEl.textContent = err.message;
+    if (err.status === 428) {
+      loginTsToken = '';
+      showLoginTurnstile();
+    }
   }
 });
 $('#logoutBtn').addEventListener('click', async () => {
@@ -751,6 +785,7 @@ async function loadSettings() {
     $('#infoBlogHost').textContent = s.blog_host || '（当前由安装脚本写入的域名生效）';
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
     $('#infoVersion').textContent = 'v' + '1.0.0';
+    fillTurnstileSettings(s);
     const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
   } catch (e) { snack(e.message); }
@@ -989,6 +1024,59 @@ $('#generalSaveBtn').addEventListener('click', async () => {
     snack('已保存');
   } catch (e) { snack(e.message); }
 });
+function fillTurnstileSettings(s) {
+  if (!$('#tsEnabled')) return;
+  $('#tsEnabled').checked = !!s.turnstile_enabled;
+  $('#tsLogin').checked = !!s.turnstile_login;
+  $('#tsBlogGate').checked = !!s.turnstile_blog_gate;
+  $('#tsApiGuard').checked = !!s.turnstile_api_guard;
+  $('#tsSiteKey').value = s.turnstile_site_key || '';
+  const secret = $('#tsSecret');
+  if (secret) secret.value = '';
+  const hint = $('#tsSecretHint');
+  if (hint) hint.textContent = s.turnstile_secret_set ? `已设置：${s.turnstile_secret_masked || '已保存'}` : '还没设置（留空保存会保持原样）';
+  $('#tsThreshold').value = s.turnstile_login_threshold || 3;
+  $('#tsPassMinutes').value = s.turnstile_pass_minutes || 120;
+  $('#riskScanBlock').checked = s.risk_scan_block !== false;
+  $('#riskPreviewBlock').checked = !!s.risk_preview_block;
+}
+
+async function saveTurnstileSettings() {
+  const btn = $('#tsSaveBtn');
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    const body = {
+      turnstile_enabled: $('#tsEnabled').checked,
+      turnstile_login: $('#tsLogin').checked,
+      turnstile_blog_gate: $('#tsBlogGate').checked,
+      turnstile_api_guard: $('#tsApiGuard').checked,
+      turnstile_site_key: $('#tsSiteKey').value.trim(),
+      turnstile_login_threshold: Number($('#tsThreshold').value) || 3,
+      turnstile_pass_minutes: Number($('#tsPassMinutes').value) || 120,
+      risk_scan_block: $('#riskScanBlock').checked,
+      risk_preview_block: $('#riskPreviewBlock').checked,
+    };
+    const secret = $('#tsSecret').value.trim();
+    if (secret) body.turnstile_secret = secret;
+    await api('/api/admin/settings', { method: 'PUT', body });
+    snack('验证与风控设置已保存');
+    loadSettings();
+  } catch (e) { snack(e.message); }
+  btn.disabled = false;
+}
+
+if ($('#tsSaveBtn')) $('#tsSaveBtn').addEventListener('click', saveTurnstileSettings);
+if ($('#tsSecretClear')) {
+  $('#tsSecretClear').addEventListener('click', async () => {
+    try {
+      await api('/api/admin/settings', { method: 'PUT', body: { turnstile_secret_clear: true } });
+      snack('Secret Key 已清除');
+      loadSettings();
+    } catch (e) { snack(e.message); }
+  });
+}
+
 /* ---------- 站长个人信息（博客侧边栏展示） ---------- */
 const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
 let profileAvatarUrl = '';
