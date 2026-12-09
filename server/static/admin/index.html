@@ -20,6 +20,7 @@
 </script>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 <link rel="stylesheet" href="/static/shared/m3.css">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css">
 <link rel="stylesheet" href="/static/admin/admin.css">
 </head>
 <body>
@@ -433,7 +434,7 @@
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">显示在博客首页侧边栏（手机端顶部）。不填头像时自动使用内置的插画占位头像。</p>
             <div class="profile-editor">
               <div class="profile-avatar-col">
-                <div class="profile-avatar-wrap">
+                <div class="profile-avatar-wrap avatar-frame-host" id="profileAvatarWrap" data-avatar-frame="none">
                   <img id="profileAvatarPreview" src="/static/shared/avatar-placeholder.jpg" alt="头像预览" width="112" height="112" decoding="async">
                   <div class="profile-avatar-badge" id="profileAvatarBadge" hidden><span data-icon="check" data-icon-class="sm"></span></div>
                 </div>
@@ -457,6 +458,47 @@
                 <div class="editor-actions" style="margin-top:0">
                   <button class="btn btn-filled" id="profileSaveBtn" type="button"><span data-icon="save"></span>保存个人信息</button>
                 </div>
+              </div>
+            </div>
+
+            <div class="frame-editor">
+              <div class="frame-editor-head">
+                <b>头像框</b>
+                <span class="field-hint">默认不加框，干干净净；也可以自己写 CSS 做一个别人没有的。</span>
+              </div>
+              <div class="frame-grid" id="frameGrid" role="radiogroup" aria-label="头像框"></div>
+              <div class="frame-custom" id="frameCustom" hidden>
+                <div class="frame-custom-top">
+                  <label for="frameCss">自定义头像框 CSS</label>
+                  <div class="frame-custom-tools">
+                    <button type="button" class="btn btn-text btn-sm" id="frameTplBtn"><span data-icon="fileText" data-icon-class="sm"></span>插入示例</button>
+                    <button type="button" class="btn btn-text btn-sm" id="frameClearBtn"><span data-icon="close" data-icon-class="sm"></span>清空</button>
+                  </div>
+                </div>
+                <textarea id="frameCss" rows="9" spellcheck="false" autocomplete="off" maxlength="4000"
+                  placeholder='.avatar-frame-host[data-avatar-frame="custom"]::before { ... }'></textarea>
+                <div class="frame-css-foot">
+                  <span class="field-hint" id="frameCssMsg">改完记得点下面的「保存个人信息」</span>
+                  <span class="field-hint" id="frameCssCount">0 / 4000</span>
+                </div>
+
+                <details class="frame-doc">
+                  <summary>怎么写自定义头像框？</summary>
+                  <div class="frame-doc-body">
+                    <p>头像框就是一串 <b>纯 CSS</b>，套在头像外面那一圈容器上。侧栏和「关于」页会同时生效。</p>
+                    <ul>
+                      <li><b>必须限定作用域</b>：选择器全部写在 <code>.avatar-frame-host[data-avatar-frame="custom"]</code> 里面，否则会被拒绝保存（防止误伤整站样式）。</li>
+                      <li><b>容器已经准备好了</b>：它是圆的（<code>border-radius: 50%</code>）、<code>position: relative</code>，并且 <code>::before</code> / <code>::after</code> 已经给了 <code>content: ""</code> 和 <code>position: absolute; inset: 0</code>，直接写样式就行。</li>
+                      <li><b>往外扩</b>用 <code>inset: -6px</code>（负值越大离头像越远），往里收就用正值。</li>
+                      <li><b>能用的颜色变量</b>：<code>var(--md-primary)</code>（当前主题主色，跟着配色和明暗自动变）、<code>var(--md-secondary)</code>、<code>var(--md-surface)</code>、<code>var(--md-on-surface)</code>。</li>
+                      <li><b>都支持</b>：<code>border</code>、<code>box-shadow</code>、<code>conic-gradient()</code>、<code>mask</code>、<code>filter</code>，以及 <code>@keyframes</code> + <code>animation</code>（会尊重系统的「减少动态效果」—— 想跟的话自己加 <code>@media (prefers-reduced-motion: reduce)</code>）。</li>
+                      <li><b>限制</b>：只能写 CSS（不能 JS / HTML），最多 4000 字符，不支持 <code>@import</code>。</li>
+                    </ul>
+                    <p class="frame-doc-note">示例：一条会转的渐变细环 + 外发光</p>
+                    <pre class="frame-doc-code" id="frameDocCode"></pre>
+                    <p class="field-hint">点右上角「插入示例」可以把这段塞进编辑器，再照着改。</p>
+                  </div>
+                </details>
               </div>
             </div>
           </div>
@@ -550,6 +592,7 @@
 <script src="/static/shared/theme.js"></script>
 <script src="/static/shared/md.js"></script>
 <script src="/static/shared/geo-names.js"></script>
+<script src="/static/shared/avatar-frame.js"></script>
 <script src="/static/admin/admin.js"></script>
 </body>
 </html>

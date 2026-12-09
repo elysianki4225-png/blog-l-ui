@@ -219,18 +219,53 @@ def _safe_avatar_url(url: str) -> bool:
     return url.startswith("/media/") or url.startswith("/static/") or url.startswith("http://") or url.startswith("https://")
 
 
+BUILTIN_FRAMES = {"none", "halo", "glow", "dashed", "sticker", "orbit", "aurora"}
+
+
+def _safe_frame_id(raw: str) -> str:
+    fid = (raw or "none").strip().lower()
+    if fid in BUILTIN_FRAMES or fid == "custom":
+        return fid
+    return "none"
+
+
+def _safe_frame_css(raw: str) -> str:
+    """公开输出前再兜底清洗一遍：只放行限定在头像框作用域里的纯 CSS。"""
+    css = (raw or "").strip()
+    if not css or len(css) > 4000:
+        return ""
+    if "</" in css or "@import" in css or "avatar-frame-host" not in css:
+        return ""
+    depth = 0
+    for ch in css:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return ""
+    return css if depth == 0 else ""
+
+
 def get_author_profile() -> dict:
     """站长资料：管理员在面板里设置；留空时回退到内置占位头像与默认文案。"""
-    cfg = common.get_settings_dict(["author_name", "author_bio", "author_avatar"])
+    cfg = common.get_settings_dict([
+        "author_name", "author_bio", "author_avatar", "author_frame", "author_frame_css",
+    ])
     name = (cfg["author_name"] or "").strip()
     bio = (cfg["author_bio"] or "").strip()
     avatar = (cfg["author_avatar"] or "").strip()
     if avatar and not _safe_avatar_url(avatar):
         avatar = ""
+    frame = _safe_frame_id(cfg["author_frame"])
+    frame_css = _safe_frame_css(cfg["author_frame_css"])
+    if frame == "custom" and not frame_css:
+        frame = "none"
     return {
         "name": name or DEFAULT_AUTHOR_NAME,
         "bio": bio or DEFAULT_AUTHOR_BIO,
         "avatar": avatar or DEFAULT_AUTHOR_AVATAR,
+        "frame": {"id": frame, "css": frame_css},
     }
 
 

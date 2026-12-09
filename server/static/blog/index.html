@@ -20,6 +20,7 @@
 </script>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 <link rel="stylesheet" href="/static/shared/m3.css">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css">
 <link rel="stylesheet" href="/static/blog/blog.css">
 </head>
 <body class="blog-body">
@@ -53,7 +54,7 @@
     </div>
 
     <div class="profile">
-      <div class="avatar-ring">
+      <div class="avatar-ring avatar-frame-host" id="authorAvatarWrap" data-avatar-frame="none">
         <img class="avatar" id="authorAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="104" height="104" decoding="async">
       </div>
       <h1 class="profile-name" id="authorName">站长</h1>
@@ -116,7 +117,9 @@
       </div>
       <div class="about-card glass">
         <div class="about-head">
-          <img class="about-avatar" id="aboutAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="96" height="96" decoding="async">
+          <span class="about-avatar-host avatar-frame-host" id="aboutAvatarWrap" data-avatar-frame="none">
+            <img class="about-avatar" id="aboutAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="88" height="88" decoding="async">
+          </span>
           <div class="about-head-text">
             <h3 id="aboutName">站长</h3>
             <p id="aboutBio">记录值得记录的事，也记录不想忘记的人。</p>
@@ -160,6 +163,7 @@
 <script src="/static/shared/icons.js"></script>
 <script src="/static/shared/theme.js"></script>
 <script src="/static/shared/md.js"></script>
+<script src="/static/shared/avatar-frame.js"></script>
 <script src="/static/blog/blog.js"></script>
 <script src="/static/blog/blocker-notice.js"></script>
 </body>

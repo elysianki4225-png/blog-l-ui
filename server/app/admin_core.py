@@ -214,6 +214,40 @@ async def dashboard(request: Request):
 
 
 # ---------- 站点 / Telegram 设置 ----------
+FRAME_ID_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+FRAME_CSS_MAX = 4000
+
+
+def clean_frame_css(css: str) -> str:
+    """清洗自定义头像框 CSS：只允许纯 CSS，必须限定在头像框作用域内。
+
+    前端还会再校验一次（为了即时提示），这里是真正的兜底：
+    长度上限、禁止 </、禁止 @import、花括号必须配平、必须自己限定作用域。
+    """
+    css = (css or "").strip()
+    if not css:
+        return ""
+    if len(css) > FRAME_CSS_MAX:
+        raise HTTPException(status_code=400, detail=f"自定义头像框 CSS 最多 {FRAME_CSS_MAX} 个字符")
+    if "</" in css:
+        raise HTTPException(status_code=400, detail="CSS 里不能出现「</」")
+    if "@import" in css:
+        raise HTTPException(status_code=400, detail="不支持 @import，请把样式直接写在下面")
+    depth = 0
+    for ch in css:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                raise HTTPException(status_code=400, detail="花括号不匹配：多了一个 }")
+    if depth != 0:
+        raise HTTPException(status_code=400, detail=f"花括号不匹配：还差 {depth} 个 }}")
+    if "avatar-frame-host" not in css:
+        raise HTTPException(status_code=400, detail='请把样式限定在 .avatar-frame-host[data-avatar-frame="custom"] 里，否则会影响整站')
+    return css
+
+
 def _safe_avatar_url(url: str) -> bool:
     """头像只允许本站媒体/静态路径或 http(s) 链接，避免 javascript: 之类的怪东西。"""
     if url.startswith("/media/") or url.startswith("/static/"):
@@ -231,6 +265,8 @@ class SettingsPayload(BaseModel):
     author_name: Optional[str] = None
     author_bio: Optional[str] = None
     author_avatar: Optional[str] = None
+    author_frame: Optional[str] = None
+    author_frame_css: Optional[str] = None
     media_storage: Optional[str] = None  # auto | telegram | local
     verify: bool = True  # 校验 token 是否可连接；失败时前端可带 verify=false 强制保存
 
@@ -242,6 +278,7 @@ async def get_settings(request: Request):
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
         "site_title", "setup_done", "media_storage",
         "author_name", "author_bio", "author_avatar",
+        "author_frame", "author_frame_css",
     ])
     return {
         "telegram_bot_token_masked": common.mask_token(s["tg_bot_token"]),
@@ -254,6 +291,8 @@ async def get_settings(request: Request):
         "author_name": s["author_name"] or "",
         "author_bio": s["author_bio"] or "",
         "author_avatar": s["author_avatar"] or "",
+        "author_frame": s["author_frame"] or "none",
+        "author_frame_css": s["author_frame_css"] or "",
         "media_storage": s["media_storage"] or "auto",
         "blog_host": CONFIG.get("blog_host", ""),
         "admin_host": CONFIG.get("admin_host", ""),
@@ -297,6 +336,13 @@ async def put_settings(payload: SettingsPayload, request: Request):
         if url and not _safe_avatar_url(url):
             raise HTTPException(status_code=400, detail="头像地址无效：请上传图片，或填写 /media/… 、/static/… 或 http(s) 链接")
         common.set_setting("author_avatar", url)
+    if payload.author_frame is not None:
+        frame = payload.author_frame.strip().lower()
+        if frame not in ("none", "custom") and not FRAME_ID_RE.match(frame):
+            raise HTTPException(status_code=400, detail="头像框 id 无效（只能是小写字母、数字、- 和 _）")
+        common.set_setting("author_frame", frame or "none")
+    if payload.author_frame_css is not None:
+        common.set_setting("author_frame_css", clean_frame_css(payload.author_frame_css))
     if payload.media_storage is not None:
         pref = payload.media_storage.strip().lower()
         if pref not in ("auto", "telegram", "local"):

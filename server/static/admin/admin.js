@@ -996,6 +996,11 @@ function applyProfileForm(s) {
   profileAvatarUrl = (s && s.author_avatar) || '';
   $('#profileName').value = (s && s.author_name) || '';
   $('#profileBio').value = (s && s.author_bio) || '';
+  profileFrame = (s && s.author_frame) || 'none';
+  profileFrameCss = (s && s.author_frame_css) || '';
+  if ($('#frameCss')) $('#frameCss').value = profileFrameCss;
+  if (window.AvatarFrame && profileFrameCss) AvatarFrame.installCustom(profileFrameCss);
+  syncFrameUI();
   const img = $('#profileAvatarPreview');
   img.onerror = () => { img.onerror = null; img.src = DEFAULT_AVATAR; };
   img.src = profileAvatarUrl || DEFAULT_AVATAR;
@@ -1007,6 +1012,110 @@ function updateBioCount() {
   $('#profileBioCount').textContent = `${n} / 300`;
 }
 $('#profileBio').addEventListener('input', updateBioCount);
+
+/* ---------- 头像框 ---------- */
+let profileFrame = 'none';
+let profileFrameCss = '';
+const FRAME_DOC_EXAMPLE =
+  '/* 会旋转的渐变细环 + 一圈淡淡的外描边 */\n' +
+  '.avatar-frame-host[data-avatar-frame="custom"]::before {\n' +
+  '  inset: -6px;\n' +
+  '  padding: 3px;\n' +
+  '  background: conic-gradient(from 0deg, transparent 38%, var(--md-primary) 68%, transparent 100%);\n' +
+  '  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.6px));\n' +
+  '  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.6px));\n' +
+  '  animation: my-frame-spin 7s linear infinite;\n' +
+  '}\n' +
+  '.avatar-frame-host[data-avatar-frame="custom"]::after {\n' +
+  '  inset: -12px;\n' +
+  '  border: 1px solid color-mix(in srgb, var(--md-primary) 30%, transparent);\n' +
+  '}\n' +
+  '@keyframes my-frame-spin { to { transform: rotate(360deg); } }';
+
+function buildFrameGrid() {
+  const grid = $('#frameGrid');
+  if (!grid || !window.AvatarFrame) return;
+  const tile = (id, name, hint) =>
+    `<button type="button" class="frame-tile" role="radio" aria-checked="false" data-frame-id="${id}" title="${hint}">
+       <span class="frame-demo avatar-frame-host" data-avatar-frame="${id}"><img src="${DEFAULT_AVATAR}" alt="" width="50" height="50" decoding="async"></span>
+       <span>${name}</span>
+     </button>`;
+  grid.innerHTML =
+    AvatarFrame.FRAMES.map((f) => tile(f.id, f.name, f.hint)).join('') +
+    tile('custom', '自定义', '自己写 CSS，做一个别人没有的');
+  grid.dataset.built = '1';
+  const docCode = $('#frameDocCode');
+  if (docCode) docCode.textContent = FRAME_DOC_EXAMPLE;
+}
+
+function syncFrameUI() {
+  const grid = $('#frameGrid');
+  if (!grid) return;
+  if (!grid.dataset.built) buildFrameGrid();
+  $$('#frameGrid .frame-tile').forEach((t) => {
+    const on = t.getAttribute('data-frame-id') === profileFrame;
+    t.classList.toggle('active', on);
+    t.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  const custom = $('#frameCustom');
+  if (custom) custom.hidden = profileFrame !== 'custom';
+  const host = $('#profileAvatarWrap');
+  if (host) {
+    if (profileFrame === 'custom') host.setAttribute('data-avatar-frame', 'custom');
+    else if (window.AvatarFrame) AvatarFrame.apply(host, profileFrame);
+  }
+  updateFrameCssState();
+}
+
+function updateFrameCssState() {
+  const ta = $('#frameCss');
+  if (!ta) return;
+  const css = ta.value;
+  const msg = $('#frameCssMsg');
+  const cnt = $('#frameCssCount');
+  if (cnt) cnt.textContent = `${css.length} / 4000`;
+  if (!window.AvatarFrame) return;
+  const v = AvatarFrame.validate(css);
+  if (!v.ok) {
+    ta.classList.add('bad');
+    msg.classList.add('bad');
+    msg.textContent = v.error;
+    return;
+  }
+  ta.classList.remove('bad');
+  msg.classList.remove('bad');
+  msg.textContent = v.empty ? '还没写内容；留空就等于无框' : '预览已更新 —— 记得点下面的「保存个人信息」';
+  if (profileFrame === 'custom') AvatarFrame.installCustom(css);
+}
+
+if ($('#frameGrid')) {
+  $('#frameGrid').addEventListener('click', (e) => {
+    const t = e.target.closest('.frame-tile');
+    if (!t) return;
+    profileFrame = t.getAttribute('data-frame-id') || 'none';
+    syncFrameUI();
+  });
+}
+if ($('#frameCss')) {
+  $('#frameCss').addEventListener('input', () => {
+    profileFrameCss = $('#frameCss').value;
+    updateFrameCssState();
+  });
+}
+if ($('#frameTplBtn')) {
+  $('#frameTplBtn').addEventListener('click', () => {
+    $('#frameCss').value = window.AvatarFrame ? AvatarFrame.TEMPLATE : FRAME_DOC_EXAMPLE;
+    profileFrame = 'custom';
+    syncFrameUI();
+    $('#frameCss').focus();
+  });
+}
+if ($('#frameClearBtn')) {
+  $('#frameClearBtn').addEventListener('click', () => {
+    $('#frameCss').value = '';
+    updateFrameCssState();
+  });
+}
 $('#profileAvatarFile').addEventListener('change', async (e) => {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
@@ -1039,7 +1148,10 @@ $('#profileAvatarFile').addEventListener('change', async (e) => {
 $('#profileAvatarReset').addEventListener('click', async () => {
   try {
     await api('/api/admin/settings', { method: 'PUT', body: { author_avatar: '' } });
-    applyProfileForm({ author_avatar: '', author_name: $('#profileName').value, author_bio: $('#profileBio').value });
+    applyProfileForm({
+      author_avatar: '', author_name: $('#profileName').value, author_bio: $('#profileBio').value,
+      author_frame: profileFrame, author_frame_css: profileFrameCss,
+    });
     snack('已恢复内置占位头像');
   } catch (e) { snack(e.message); }
 });
@@ -1047,14 +1159,21 @@ $('#profileSaveBtn').addEventListener('click', async () => {
   const btn = $('#profileSaveBtn');
   btn.disabled = true;
   try {
+    const css = $('#frameCss') ? $('#frameCss').value : '';
+    if (window.AvatarFrame) {
+      const v = AvatarFrame.validate(css);
+      if (!v.ok) { snack(v.error); return; }
+    }
     await api('/api/admin/settings', {
       method: 'PUT',
       body: {
         author_name: $('#profileName').value.trim(),
         author_bio: $('#profileBio').value.trim(),
+        author_frame: profileFrame,
+        author_frame_css: css,
       },
     });
-    snack('个人信息已保存');
+    snack('个人信息已保存，刷新博客即可看到新头像框');
   } catch (e) { snack(e.message); }
   btn.disabled = false;
 });

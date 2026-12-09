@@ -72,6 +72,9 @@ function showView(view) { views.forEach((v) => { v.hidden = v !== view; }); }
 function applySiteInfo(s) {
   if (!s) return;
   if (s.site_title) {
+    if (window.AvatarFrame) {
+      AvatarFrame.applyAll(document, (s.author && s.author.frame) || 'none');
+    }
     state.siteTitle = s.site_title;
     // 只有首页才用站点名做标题；阅读页 / 关于页有自己的标题，别被 60s 轮询覆盖
     if (!listView.hidden) document.title = state.siteTitle;

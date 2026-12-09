@@ -170,6 +170,7 @@ body {
 /* —— 关于 —— */
 .about-card { padding: 26px; border-radius: 28px; }
 .about-head { display: flex; align-items: center; gap: 18px; }
+.about-avatar-host { width: 88px; height: 88px; flex: none; display: grid; place-items: center; }
 .about-avatar {
   width: 88px; height: 88px; flex: none; border-radius: 50%; object-fit: cover;
   background: var(--md-surface-container-high);
