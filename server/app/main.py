@@ -3,6 +3,7 @@
 """
 from typing import Optional
 import asyncio
+import json
 import mimetypes
 import time
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from . import admin_core, admin_passkeys, admin_posts, admin_sec, admin_storage, common, db, geo, public, security
+from . import admin_core, admin_passkeys, admin_posts, admin_sec, admin_storage, common, db, geo, public, security, turnstile
 from .config import CONFIG, DATA_DIR, DEV_MODE
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -161,6 +162,187 @@ class VisitGuardMiddleware:
             pass  # 日志失败绝不影响博客可用性
 
 
+async def _send_json(send, status: int, payload: dict) -> None:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    await send({
+        "type": "http.response.start",
+        "status": status,
+        "headers": [
+            (b"content-type", b"application/json; charset=utf-8"),
+            (b"content-length", str(len(body)).encode()),
+            (b"cache-control", b"no-store"),
+        ],
+    })
+    await send({"type": "http.response.body", "body": body})
+
+
+async def _send_blocked(send) -> None:
+    body = BLOCKED_PAGE.encode("utf-8")
+    await send({
+        "type": "http.response.start",
+        "status": 403,
+        "headers": [(b"content-type", b"text/html; charset=utf-8"),
+                    (b"content-length", str(len(body)).encode()),
+                    (b"cache-control", b"no-store")],
+    })
+    await send({"type": "http.response.body", "body": body})
+
+
+_risk_cache = {"ts": 0.0, "cfg": None}
+
+
+def _risk_settings() -> dict:
+    """风控两个开关：5 秒缓存，避免每个请求都打库。默认拦扫描器、不拦预览。"""
+    now = time.time()
+    if _risk_cache["cfg"] is not None and now - _risk_cache["ts"] < 5:
+        return _risk_cache["cfg"]
+    vals = common.get_settings_dict(["risk_scan_block", "risk_preview_block"])
+    cfg = {
+        "scan": (vals["risk_scan_block"] or "1") == "1",
+        "preview": (vals["risk_preview_block"] or "0") == "1",
+    }
+    _risk_cache["cfg"] = cfg
+    _risk_cache["ts"] = now
+    return cfg
+
+
+def _log_blocked(ip: str, headers: dict, path: str, reason: str) -> None:
+    """被封的请求也写一条访客日志，方便在后台看见「为什么拦」。失败不影响响应。"""
+    try:
+        now = security.iso_now()
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO visit_log(ts, day, ip_raw, ip_mask, ip_tag, ua, path, score, malicious, reasons) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (now, security.today_str(), ip, security.mask_ip(ip), security.ip_tag(ip),
+                 (headers.get("user-agent", "") or "")[:200], path[:200], 8, 1, reason[:200]),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+class RiskGuardMiddleware:
+    """风控拦截：高精度识别扫描器 / 链接预览抓取，命中直接 403（两个开关都在后台）。"""
+
+    SKIP_PREFIXES = ("/static", "/media", "/favicon", "/healthz", "/robots", "/api/admin")
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        headers = {}
+        for k, v in scope.get("headers", []):
+            try:
+                headers[k.decode("latin-1").lower()] = v.decode("latin-1")
+            except Exception:
+                continue
+        if path.startswith(self.SKIP_PREFIXES) or _host_scope(headers.get("host", "")) == "admin":
+            await self.app(scope, receive, send)
+            return
+
+        cfg = _risk_settings()
+        reason = ""
+        if cfg["scan"]:
+            hit = security.detect_scanner(headers)
+            if hit:
+                reason = f"扫描器 UA：{hit}"
+        if not reason and cfg["preview"]:
+            hit = security.detect_preview(headers)
+            if hit:
+                reason = "微信/QQ 链接预览抓取" if hit == "tencent" else f"链接预览抓取：{hit}"
+        if not reason:
+            await self.app(scope, receive, send)
+            return
+
+        _log_blocked(_client_ip(scope, headers), headers, path, reason)
+        await _send_blocked(send)
+
+
+class TurnstileMiddleware:
+    """Turnstile 服务端把关：博客入口验证 + 公开接口高频挑战。
+
+    - 开了「博客入口验证」时，没验证过的浏览器拿到的是整页
+      「正在进行安全验证」（和 Cloudflare 那种拦截页一样），验证通过后自动跳回原地址；
+      直接打接口（/api/posts、/api/search）则返回 403 JSON，前端也能弹验证层。
+    - 「接口高频挑战」只针对公开接口：同 IP 一分钟超过阈值且没验证 → 要求人机验证。
+    - 后台域名、/api/admin 完全不拦，避免把管理员锁在外面。
+    """
+
+    GATED_PREFIXES = ("/api/posts", "/api/search")
+    SKIP_HTML_PREFIXES = ("/static", "/api", "/media", "/favicon", "/robots", "/healthz")
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        method = scope.get("method", "GET")
+        headers = {}
+        for k, v in scope.get("headers", []):
+            try:
+                headers[k.decode("latin-1").lower()] = v.decode("latin-1")
+            except Exception:
+                continue
+        if _host_scope(headers.get("host", "")) == "admin" or path.startswith("/api/admin"):
+            await self.app(scope, receive, send)
+            return
+
+        is_api = path.startswith(self.GATED_PREFIXES)
+        wants_html = (
+            method == "GET"
+            and not path.startswith(self.SKIP_HTML_PREFIXES)
+            and "text/html" in headers.get("accept", "")
+        )
+        if not (is_api or wants_html):
+            await self.app(scope, receive, send)
+            return
+
+        cfg = turnstile.config()
+        if not cfg["enabled"] or turnstile.has_blog_pass_cookie(headers.get("cookie", "")):
+            await self.app(scope, receive, send)
+            return
+
+        if cfg["blog_gate"]:
+            if is_api:
+                await _send_json(send, 403, turnstile.gate_body(cfg["site_key"]))
+                return
+            query = scope.get("query_string", b"").decode("latin-1")
+            next_url = path + (("?" + query) if query else "")
+            html = turnstile.render_gate(
+                cfg["site_key"],
+                common.get_setting("site_title", "我的博客"),
+                next_url,
+            )
+            body = html.encode("utf-8")
+            await send({
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [
+                    (b"content-type", b"text/html; charset=utf-8"),
+                    (b"content-length", str(len(body)).encode()),
+                    (b"cache-control", b"no-store"),
+                    (b"x-robots-tag", b"noindex, nofollow"),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        if is_api and cfg["api_guard"]:
+            ip = _client_ip(scope, headers)
+            if turnstile.api_rate_exceeded(ip, turnstile.DEFAULT_API_PER_MINUTE):
+                await _send_json(send, 403, turnstile.gate_body(cfg["site_key"]))
+                return
+        await self.app(scope, receive, send)
+
+
 def _client_ip(scope, headers: dict) -> str:
     peer = ""
     client = scope.get("client")
@@ -187,8 +369,11 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(VisitGuardMiddleware)
     app.add_middleware(CacheControlMiddleware)
+    app.add_middleware(TurnstileMiddleware)
+    app.add_middleware(RiskGuardMiddleware)
 
     app.include_router(public.router)
+    app.include_router(turnstile.router)
     app.include_router(admin_core.router, prefix="/api/admin")
     app.include_router(admin_posts.router, prefix="/api/admin")
     app.include_router(admin_sec.router, prefix="/api/admin")

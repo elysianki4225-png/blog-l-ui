@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="我的博客 —— 简单纯粹的个人博客，文章快速全文搜索">
-<meta name="theme-color" content="#6750A4" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
+<meta name="description" content="个人博客 · 文章全文搜索">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#202124" media="(prefers-color-scheme: dark)">
 <title>我的博客</title>
 <script>
 /* 首帧前先定主题（避免亮暗闪烁）：light / dark / system */
@@ -20,102 +20,151 @@
 </script>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 <link rel="stylesheet" href="/static/shared/m3.css">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css">
 <link rel="stylesheet" href="/static/blog/blog.css">
 </head>
-<body>
+<body class="blog-body">
 
-<header class="top-bar blog-top">
-  <a class="brand" href="#/" aria-label="我的博客首页">
-    <span class="logo" data-icon="edit" data-icon-class=""></span>
-    <span class="brand-name" id="brandName">我的博客</span>
+<!-- 手机端顶栏 -->
+<header class="m-topbar">
+  <button class="icon-btn" id="navOpen" aria-label="打开菜单" aria-controls="sidebar" aria-expanded="false"><span data-icon="menu"></span></button>
+  <a class="m-brand" href="#/">
+    <span class="logo" data-icon="edit"></span>
+    <span data-site-name>我的博客</span>
   </a>
-  <div class="spacer"></div>
-  <button class="icon-btn" id="themeToggle" data-theme-toggle aria-haspopup="menu" aria-expanded="false" aria-label="主题：跟随设备（点击切换）"><span id="themeIcon" data-theme-icon></span></button>
+  <span class="m-topbar-spacer"></span>
 </header>
 
-<main>
-  <!-- ============ 首页视图 ============ -->
-  <section id="viewHome">
-    <div class="hero anim-fade-up">
-      <h1 id="heroTitle">我的博客</h1>
-      <p class="hero-sub">记录值得记录的事</p>
-      <div class="search-bar card" role="search">
-        <span class="search-icon" data-icon="search"></span>
-        <input type="search" id="searchInput" placeholder="搜索文章标题或内容…" aria-label="搜索文章" autocomplete="off" spellcheck="false">
-        <button class="icon-btn" id="searchClear" aria-label="清空搜索" style="display:none"><span data-icon="close"></span></button>
+<!-- 主题：右上角按钮（与圆形扩散起点一致） -->
+<button class="theme-fab" id="themeToggle" data-theme-toggle aria-label="主题：跟随设备（点击切换）"><span id="themeIcon" data-theme-icon></span></button>
+
+<div class="nav-scrim" id="navScrim"></div>
+
+<div class="shell">
+  <!-- ============ 侧栏 ============ -->
+  <aside class="sidebar" id="sidebar" aria-label="站点信息与导航">
+    <div class="side-top">
+      <a class="side-brand" href="#/">
+        <span class="brand-logo"><span data-icon="edit"></span></span>
+        <span class="brand-text" data-site-name>我的博客</span>
+      </a>
+      <button class="theme-pill" type="button" data-theme-dialog aria-haspopup="dialog" title="主题与外观">
+        <span data-icon="palette" data-icon-class="sm"></span><span>主题</span>
+      </button>
+    </div>
+
+    <div class="profile">
+      <div class="avatar-ring avatar-frame-host" id="authorAvatarWrap" data-avatar-frame="none">
+        <img class="avatar" id="authorAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="104" height="104" decoding="async">
       </div>
-      <div class="search-meta" id="searchMeta"></div>
+      <h1 class="profile-name" id="authorName">站长</h1>
+      <p class="profile-bio" id="authorBio">记录值得记录的事，也记录不想忘记的人。</p>
     </div>
 
-    <div class="home-layout">
-      <div class="home-main">
-        <div class="post-grid" id="postGrid" aria-live="polite"></div>
-        <div class="list-status" id="listStatus"></div>
-        <div class="load-more-wrap">
-          <button class="btn btn-tonal" id="loadMoreBtn" style="display:none"><span data-icon="chevronDown"></span>加载更多</button>
+    <div class="side-stats">
+      <div class="stat"><b id="statPosts">–</b><span>文章</span></div>
+      <div class="stat"><b id="statTotal">–</b><span>总访问</span></div>
+      <div class="stat"><b id="statToday">–</b><span>今日</span></div>
+    </div>
+
+    <nav class="side-nav" aria-label="站点导航">
+      <button class="nav-item active" id="navHome" aria-current="page">
+        <span data-icon="home" data-icon-class="sm"></span><span class="nav-text">首页</span>
+        <b class="nav-badge" id="navPostCount">–</b>
+      </button>
+      <button class="nav-item" id="navSearch">
+        <span data-icon="search" data-icon-class="sm"></span><span class="nav-text">搜索</span>
+      </button>
+      <button class="nav-item" id="navAbout">
+        <span data-icon="user" data-icon-class="sm"></span><span class="nav-text">关于</span>
+      </button>
+    </nav>
+
+    <div class="side-foot" data-site-name>我的博客</div>
+  </aside>
+
+  <!-- ============ 主内容 ============ -->
+  <main class="main">
+    <!-- 首页 -->
+    <section id="viewHome">
+      <div class="page-head">
+        <h2 class="page-title"><span class="page-title-ic" data-icon="fileText"></span>文章</h2>
+        <p class="page-sub" id="pageSub">正在加载…</p>
+      </div>
+
+      <div class="search-wrap">
+        <div class="search-bar glass" role="search">
+          <span class="search-icon" data-icon="search"></span>
+          <input type="search" id="searchInput" placeholder="搜索文章标题或内容…" aria-label="搜索文章" autocomplete="off" spellcheck="false">
+          <button class="icon-btn" id="searchClear" aria-label="清空搜索" style="display:none"><span data-icon="close"></span></button>
         </div>
       </div>
-      <aside class="home-aside" aria-label="站点侧边栏">
-        <section class="card author-card" aria-label="站长资料">
-          <div class="author-cover" aria-hidden="true"><span class="author-glow"></span></div>
-          <div class="author-main">
-            <img class="author-avatar" id="authorAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="96" height="96" loading="lazy" decoding="async">
-            <div class="author-text">
-              <h2 class="author-name" id="authorName">站长</h2>
-              <p class="author-bio" id="authorBio">记录值得记录的事，也记录不想忘记的人。</p>
-            </div>
+
+      <div class="post-grid" id="postGrid" aria-live="polite"></div>
+      <div class="list-status" id="listStatus"></div>
+      <div class="pager" id="pager" hidden>
+        <button class="pager-btn" id="pagePrev" type="button" aria-label="上一页"><span data-icon="chevronLeft" data-icon-class="sm"></span></button>
+        <span class="pager-num" id="pageNum">1 / 1</span>
+        <button class="pager-btn" id="pageNext" type="button" aria-label="下一页"><span data-icon="chevronRight" data-icon-class="sm"></span></button>
+      </div>
+    </section>
+
+    <!-- 关于 -->
+    <section id="viewAbout" hidden>
+      <div class="page-head">
+        <h2 class="page-title"><span class="page-title-ic" data-icon="user"></span>关于</h2>
+        <p class="page-sub">站长与站点信息</p>
+      </div>
+      <div class="about-card glass">
+        <div class="about-head">
+          <span class="about-avatar-host avatar-frame-host" id="aboutAvatarWrap" data-avatar-frame="none">
+            <img class="about-avatar" id="aboutAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="88" height="88" decoding="async">
+          </span>
+          <div class="about-head-text">
+            <h3 id="aboutName">站长</h3>
+            <p id="aboutBio">记录值得记录的事，也记录不想忘记的人。</p>
           </div>
-        </section>
+        </div>
+        <div class="about-kv">
+          <div class="kv"><span>站点名称</span><b data-site-name>我的博客</b></div>
+          <div class="kv"><span>文章</span><b id="aboutPosts">–</b></div>
+          <div class="kv"><span>总访问</span><b id="aboutTotal">–</b></div>
+          <div class="kv"><span>今日访问</span><b id="aboutToday">–</b></div>
+        </div>
+      </div>
+    </section>
 
-        <div class="card side-card side-stats-card">
-          <h2 class="side-title"><span data-icon="chart" data-icon-class="sm"></span>站点统计</h2>
-          <div class="side-stats">
-            <div class="side-stat"><b id="statTotal">–</b><span>总访问量</span></div>
-            <div class="side-stat"><b id="statToday">–</b><span>今日访问</span></div>
-            <div class="side-stat"><b id="statPosts">–</b><span>文章总数</span></div>
+    <!-- 阅读 -->
+    <section id="viewReader" hidden>
+      <div class="reader-wrap anim-fade-in">
+        <button class="btn btn-text back-btn" id="backBtn"><span data-icon="arrowLeft"></span>返回</button>
+        <article class="reader card">
+          <h1 class="reader-title" id="readerTitle"></h1>
+          <div class="reader-meta">
+            <span><span data-icon="calendar" data-icon-class="sm"></span><span id="readerDate"></span></span>
+            <span><span data-icon="clock" data-icon-class="sm"></span><span id="readerTime"></span> 分钟阅读</span>
+            <span><span data-icon="eye" data-icon-class="sm"></span><span id="readerViews"></span> 次阅读</span>
           </div>
-        </div>
+          <div class="md-body" id="readerBody"></div>
+        </article>
+      </div>
+    </section>
 
-        <div class="card side-card side-about">
-          <h2 class="side-title"><span data-icon="edit" data-icon-class="sm"></span>关于本站</h2>
-          <p class="side-text">自部署的个人博客：Markdown 写作并自动渲染，自动 HTTPS 签发；图片/视频经 Telegram Bot 存储、由本站中转分发，不暴露第三方链接。</p>
-        </div>
+    <footer class="site-footer">
+      <span>© <span id="footYear">2026</span> <b data-site-name>我的博客</b></span>
+    </footer>
+  </main>
+</div>
 
-        <div class="card side-card side-tip">
-          <h2 class="side-title"><span data-icon="search" data-icon-class="sm"></span>搜索提示</h2>
-          <p class="side-text">支持<strong>中文全文搜索</strong>：3 个字及以上关键词走 FTS5 trigram 毫秒级返回，短词自动回退模糊匹配。</p>
-        </div>
-      </aside>
-    </div>
-  </section>
-
-  <!-- ============ 阅读视图 ============ -->
-  <section id="viewReader" hidden>
-    <div class="reader-wrap anim-fade-in">
-      <button class="btn btn-text back-btn" id="backBtn"><span data-icon="arrowLeft"></span>返回列表</button>
-      <article class="reader card">
-        <h1 class="reader-title" id="readerTitle"></h1>
-        <div class="reader-meta">
-          <span><span data-icon="calendar" data-icon-class="sm"></span><span id="readerDate"></span></span>
-          <span><span data-icon="clock" data-icon-class="sm"></span><span id="readerTime"></span> 分钟阅读</span>
-          <span><span data-icon="eye" data-icon-class="sm"></span><span id="readerViews"></span> 次阅读</span>
-        </div>
-        <div class="md-body" id="readerBody"></div>
-      </article>
-    </div>
-  </section>
-</main>
-
-<footer class="site-footer">
-  <div><b id="footSiteName">我的博客</b> · 简单纯粹的个人博客</div>
-  <div class="foot-note">自部署 · Markdown · 全文搜索 · 自动 HTTPS</div>
-</footer>
+<button class="to-top" id="toTop" aria-label="回到顶部" hidden><span data-icon="arrowUp"></span></button>
 
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
 
 <script src="/static/shared/icons.js"></script>
 <script src="/static/shared/theme.js"></script>
 <script src="/static/shared/md.js"></script>
+<script src="/static/shared/avatar-frame.js"></script>
+<script src="/static/shared/turnstile.js"></script>
 <script src="/static/blog/blog.js"></script>
 <script src="/static/blog/blocker-notice.js"></script>
 </body>

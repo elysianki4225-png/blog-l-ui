@@ -1,0 +1,227 @@
+"""Cloudflare Turnstile：可选的人机验证（不是 reCAPTCHA，国内可直连）
+
+三个开关，都要求先配好 Site Key / Secret Key：
+1) 后台登录保护：同一 IP 登录失败累计到阈值后，登录必须过验证码；
+2) 博客入口验证：没通过验证的访客拿不到文章接口数据（Cookie 签名，默认 120 分钟免验）；
+3) 接口高频挑战：同一 IP 每分钟刷公开接口超过阈值且没通过验证 → 要求验证。
+
+设计原则：默认全关；没配置密钥时一律跳过（fail-open），
+Cloudflare 连不上时给出可读错误而不是把博客锁死。
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import html as html_lib
+import json
+import time
+from pathlib import Path
+from typing import Optional
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from . import common
+from .config import get_secret_key
+
+router = APIRouter()
+
+VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+GATE_FILE = Path(__file__).resolve().parent.parent / "static" / "blog" / "gate.html"
+COOKIE_PREFIX = "myblog_ts_"
+COOKIE_BLOG = COOKIE_PREFIX + "blog"
+DEFAULT_PASS_MINUTES = 120
+DEFAULT_LOGIN_THRESHOLD = 3
+DEFAULT_API_PER_MINUTE = 40
+
+
+def _settings() -> dict:
+    return common.get_settings_dict([
+        "turnstile_enabled", "turnstile_site_key", "turnstile_secret",
+        "turnstile_login", "turnstile_login_threshold",
+        "turnstile_blog_gate", "turnstile_api_guard", "turnstile_pass_minutes",
+    ])
+
+
+def _int(value: str, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(str(value).strip())
+    except Exception:
+        return default
+    return max(lo, min(hi, n))
+
+
+def keys_configured() -> bool:
+    s = _settings()
+    return bool((s["turnstile_site_key"] or "").strip() and (s["turnstile_secret"] or "").strip())
+
+
+_cfg_cache = {"ts": 0.0, "cfg": None}
+
+
+def invalidate_cache() -> None:
+    _cfg_cache["ts"] = 0.0
+    _cfg_cache["cfg"] = None
+
+
+def config() -> dict:
+    """给前端用的公开配置（绝不包含 Secret Key）。5 秒缓存，避免每个请求都查库。"""
+    now = time.time()
+    if _cfg_cache["cfg"] is not None and now - _cfg_cache["ts"] < 5:
+        return _cfg_cache["cfg"]
+    s = _settings()
+    enabled = s["turnstile_enabled"] == "1" and keys_configured()
+    cfg = {
+        "enabled": enabled,
+        "configured": keys_configured(),
+        "site_key": (s["turnstile_site_key"] or "").strip(),
+        "blog_gate": enabled and s["turnstile_blog_gate"] == "1",
+        "api_guard": enabled and s["turnstile_api_guard"] == "1",
+        "login": enabled and s["turnstile_login"] == "1",
+        "login_threshold": _int(s["turnstile_login_threshold"], DEFAULT_LOGIN_THRESHOLD, 1, 20),
+        "pass_minutes": _int(s["turnstile_pass_minutes"], DEFAULT_PASS_MINUTES, 5, 1440),
+    }
+    _cfg_cache["cfg"] = cfg
+    _cfg_cache["ts"] = now
+    return cfg
+
+
+# ---------- 通过验证后的签名 Cookie ----------
+def _sig(exp: int) -> str:
+    msg = f"turnstile|{exp}".encode("utf-8")
+    return hmac.new(get_secret_key().encode("utf-8"), msg, hashlib.sha256).hexdigest()[:32]
+
+
+def issue_pass(minutes: int) -> str:
+    exp = int(time.time()) + max(1, minutes) * 60
+    return f"{exp}.{_sig(exp)}"
+
+
+def pass_valid(token: str) -> bool:
+    try:
+        exp_s, sig = (token or "").split(".", 1)
+        exp = int(exp_s)
+    except Exception:
+        return False
+    if exp < time.time():
+        return False
+    return hmac.compare_digest(sig, _sig(exp))
+
+
+def has_blog_pass(request: Request) -> bool:
+    return pass_valid(request.cookies.get(COOKIE_BLOG, ""))
+
+
+def cookie_value(cookie_header: str, name: str) -> str:
+    for part in (cookie_header or "").split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value
+    return ""
+
+
+def has_blog_pass_cookie(cookie_header: str) -> bool:
+    """ASGI 中间件里用：直接从 Cookie 头解析，不依赖 Request 对象。"""
+    return pass_valid(cookie_value(cookie_header, COOKIE_BLOG))
+
+
+# ---------- 服务端校验 ----------
+async def verify_token(token: str, ip: str = "") -> tuple[bool, str]:
+    secret = (_settings()["turnstile_secret"] or "").strip()
+    if not secret:
+        return False, "还没配置 Turnstile Secret Key"
+    token = (token or "").strip()
+    if not token:
+        return False, "请先完成人机验证"
+    if len(token) > 2048:
+        return False, "验证凭据异常"
+    data = {"secret": secret, "response": token}
+    if ip:
+        data["remoteip"] = ip
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(VERIFY_URL, data=data)
+            payload = resp.json()
+    except Exception:
+        return False, "连不上 Cloudflare 校验服务，请稍后再试"
+    if payload.get("success"):
+        return True, ""
+    codes = payload.get("error-codes") or []
+    if "timeout-or-duplicate" in codes:
+        return False, "验证已过期，请重新验证"
+    if "invalid-input-secret" in codes:
+        return False, "Secret Key 无效，请检查后台设置"
+    return False, "人机验证未通过，请重试"
+
+
+# ---------- 接口高频挑战 ----------
+_hits: dict[str, list[float]] = {}
+
+
+def api_rate_exceeded(ip: str, limit: int, window: float = 60.0) -> bool:
+    now = time.time()
+    bucket = [t for t in _hits.get(ip, ()) if now - t < window]
+    bucket.append(now)
+    _hits[ip] = bucket
+    # 顺手清掉过期严重的桶，避免内存无上限增长
+    if len(_hits) > 5000:
+        for k in [k for k, v in _hits.items() if not v or now - v[-1] > window * 5][:1000]:
+            _hits.pop(k, None)
+    return len(bucket) > limit
+
+
+def render_gate(site_key: str, site_name: str, next_url: str) -> str:
+    """渲染「正在进行安全验证」整页（和 Cloudflare 那样的拦截页体验）。"""
+    template = GATE_FILE.read_text(encoding="utf-8")
+    safe_next = json.dumps(next_url, ensure_ascii=False).replace("</", "<\\/")
+    return (
+        template
+        .replace("__SITE_NAME__", html_lib.escape(site_name or "我的博客"))
+        .replace("__SITE_KEY__", json.dumps(site_key or "", ensure_ascii=False))
+        .replace("__NEXT_URL__", safe_next)
+    )
+
+
+def gate_body(site_key: str = "") -> dict:
+    return {
+        "detail": "请先完成人机验证",
+        "turnstile_required": True,
+        "site_key": site_key,
+    }
+
+
+# ---------- 路由 ----------
+class VerifyPayload(BaseModel):
+    token: str = Field(default="", max_length=2048)
+    purpose: str = Field(default="blog", max_length=16)
+
+
+@router.get("/api/turnstile/config")
+async def public_config(request: Request):
+    cfg = config()
+    return {
+        "enabled": cfg["enabled"],
+        "configured": cfg["configured"],
+        "site_key": cfg["site_key"],
+        "blog_gate": cfg["blog_gate"],
+        "pass_minutes": cfg["pass_minutes"],
+        "verified": has_blog_pass(request),
+    }
+
+
+@router.post("/api/turnstile/verify")
+async def do_verify(payload: VerifyPayload, request: Request, response: Response):
+    cfg = config()
+    if not cfg["enabled"]:
+        return {"ok": True, "skipped": True}
+    ok, err = await verify_token(payload.token, common.client_ip(request))
+    if not ok:
+        raise HTTPException(status_code=403, detail=err)
+    minutes = cfg["pass_minutes"]
+    response.set_cookie(
+        COOKIE_BLOG, issue_pass(minutes),
+        max_age=minutes * 60, httponly=True, samesite="lax",
+        secure=common.session_cookie_secure(), path="/",
+    )
+    return {"ok": True, "pass_minutes": minutes}

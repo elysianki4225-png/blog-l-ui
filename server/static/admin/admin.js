@@ -208,15 +208,49 @@ $('#setupForm').addEventListener('submit', async (e) => {
 });
 
 /* ---------- 登录 / 退出 ---------- */
+let loginTsToken = '';
+function showLoginTurnstile() {
+  const box = $('#loginTs');
+  const hint = $('#loginTsHint');
+  if (!box || !hint) return;
+  box.hidden = false;
+  hint.hidden = false;
+  hint.textContent = '登录尝试较多，请先完成人机验证';
+  if (!window.TurnstileGate) { hint.textContent = '人机验证组件没加载出来，刷新页面再试'; return; }
+  TurnstileGate.config().then((cfg) => {
+    if (!cfg || !cfg.site_key) { hint.textContent = '后台还没配置 Turnstile 密钥'; return; }
+    TurnstileGate.renderWidget(
+      box, cfg.site_key,
+      (token) => { loginTsToken = token; },
+      (msg) => { hint.textContent = msg; loginTsToken = ''; }
+    );
+  });
+}
+
 $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const errEl = $('#loginError');
   errEl.textContent = '';
   try {
-    const user = await api('/api/admin/login', { method: 'POST', body: { username: $('#loginUser').value.trim(), password: $('#loginPass').value, remember: !!$('#rememberMe').checked } });
+    const payload = {
+      username: $('#loginUser').value.trim(),
+      password: $('#loginPass').value,
+      remember: !!$('#rememberMe').checked,
+    };
+    if (loginTsToken) payload.turnstile_token = loginTsToken;
+    const user = await api('/api/admin/login', { method: 'POST', body: payload });
+    loginTsToken = '';
+    const box = $('#loginTs');
+    if (box) box.hidden = true;
+    const hint = $('#loginTsHint');
+    if (hint) hint.hidden = true;
     enterApp(user);
   } catch (err) {
     errEl.textContent = err.message;
+    if (err.status === 428) {
+      loginTsToken = '';
+      showLoginTurnstile();
+    }
   }
 });
 $('#logoutBtn').addEventListener('click', async () => {
@@ -751,6 +785,7 @@ async function loadSettings() {
     $('#infoBlogHost').textContent = s.blog_host || '（当前由安装脚本写入的域名生效）';
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
     $('#infoVersion').textContent = 'v' + '1.0.0';
+    fillTurnstileSettings(s);
     const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
   } catch (e) { snack(e.message); }
@@ -989,6 +1024,59 @@ $('#generalSaveBtn').addEventListener('click', async () => {
     snack('已保存');
   } catch (e) { snack(e.message); }
 });
+function fillTurnstileSettings(s) {
+  if (!$('#tsEnabled')) return;
+  $('#tsEnabled').checked = !!s.turnstile_enabled;
+  $('#tsLogin').checked = !!s.turnstile_login;
+  $('#tsBlogGate').checked = !!s.turnstile_blog_gate;
+  $('#tsApiGuard').checked = !!s.turnstile_api_guard;
+  $('#tsSiteKey').value = s.turnstile_site_key || '';
+  const secret = $('#tsSecret');
+  if (secret) secret.value = '';
+  const hint = $('#tsSecretHint');
+  if (hint) hint.textContent = s.turnstile_secret_set ? `已设置：${s.turnstile_secret_masked || '已保存'}` : '还没设置（留空保存会保持原样）';
+  $('#tsThreshold').value = s.turnstile_login_threshold || 3;
+  $('#tsPassMinutes').value = s.turnstile_pass_minutes || 120;
+  $('#riskScanBlock').checked = s.risk_scan_block !== false;
+  $('#riskPreviewBlock').checked = !!s.risk_preview_block;
+}
+
+async function saveTurnstileSettings() {
+  const btn = $('#tsSaveBtn');
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    const body = {
+      turnstile_enabled: $('#tsEnabled').checked,
+      turnstile_login: $('#tsLogin').checked,
+      turnstile_blog_gate: $('#tsBlogGate').checked,
+      turnstile_api_guard: $('#tsApiGuard').checked,
+      turnstile_site_key: $('#tsSiteKey').value.trim(),
+      turnstile_login_threshold: Number($('#tsThreshold').value) || 3,
+      turnstile_pass_minutes: Number($('#tsPassMinutes').value) || 120,
+      risk_scan_block: $('#riskScanBlock').checked,
+      risk_preview_block: $('#riskPreviewBlock').checked,
+    };
+    const secret = $('#tsSecret').value.trim();
+    if (secret) body.turnstile_secret = secret;
+    await api('/api/admin/settings', { method: 'PUT', body });
+    snack('验证与风控设置已保存');
+    loadSettings();
+  } catch (e) { snack(e.message); }
+  btn.disabled = false;
+}
+
+if ($('#tsSaveBtn')) $('#tsSaveBtn').addEventListener('click', saveTurnstileSettings);
+if ($('#tsSecretClear')) {
+  $('#tsSecretClear').addEventListener('click', async () => {
+    try {
+      await api('/api/admin/settings', { method: 'PUT', body: { turnstile_secret_clear: true } });
+      snack('Secret Key 已清除');
+      loadSettings();
+    } catch (e) { snack(e.message); }
+  });
+}
+
 /* ---------- 站长个人信息（博客侧边栏展示） ---------- */
 const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
 let profileAvatarUrl = '';
@@ -996,6 +1084,11 @@ function applyProfileForm(s) {
   profileAvatarUrl = (s && s.author_avatar) || '';
   $('#profileName').value = (s && s.author_name) || '';
   $('#profileBio').value = (s && s.author_bio) || '';
+  profileFrame = (s && s.author_frame) || 'none';
+  profileFrameCss = (s && s.author_frame_css) || '';
+  if ($('#frameCss')) $('#frameCss').value = profileFrameCss;
+  if (window.AvatarFrame && profileFrameCss) AvatarFrame.installCustom(profileFrameCss);
+  syncFrameUI();
   const img = $('#profileAvatarPreview');
   img.onerror = () => { img.onerror = null; img.src = DEFAULT_AVATAR; };
   img.src = profileAvatarUrl || DEFAULT_AVATAR;
@@ -1007,6 +1100,110 @@ function updateBioCount() {
   $('#profileBioCount').textContent = `${n} / 300`;
 }
 $('#profileBio').addEventListener('input', updateBioCount);
+
+/* ---------- 头像框 ---------- */
+let profileFrame = 'none';
+let profileFrameCss = '';
+const FRAME_DOC_EXAMPLE =
+  '/* 会旋转的渐变细环 + 一圈淡淡的外描边 */\n' +
+  '.avatar-frame-host[data-avatar-frame="custom"]::before {\n' +
+  '  inset: -6px;\n' +
+  '  padding: 3px;\n' +
+  '  background: conic-gradient(from 0deg, transparent 38%, var(--md-primary) 68%, transparent 100%);\n' +
+  '  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.6px));\n' +
+  '  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.6px));\n' +
+  '  animation: my-frame-spin 7s linear infinite;\n' +
+  '}\n' +
+  '.avatar-frame-host[data-avatar-frame="custom"]::after {\n' +
+  '  inset: -12px;\n' +
+  '  border: 1px solid color-mix(in srgb, var(--md-primary) 30%, transparent);\n' +
+  '}\n' +
+  '@keyframes my-frame-spin { to { transform: rotate(360deg); } }';
+
+function buildFrameGrid() {
+  const grid = $('#frameGrid');
+  if (!grid || !window.AvatarFrame) return;
+  const tile = (id, name, hint) =>
+    `<button type="button" class="frame-tile" role="radio" aria-checked="false" data-frame-id="${id}" title="${hint}">
+       <span class="frame-demo avatar-frame-host" data-avatar-frame="${id}"><img src="${DEFAULT_AVATAR}" alt="" width="50" height="50" decoding="async"></span>
+       <span>${name}</span>
+     </button>`;
+  grid.innerHTML =
+    AvatarFrame.FRAMES.map((f) => tile(f.id, f.name, f.hint)).join('') +
+    tile('custom', '自定义', '自己写 CSS，做一个别人没有的');
+  grid.dataset.built = '1';
+  const docCode = $('#frameDocCode');
+  if (docCode) docCode.textContent = FRAME_DOC_EXAMPLE;
+}
+
+function syncFrameUI() {
+  const grid = $('#frameGrid');
+  if (!grid) return;
+  if (!grid.dataset.built) buildFrameGrid();
+  $$('#frameGrid .frame-tile').forEach((t) => {
+    const on = t.getAttribute('data-frame-id') === profileFrame;
+    t.classList.toggle('active', on);
+    t.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  const custom = $('#frameCustom');
+  if (custom) custom.hidden = profileFrame !== 'custom';
+  const host = $('#profileAvatarWrap');
+  if (host) {
+    if (profileFrame === 'custom') host.setAttribute('data-avatar-frame', 'custom');
+    else if (window.AvatarFrame) AvatarFrame.apply(host, profileFrame);
+  }
+  updateFrameCssState();
+}
+
+function updateFrameCssState() {
+  const ta = $('#frameCss');
+  if (!ta) return;
+  const css = ta.value;
+  const msg = $('#frameCssMsg');
+  const cnt = $('#frameCssCount');
+  if (cnt) cnt.textContent = `${css.length} / 4000`;
+  if (!window.AvatarFrame) return;
+  const v = AvatarFrame.validate(css);
+  if (!v.ok) {
+    ta.classList.add('bad');
+    msg.classList.add('bad');
+    msg.textContent = v.error;
+    return;
+  }
+  ta.classList.remove('bad');
+  msg.classList.remove('bad');
+  msg.textContent = v.empty ? '还没写内容；留空就等于无框' : '预览已更新 —— 记得点下面的「保存个人信息」';
+  if (profileFrame === 'custom') AvatarFrame.installCustom(css);
+}
+
+if ($('#frameGrid')) {
+  $('#frameGrid').addEventListener('click', (e) => {
+    const t = e.target.closest('.frame-tile');
+    if (!t) return;
+    profileFrame = t.getAttribute('data-frame-id') || 'none';
+    syncFrameUI();
+  });
+}
+if ($('#frameCss')) {
+  $('#frameCss').addEventListener('input', () => {
+    profileFrameCss = $('#frameCss').value;
+    updateFrameCssState();
+  });
+}
+if ($('#frameTplBtn')) {
+  $('#frameTplBtn').addEventListener('click', () => {
+    $('#frameCss').value = window.AvatarFrame ? AvatarFrame.TEMPLATE : FRAME_DOC_EXAMPLE;
+    profileFrame = 'custom';
+    syncFrameUI();
+    $('#frameCss').focus();
+  });
+}
+if ($('#frameClearBtn')) {
+  $('#frameClearBtn').addEventListener('click', () => {
+    $('#frameCss').value = '';
+    updateFrameCssState();
+  });
+}
 $('#profileAvatarFile').addEventListener('change', async (e) => {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
@@ -1039,7 +1236,10 @@ $('#profileAvatarFile').addEventListener('change', async (e) => {
 $('#profileAvatarReset').addEventListener('click', async () => {
   try {
     await api('/api/admin/settings', { method: 'PUT', body: { author_avatar: '' } });
-    applyProfileForm({ author_avatar: '', author_name: $('#profileName').value, author_bio: $('#profileBio').value });
+    applyProfileForm({
+      author_avatar: '', author_name: $('#profileName').value, author_bio: $('#profileBio').value,
+      author_frame: profileFrame, author_frame_css: profileFrameCss,
+    });
     snack('已恢复内置占位头像');
   } catch (e) { snack(e.message); }
 });
@@ -1047,14 +1247,21 @@ $('#profileSaveBtn').addEventListener('click', async () => {
   const btn = $('#profileSaveBtn');
   btn.disabled = true;
   try {
+    const css = $('#frameCss') ? $('#frameCss').value : '';
+    if (window.AvatarFrame) {
+      const v = AvatarFrame.validate(css);
+      if (!v.ok) { snack(v.error); return; }
+    }
     await api('/api/admin/settings', {
       method: 'PUT',
       body: {
         author_name: $('#profileName').value.trim(),
         author_bio: $('#profileBio').value.trim(),
+        author_frame: profileFrame,
+        author_frame_css: css,
       },
     });
-    snack('个人信息已保存');
+    snack('个人信息已保存，刷新博客即可看到新头像框');
   } catch (e) { snack(e.message); }
   btn.disabled = false;
 });

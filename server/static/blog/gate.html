@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-palette="ocean">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>正在进行安全验证</title>
+<style>
+  :root {
+    --bg: #F8FAFD;
+    --card: #FFFFFF;
+    --text: #1F1F1F;
+    --sub: #5F6368;
+    --line: rgba(60, 64, 67, .12);
+    --primary: #1A73E8;
+    --err: #D93025;
+    --shadow: 0 20px 60px rgba(26, 115, 232, .10), 0 2px 8px rgba(32, 33, 36, .05);
+  }
+  html[data-palette="purple"] { --primary: #7B3FE4; }
+  html[data-palette="green"] { --primary: #1E8E3E; }
+  html[data-palette="amber"] { --primary: #B06000; }
+  html[data-palette="crimson"] { --primary: #C5221F; }
+  html[data-palette="teal"] { --primary: #00796B; }
+  html[data-theme="dark"] {
+    --bg: #141518;
+    --card: #1F2024;
+    --text: #E8EAED;
+    --sub: #9AA0A6;
+    --line: rgba(232, 234, 237, .12);
+    --primary: #8AB4F8;
+    --err: #F28B82;
+    --shadow: 0 20px 60px rgba(0, 0, 0, .45);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 24px; gap: 18px;
+    background-image: radial-gradient(900px 480px at 50% -10%, color-mix(in srgb, var(--primary) 9%, transparent), transparent 70%);
+  }
+  .card {
+    width: min(560px, 100%); padding: 38px 34px 30px; border-radius: 22px;
+    background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .brand { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 600; color: var(--sub); margin-bottom: 22px; }
+  .brand svg { width: 18px; height: 18px; color: var(--primary); }
+  h1 { margin: 0 0 10px; font-size: 22px; font-weight: 700; letter-spacing: .2px; }
+  .sub { margin: 0 0 24px; font-size: 14px; line-height: 1.8; color: var(--sub); }
+  .ts-box { min-height: 70px; display: flex; justify-content: flex-start; }
+  .msg { margin: 8px 0 0; font-size: 13px; line-height: 1.7; color: var(--err); }
+  .retry {
+    margin-top: 12px; border: 1px solid var(--line); background: transparent; color: var(--primary);
+    font-size: 13px; font-weight: 600; padding: 9px 16px; border-radius: 999px; cursor: pointer;
+  }
+  .retry:hover { background: color-mix(in srgb, var(--primary) 8%, transparent); }
+  .foot { margin: 0; font-size: 12px; color: var(--sub); text-align: center; line-height: 1.7; }
+  [hidden] { display: none !important; }
+  @media (max-width: 520px) {
+    .card { padding: 28px 22px 24px; border-radius: 18px; }
+    h1 { font-size: 19px; }
+  }
+</style>
+<script>
+  /* 提前套用站长选的明暗与配色，避免验证页闪白 */
+  (function () {
+    try {
+      var mode = localStorage.getItem('myblog-theme-mode') || 'system';
+      var dark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      var palette = localStorage.getItem('myblog-palette');
+      if (palette) document.documentElement.setAttribute('data-palette', palette);
+    } catch (e) { /* 忽略 */ }
+  })();
+</script>
+</head>
+<body>
+<main class="card" role="main">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 3l7 3v6c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/>
+    </svg>
+    <span>__SITE_NAME__</span>
+  </div>
+
+  <h1>正在进行安全验证</h1>
+  <p class="sub">本站使用安全服务防护恶意自动程序。在验证您不是自动程序期间，将显示此页面。</p>
+
+  <div class="ts-box" id="tsBox"></div>
+  <p class="msg" id="tsMsg" hidden></p>
+  <button class="retry" id="tsRetry" type="button" hidden>重新验证</button>
+</main>
+<p class="foot">验证通过后会自动进入本站 · 不会收集你的隐私数据</p>
+
+<script>
+(function () {
+  'use strict';
+  var SITE_KEY = __SITE_KEY__;
+  var NEXT = __NEXT_URL__;
+  var box = document.getElementById('tsBox');
+  var msg = document.getElementById('tsMsg');
+  var retry = document.getElementById('tsRetry');
+  var scriptPromise = null;
+
+  function showMsg(text) {
+    msg.textContent = text;
+    msg.hidden = false;
+    retry.hidden = false;
+  }
+
+  function loadScript() {
+    if (window.turnstile) return Promise.resolve(window.turnstile);
+    if (scriptPromise) return scriptPromise;
+    scriptPromise = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      s.async = true;
+      s.defer = true;
+      s.onload = function () { window.turnstile ? resolve(window.turnstile) : reject(new Error('验证组件加载异常')); };
+      s.onerror = function () { scriptPromise = null; reject(new Error('验证组件加载失败，请检查网络后重试')); };
+      document.head.appendChild(s);
+    });
+    return scriptPromise;
+  }
+
+  function verify(token) {
+    msg.hidden = true;
+    retry.hidden = true;
+    fetch('/api/turnstile/verify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: token, purpose: 'blog' })
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) throw new Error(body && body.detail ? body.detail : '验证没有通过，请重试');
+        location.replace(NEXT);
+      });
+    }).catch(function (err) { showMsg(err.message || '验证失败，请重试'); });
+  }
+
+  function start() {
+    loadScript().then(function (ts) {
+      box.innerHTML = '';
+      ts.render(box, {
+        sitekey: SITE_KEY,
+        theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light',
+        language: 'zh-cn',
+        callback: verify,
+        'error-callback': function (code) { showMsg('验证组件出错（' + (code || 'unknown') + '），请重试'); },
+        'expired-callback': function () { showMsg('验证已过期，请重新勾选'); }
+      });
+    }).catch(function (err) { showMsg(err.message || '验证组件加载失败，请重试'); });
+  }
+
+  retry.addEventListener('click', start);
+  start();
+})();
+</script>
+</body>
+</html>

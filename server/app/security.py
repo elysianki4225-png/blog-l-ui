@@ -192,3 +192,84 @@ def score_request(path: str, status: int, ua: str) -> tuple[int, list[str]]:
         score += 1
         reasons.append("空 UA")
     return score, reasons
+
+# ---------- 客户端画像：扫描器 / 链接预览 / 普通浏览器 ----------
+# 高精度规则：只有明确自报家门的扫描器才会命中，正常浏览器不会误伤。
+SCANNER_UA_SIGNS = (
+    "sqlmap", "nikto", "nmap", "masscan", "zmap", "zgrab", "gobuster", "dirbuster",
+    "dirsearch", "ffuf", "feroxbuster", "wpscan", "nuclei", "acunetix", "netsparker",
+    "openvas", "w3af", "jaeles", "whatweb", "xray", "appscan", "awvs", "crawler4j",
+    "fofa", "shodan", "censys", "binaryedge", "nuclei-bot",
+    # 注意：python-requests / go-http-client / axios 这类通用客户端一律不列，
+    # 很多正常脚本也用它们，列进来会误伤。
+)
+
+# 链接预览抓取（Facebook / Twitter / Telegram / Slack 等）：只做记录，默认不拦。
+PREVIEW_UA_SIGNS = (
+    "facebookexternalhit", "twitterbot", "telegrambot", "whatsapp", "slackbot",
+    "discordbot", "linkedinbot", "pinterest", "skypeuripreview", "bingpreview",
+    "redditbot", "embedly", "quora link preview", "vkshare", "outbrain",
+    "mastodon", "iframely", "pingdom", "uptimerobot",
+)
+
+# 腾讯系（微信 / QQ）链接预览：同一个 UA 家族里既有真人也有一秒抓一次的预览机器人，
+# 只能靠请求特征区分，所以默认不拦，交给站长自己开。
+TENCENT_UA_SIGNS = ("micromessenger", "qq/", "qqbrowser", "sqqbrowser", "wechat")
+
+
+def _headers_get(headers, name: str) -> str:
+    try:
+        if hasattr(headers, "get"):
+            value = headers.get(name, "")
+            if isinstance(value, str):
+                return value
+    except Exception:
+        pass
+    return ""
+
+
+def looks_like_link_preview(headers) -> bool:
+    """判断是不是「一次性抓取预览」而不是真人浏览器。
+
+    真人浏览器一定会带 Cookie 或 Accept-Language；预览机器人通常都没有，
+    并且只发 HEAD 或 Accept: */*。三条同时成立才算，尽量避免误伤。
+    """
+    purpose = " ".join([
+        _headers_get(headers, "x-purpose"),
+        _headers_get(headers, "purpose"),
+        _headers_get(headers, "sec-purpose"),
+    ]).lower()
+    if "prefetch" in purpose or "preview" in purpose:
+        return True
+    if _headers_get(headers, "cookie"):
+        return False
+    if _headers_get(headers, "accept-language"):
+        return False
+    accept = _headers_get(headers, "accept").strip().lower()
+    return accept in ("", "*/*")
+
+
+def detect_scanner(headers) -> Optional[str]:
+    """明确自报扫描器 UA 的请求。返回命中的特征（用于写日志）。"""
+    ua = _headers_get(headers, "user-agent").lower()
+    if not ua:
+        return None
+    for sign in SCANNER_UA_SIGNS:
+        if sign in ua:
+            return sign
+    return None
+
+
+def detect_preview(headers) -> Optional[str]:
+    """链接预览抓取：区分普通平台预取 与 腾讯系（微信/QQ）预取。"""
+    if not looks_like_link_preview(headers):
+        return None
+    ua = _headers_get(headers, "user-agent").lower()
+    for sign in TENCENT_UA_SIGNS:
+        if sign in ua:
+            return "tencent"
+    for sign in PREVIEW_UA_SIGNS:
+        if sign in ua:
+            return sign
+    return None
+

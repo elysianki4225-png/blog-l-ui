@@ -4,28 +4,39 @@
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 
-/* ---------- 主题（亮 / 暗 / 跟随设备，见 shared/theme.js） ---------- */
+/* ---------- 主题（亮 / 暗 / 跟随设备 + 配色，见 shared/theme.js） ---------- */
 const theme = window.ThemeEngine;
 
 /* ---------- 状态 ---------- */
 const state = {
   page: 1,
+  pages: 1,
   perPage: 10,
   total: 0,
   loading: false,
   q: '',
   searchTimer: null,
   currentSlug: null,
+  siteTitle: '我的博客',
+  authorName: '站长',
 };
+
+const DEFAULT_BIO = '记录值得记录的事，也记录不想忘记的人。';
+const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
 
 const listView = $('#viewHome');
 const readerView = $('#viewReader');
+const aboutView = $('#viewAbout');
 const grid = $('#postGrid');
 const listStatus = $('#listStatus');
-const loadMoreBtn = $('#loadMoreBtn');
+const pager = $('#pager');
+const pageNum = $('#pageNum');
+const pagePrev = $('#pagePrev');
+const pageNext = $('#pageNext');
 const searchInput = $('#searchInput');
 const searchClear = $('#searchClear');
-const searchMeta = $('#searchMeta');
+const pageSub = $('#pageSub');
+const views = [listView, readerView, aboutView];
 
 /* ---------- 工具 ---------- */
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -38,12 +49,18 @@ function fmtDate(iso) {
 }
 async function api(path, options) {
   const res = await fetch(path, Object.assign({ credentials: 'same-origin' }, options));
+  let body = null;
+  try { body = await res.json(); } catch (e) { body = null; }
   if (!res.ok) {
-    let msg = '请求失败（' + res.status + '）';
-    try { const j = await res.json(); if (j && j.detail) msg = typeof j.detail === 'string' ? j.detail : msg; } catch (e) { /* 忽略 */ }
+    // 服务端要求人机验证（站点开了 Turnstile 入口验证 / 高频挑战）
+    if (body && body.turnstile_required && window.TurnstileGate) {
+      TurnstileGate.showGate({ siteKey: body.site_key }).then(() => location.reload());
+      throw new Error('请先完成人机验证');
+    }
+    const msg = (body && typeof body.detail === 'string') ? body.detail : '请求失败（' + res.status + '）';
     throw new Error(msg);
   }
-  return res.json();
+  return body;
 }
 let snackTimer = null;
 function snack(msg) {
@@ -53,36 +70,53 @@ function snack(msg) {
   clearTimeout(snackTimer);
   snackTimer = setTimeout(() => el.classList.remove('show'), 3200);
 }
-
-/* ---------- 统计 ---------- */
 function setText(id, value) { const el = document.getElementById(id); if (el) el.textContent = value; }
-/* 站点信息 / 站长资料：接口里带上就用，取不到就保留内置默认 */
+function setAllText(selector, value) { $$(selector).forEach((el) => { el.textContent = value; }); }
+function showView(view) { views.forEach((v) => { v.hidden = v !== view; }); }
+
+/* ---------- 站点信息 / 站长资料 ---------- */
 function applySiteInfo(s) {
   if (!s) return;
+  if (window.AvatarFrame) {
+    AvatarFrame.applyAll(document, (s.author && s.author.frame) || 'none');
+  }
   if (s.site_title) {
-    document.title = s.site_title;
-    setText('brandName', s.site_title);
-    setText('footSiteName', s.site_title);
-    setText('heroTitle', s.site_title);
+    state.siteTitle = s.site_title;
+    // 只有首页才用站点名做标题；阅读页 / 关于页有自己的标题，别被 60s 轮询覆盖
+    if (!listView.hidden) document.title = state.siteTitle;
+    setAllText('[data-site-name]', s.site_title);
   }
   const author = s.author || {};
-  const name = (author.name || '站长').trim() || '站长';
-  setText('authorName', name);
-  setText('authorBio', (author.bio || '').trim() || '记录值得记录的事，也记录不想忘记的人。');
-  const avatar = (author.avatar || '').trim() || '/static/shared/avatar-placeholder.jpg';
-  const img = document.getElementById('authorAvatar');
-  if (img) img.alt = name + '的头像';
-  if (img && img.getAttribute('src') !== avatar) {
-    img.onerror = () => { img.onerror = null; img.src = '/static/shared/avatar-placeholder.jpg'; };
-    img.src = avatar;
-  }
+  state.authorName = (author.name || '站长').trim() || '站长';
+  const bio = (author.bio || '').trim() || DEFAULT_BIO;
+  setText('authorName', state.authorName);
+  setText('authorBio', bio);
+  setText('aboutName', state.authorName);
+  setText('aboutBio', bio);
+  const avatar = (author.avatar || '').trim() || DEFAULT_AVATAR;
+  ['authorAvatar', 'aboutAvatar'].forEach((id) => {
+    const img = document.getElementById(id);
+    if (!img) return;
+    img.alt = state.authorName + '的头像';
+    if (img.getAttribute('src') !== avatar) {
+      img.onerror = () => { img.onerror = null; img.src = DEFAULT_AVATAR; };
+      img.src = avatar;
+    }
+  });
 }
 async function loadStats() {
   try {
     const s = await api('/api/stats');
-    setText('statTotal', fmtNum(s.total_visits));
-    setText('statToday', fmtNum(s.today_visits));
-    setText('statPosts', fmtNum(s.total_posts));
+    const totalText = fmtNum(s.total_visits);
+    const todayText = fmtNum(s.today_visits);
+    const postsText = fmtNum(s.total_posts);
+    setText('statTotal', totalText);
+    setText('statToday', todayText);
+    setText('statPosts', postsText);
+    setText('navPostCount', postsText);
+    setText('aboutTotal', totalText);
+    setText('aboutToday', todayText);
+    setText('aboutPosts', postsText);
     applySiteInfo(s);
   } catch (e) { /* 统计失败不影响阅读 */ }
 }
@@ -98,53 +132,57 @@ function postCardHTML(p) {
       <span>${icon('clock', 'sm')}${esc(String(p.reading_time))} 分钟</span>
       <span>${icon('eye', 'sm')}${fmtNum(p.view_count)}</span>
     </div>
-    <span class="go">${icon('chevronRight')}</span>
   </a>`;
 }
 
-async function loadPosts(reset) {
+async function loadPosts(page) {
   if (state.loading) return;
   state.loading = true;
-  if (reset) { state.page = 1; grid.innerHTML = ''; }
-  loadMoreBtn.style.display = 'none';
-  listStatus.textContent = state.page === 1 ? '' : '加载中…';
-
-  // 骨架屏仅在首屏
-  if (state.page === 1 && !grid.children.length) {
-    grid.innerHTML = Array.from({ length: 6 }, () => '<div class="skeleton" style="height:150px;border-radius:28px"></div>').join('');
-  }
+  state.page = Math.max(1, Number(page) || 1);
+  pager.hidden = true;
+  listStatus.textContent = '';
+  grid.innerHTML = Array.from({ length: 6 }, () => '<div class="skeleton" style="height:150px;border-radius:24px"></div>').join('');
   try {
     const data = await api(`/api/posts?page=${state.page}&per_page=${state.perPage}&q=${encodeURIComponent(state.q)}`);
     state.total = data.total;
-    if (state.page === 1) grid.innerHTML = '';
-    if (!data.items.length && state.page === 1) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${icon(state.q ? 'search' : 'inbox', 'lg')}
+    state.pages = Math.max(1, data.pages || 1);
+    if (state.page > state.pages) { state.page = state.pages; state.loading = false; return loadPosts(state.page); }
+    grid.innerHTML = '';
+    if (!data.items.length) {
+      grid.innerHTML = `<div class="empty-state">${icon(state.q ? 'search' : 'inbox', 'lg')}
         <h3>${state.q ? '没有找到相关文章' : '还没有发布文章'}</h3>
         <p>${state.q ? '换个关键词试试，支持标题与正文全文搜索' : '站长正在努力创作中'}</p></div>`;
     } else {
-      grid.insertAdjacentHTML('beforeend', data.items.map(postCardHTML).join(''));
+      grid.innerHTML = data.items.map(postCardHTML).join('');
     }
-    if (state.q) {
-      searchMeta.textContent = `找到 ${fmtNum(data.total)} 篇与“${state.q}”相关的文章`;
-    } else {
-      searchMeta.textContent = '';
-    }
-    const shown = grid.querySelectorAll('.post-card').length;
-    loadMoreBtn.style.display = shown < data.total ? 'inline-flex' : 'none';
-    listStatus.textContent = data.total > 0 ? `已显示 ${fmtNum(shown)} / ${fmtNum(data.total)} 篇` : '';
+    pageSub.textContent = state.q
+      ? `找到 ${fmtNum(data.total)} 篇与“${state.q}”相关的文章`
+      : `共 ${fmtNum(data.total)} 篇文章`;
+    pageNum.textContent = `${state.page} / ${state.pages}`;
+    pager.hidden = state.pages <= 1;
+    pagePrev.disabled = state.page <= 1;
+    pageNext.disabled = state.page >= state.pages;
   } catch (e) {
-    listStatus.textContent = '';
-    if (state.page === 1) grid.innerHTML = '';
+    grid.innerHTML = '';
+    pageSub.textContent = '加载失败';
     snack(e.message || '加载失败');
   } finally {
     state.loading = false;
   }
 }
 
+function goPage(next) {
+  const target = Math.min(state.pages, Math.max(1, next));
+  if (target === state.page) return;
+  loadPosts(target);
+  const top = grid.getBoundingClientRect().top + window.scrollY - 90;
+  window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+}
+
 /* ---------- 阅读视图 ---------- */
 async function openPost(slug) {
-  listView.hidden = true;
-  readerView.hidden = false;
+  showView(readerView);
+  setActiveNav(null);
   window.scrollTo(0, 0);
   $('#readerTitle').textContent = '加载中…';
   $('#readerBody').innerHTML = '<div class="skeleton" style="height:240px;border-radius:16px"></div>';
@@ -154,7 +192,7 @@ async function openPost(slug) {
   try {
     const p = await api('/api/posts/' + encodeURIComponent(slug));
     state.currentSlug = slug;
-    document.title = p.title + ' · 我的博客';
+    document.title = p.title + ' · ' + state.siteTitle;
     $('#readerTitle').textContent = p.title;
     $('#readerDate').textContent = fmtDate(p.published_at);
     $('#readerTime').textContent = String(p.reading_time);
@@ -169,9 +207,17 @@ async function openPost(slug) {
 }
 
 function showHome() {
-  readerView.hidden = true;
-  listView.hidden = false;
-  document.title = '我的博客';
+  showView(listView);
+  setActiveNav('navHome');
+  document.title = state.siteTitle;
+  state.currentSlug = null;
+  loadStats();
+}
+
+function showAbout() {
+  showView(aboutView);
+  setActiveNav('navAbout');
+  document.title = '关于 · ' + state.siteTitle;
   state.currentSlug = null;
   loadStats();
 }
@@ -179,37 +225,117 @@ function showHome() {
 function route() {
   const hash = location.hash || '#/';
   const m = hash.match(/^#\/post\/([^/?#]+)/);
-  if (m) {
-    openPost(decodeURIComponent(m[1]));
-  } else {
-    showHome();
-  }
+  if (m) openPost(decodeURIComponent(m[1]));
+  else if (/^#\/about\/?$/.test(hash)) showAbout();
+  else showHome();
 }
 
-/* ---------- 事件 ---------- */
+/* ---------- 导航高亮 ---------- */
+function setActiveNav(id) {
+  $$('.side-nav .nav-item').forEach((el) => {
+    const on = el.id === id;
+    el.classList.toggle('active', on);
+    if (on) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  });
+}
+
+/* ---------- 手机端侧栏抽屉 ---------- */
+const mobileNavQuery = window.matchMedia ? window.matchMedia('(max-width: 1024px)') : null;
+function isMobileNav() { return !!(mobileNavQuery && mobileNavQuery.matches); }
+function drawerOpen() { return $('#sidebar').classList.contains('open'); }
+function setDrawer(open) {
+  const bar = $('#sidebar');
+  const scrim = $('#navScrim');
+  bar.classList.toggle('open', !!open);
+  scrim.classList.toggle('open', !!open);
+  $('#navOpen').setAttribute('aria-expanded', open ? 'true' : 'false');
+  bar.setAttribute('aria-hidden', open || !isMobileNav() ? 'false' : 'true');
+  document.body.classList.toggle('nav-open', !!open);
+}
+$('#navOpen').addEventListener('click', () => setDrawer(!drawerOpen()));
+$('#navScrim').addEventListener('click', () => setDrawer(false));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && drawerOpen()) { setDrawer(false); $('#navOpen').focus(); }
+});
+if (mobileNavQuery) {
+  const onViewport = () => { if (!isMobileNav()) setDrawer(false); };
+  if (mobileNavQuery.addEventListener) mobileNavQuery.addEventListener('change', onViewport);
+  else if (mobileNavQuery.addListener) mobileNavQuery.addListener(onViewport);
+}
+if (isMobileNav()) setDrawer(false);
+
+/* ---------- 导航按钮 ---------- */
+$('#navHome').addEventListener('click', () => {
+  setDrawer(false);
+  if (location.hash && location.hash !== '#/') location.hash = '#/';
+  else window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+$('#navSearch').addEventListener('click', () => {
+  setDrawer(false);
+  if (location.hash && location.hash !== '#/') location.hash = '#/';
+  setTimeout(() => {
+    searchInput.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    searchInput.focus({ preventScroll: true });
+  }, 60);
+});
+$('#navAbout').addEventListener('click', () => {
+  setDrawer(false);
+  if (location.hash !== '#/about') location.hash = '#/about';
+});
+
+/* ---------- 回到顶部 ---------- */
+const toTop = $('#toTop');
+let toTopTick = false;
+window.addEventListener('scroll', () => {
+  if (toTopTick) return;
+  toTopTick = true;
+  requestAnimationFrame(() => {
+    toTop.hidden = window.scrollY < 360;
+    toTopTick = false;
+  });
+}, { passive: true });
+toTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+
+/* ---------- 搜索 / 翻页 ---------- */
 searchInput.addEventListener('input', () => {
   clearTimeout(state.searchTimer);
   searchClear.style.display = searchInput.value ? 'inline-flex' : 'none';
   state.searchTimer = setTimeout(() => {
     state.q = searchInput.value.trim();
-    loadPosts(true);
+    loadPosts(1);
   }, 250);
 });
 searchClear.addEventListener('click', () => {
   searchInput.value = '';
   searchClear.style.display = 'none';
   state.q = '';
-  loadPosts(true);
+  loadPosts(1);
   searchInput.focus();
 });
-loadMoreBtn.addEventListener('click', () => { state.page += 1; loadPosts(false); });
+pagePrev.addEventListener('click', () => goPage(state.page - 1));
+pageNext.addEventListener('click', () => goPage(state.page + 1));
 $('#backBtn').addEventListener('click', () => { location.hash = '#/'; });
 window.addEventListener('hashchange', route);
 
 /* ---------- 启动 ---------- */
+async function boot() {
+  // 站点开了「入口验证」且还没验证过 → 先弹出 Turnstile，过了再加载内容
+  try {
+    if (window.TurnstileGate) {
+      const cfg = await TurnstileGate.config();
+      if (cfg && cfg.enabled && cfg.blog_gate && !cfg.verified) {
+        await TurnstileGate.showGate({ siteKey: cfg.site_key, passMinutes: cfg.pass_minutes });
+      }
+    }
+  } catch (e) { /* 验证组件不可用时不阻塞阅读；服务端仍会兜底 */ }
+  loadStats();
+  route();
+  loadPosts(1);
+  setInterval(loadStats, 60000); // 每分钟静默刷新访问计数（单定时器，无泄漏）
+}
+
 hydrateIcons(document);
 if (theme && theme.init) theme.init(); // 主题由 shared/theme.js 自绘，这里只确保图标已就绪
-loadStats();
-route();
-loadPosts(true);
-setInterval(loadStats, 60000); // 每分钟静默刷新访问计数（单定时器，无泄漏）
+setText('footYear', String(new Date().getFullYear()));
+boot();

@@ -1,0 +1,104 @@
+/* ============================================================
+   头像框（可选装饰）
+   ------------------------------------------------------------
+   用法：给头像的「外圈容器」加 class="avatar-frame-host"
+   和 data-avatar-frame="<内置 id | custom>"，框就会自动套上。
+   内置款全部是纯 CSS 伪元素，不额外加 DOM、不影响无障碍。
+   默认 none：干净，什么都不加。
+   ============================================================ */
+
+.avatar-frame-host {
+  position: relative;
+  border-radius: 30px; /* 头像本体是圆角方形，框跟着走 */
+  isolation: isolate; /* 让 aurora 的 z-index:-1 只退到自己内容后面 */
+}
+.avatar-frame-host::before,
+.avatar-frame-host::after {
+  content: "";
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: inherit;
+  pointer-events: none;
+  inset: 0;
+}
+.avatar-frame-host[data-avatar-frame="none"]::before,
+.avatar-frame-host[data-avatar-frame="none"]::after { content: none; }
+
+/* —— 1. halo 流光环：一道绕着走的渐变高光 —— */
+.avatar-frame-host[data-avatar-frame="halo"]::before {
+  inset: -4px;
+  padding: 3px; /* 挖空中间，只留 3px 的一圈 */
+  background: conic-gradient(from 0deg,
+    transparent 0 52%,
+    color-mix(in srgb, var(--md-primary) 85%, #FFFFFF) 68%,
+    #8AB4F8 78%,
+    transparent 92%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: af-spin 6.5s linear infinite;
+}
+
+/* —— 2. glow 柔光：呼吸的外发光 —— */
+.avatar-frame-host[data-avatar-frame="glow"]::before {
+  inset: -5px;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--md-primary) 32%, transparent),
+    0 0 26px color-mix(in srgb, var(--md-primary) 40%, transparent);
+  animation: af-breathe 4.4s ease-in-out infinite;
+}
+
+/* —— 3. dashed 虚线圈：慢慢转的裁切线 —— */
+.avatar-frame-host[data-avatar-frame="dashed"]::before {
+  inset: -7px;
+  border: 2px dashed color-mix(in srgb, var(--md-primary) 52%, transparent);
+  animation: af-spin 26s linear infinite;
+}
+
+/* —— 4. sticker 贴纸：白色厚边 + 一小段蓝弧 —— */
+.avatar-frame-host[data-avatar-frame="sticker"]::before {
+  inset: -6px;
+  border: 3px solid var(--md-surface);
+  box-shadow:
+    0 10px 22px color-mix(in srgb, var(--md-primary) 18%, transparent),
+    0 2px 6px rgba(0, 0, 0, .06);
+}
+.avatar-frame-host[data-avatar-frame="sticker"]::after {
+  inset: -6px;
+  border: 3px solid transparent;
+  border-top-color: var(--md-primary);
+  border-right-color: color-mix(in srgb, var(--md-primary) 40%, transparent);
+  transform: rotate(-38deg);
+}
+
+/* —— 5. orbit 星轨：一颗小卫星绕着转 —— */
+.avatar-frame-host[data-avatar-frame="orbit"]::after {
+  inset: -3px;
+  background: radial-gradient(circle 5px at 50% 0%, var(--md-primary) 97%, transparent 100%);
+  animation: af-spin 9s linear infinite;
+}
+
+/* —— 6. aurora 极光：身后一团缓慢流动的柔光 —— */
+.avatar-frame-host[data-avatar-frame="aurora"]::before {
+  inset: -22px;
+  z-index: -1;
+  background: conic-gradient(from 0deg, #4F8CFF, #38CFC0, #9C8CF7, #4F8CFF);
+  filter: blur(15px);
+  opacity: .5;
+  animation: af-spin 16s linear infinite;
+}
+
+@keyframes af-spin { to { transform: rotate(360deg); } }
+@keyframes af-breathe {
+  0%, 100% { opacity: .55; transform: scale(.985); }
+  50% { opacity: 1; transform: scale(1.02); }
+}
+
+/* 自定义 CSS（后台填写的）会注入到上面的 .avatar-frame-host[data-avatar-frame="custom"] 作用域里 */
+.avatar-frame-host[data-avatar-frame="custom"]::before { inset: -4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar-frame-host::before,
+  .avatar-frame-host::after { animation: none !important; }
+}

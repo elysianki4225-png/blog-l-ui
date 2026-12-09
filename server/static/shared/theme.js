@@ -1,28 +1,39 @@
 /* ============================================================
    主题引擎（博客前台 / 管理后台共用）
    · 三种模式：亮色 light / 暗色 dark / 跟随设备 system
+   · 右上角按钮「点一下」直接切换（亮 → 暗 → 跟随设备），不弹菜单
    · 切换时从「右上角」以圆形扩散揭开新主题（View Transitions；
      不支持时退化为同一起点的圆形扩散遮罩，绝非硬切换）
    · 模式存 localStorage：myblog-theme-mode（兼容旧键 myblog-theme / myblog-admin-theme）
-   · 无任何外部依赖，Icons 由 shared/icons.js 提供
    ============================================================ */
 (function () {
   'use strict';
 
   var KEY = 'myblog-theme-mode';
+  var PALETTE_KEY = 'myblog-palette';
+  var PALETTES = [
+    { id: 'ocean', name: '深海蔚蓝', color: '#1A73E8' },
+    { id: 'purple', name: '紫雾暮光', color: '#7B3FE4' },
+    { id: 'green', name: '松柏林翠', color: '#1E8E3E' },
+    { id: 'amber', name: '琥珀暖阳', color: '#B06000' },
+    { id: 'crimson', name: '绯红印记', color: '#C5221F' },
+    { id: 'teal', name: '黛青碧波', color: '#00796B' }
+  ];
   var LEGACY_KEYS = ['myblog-theme', 'myblog-admin-theme'];
   var MODES = ['light', 'dark', 'system'];
   var LABELS = { light: '亮色', dark: '暗色', system: '跟随设备' };
-  var HINTS = { light: '始终使用浅色界面', dark: '始终使用深色界面', system: '随系统深浅色自动切换' };
   var ICON_NAMES = { light: 'sun', dark: 'moon', system: 'monitor' };
   var FALLBACK_URL = '/static/shared/avatar-placeholder.jpg';
+  var DARK_BG = '#202124';
+  var LIGHT_BG = '#FFFFFF';
 
   var root = document.documentElement;
   var mql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   var mode = 'system';
-  var menuEl = null;
-  var menuOwner = null;
+  var palette = 'ocean';
   var initialized = false;
+  var toastEl = null;
+  var toastTimer = null;
 
   function isValid(m) { return MODES.indexOf(m) !== -1; }
   function osPrefersDark() { return !!(mql && mql.matches); }
@@ -47,6 +58,21 @@
     try { localStorage.setItem(KEY, m); } catch (e) { /* 忽略 */ }
   }
 
+  function readPalette() {
+    var saved = null;
+    try { saved = localStorage.getItem(PALETTE_KEY); } catch (e) { saved = null; }
+    for (var i = 0; i < PALETTES.length; i += 1) if (PALETTES[i].id === saved) return saved;
+    return 'ocean';
+  }
+
+  function applyPalette(id, persist) {
+    var found = 'ocean';
+    for (var i = 0; i < PALETTES.length; i += 1) if (PALETTES[i].id === id) found = id;
+    palette = found;
+    root.setAttribute('data-palette', palette);
+    if (persist) { try { localStorage.setItem(PALETTE_KEY, palette); } catch (e) { /* 忽略 */ } }
+  }
+
   function iconOf(name) {
     return typeof window.icon === 'function' ? window.icon(name) : '';
   }
@@ -57,7 +83,7 @@
     for (var i = 0; i < metas.length; i += 1) metas[i].parentNode.removeChild(metas[i]);
     var meta = document.createElement('meta');
     meta.setAttribute('name', 'theme-color');
-    meta.setAttribute('content', resolved === 'dark' ? '#141218' : '#FEF7FF');
+    meta.setAttribute('content', resolved === 'dark' ? DARK_BG : LIGHT_BG);
     document.head.appendChild(meta);
   }
 
@@ -67,32 +93,43 @@
     root.setAttribute('data-theme-mode', mode);
     root.style.colorScheme = resolved;
 
-    var iconName = ICON_NAMES[mode];
     var icons = document.querySelectorAll('[data-theme-icon]');
-    for (var i = 0; i < icons.length; i += 1) icons[i].innerHTML = iconOf(iconName);
+    for (var i = 0; i < icons.length; i += 1) icons[i].innerHTML = iconOf(ICON_NAMES[mode]);
 
     var toggles = document.querySelectorAll('[data-theme-toggle]');
     for (var j = 0; j < toggles.length; j += 1) {
       toggles[j].setAttribute('aria-label', '主题：' + LABELS[mode] + '（点击切换）');
       toggles[j].setAttribute('title', '主题：' + LABELS[mode]);
     }
-
-    if (menuEl) {
-      var opts = menuEl.querySelectorAll('[data-theme-mode-btn]');
-      for (var k = 0; k < opts.length; k += 1) {
-        var on = opts[k].getAttribute('data-theme-mode-btn') === mode;
-        opts[k].classList.toggle('active', on);
-        opts[k].setAttribute('aria-checked', on ? 'true' : 'false');
-      }
-    }
     syncThemeColor(resolved);
+  }
+
+  /* ---------- 切换后的小提示（不弹菜单，点一下就知道当前模式） ---------- */
+  function showToast() {
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.className = 'theme-toast';
+      toastEl.setAttribute('role', 'status');
+      toastEl.setAttribute('aria-live', 'polite');
+      document.body.appendChild(toastEl);
+    }
+    toastEl.innerHTML = iconOf(ICON_NAMES[mode]) + '<span>' + LABELS[mode] + '</span>';
+    toastEl.classList.remove('out');
+    // 固定出现在右上角（与扩散起点同一侧），不依赖按钮位置
+    toastEl.style.top = '64px';
+    toastEl.style.right = '12px';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.classList.add('out');
+      toastTimer = setTimeout(function () { if (toastEl) { toastEl.remove(); toastEl = null; } }, 220);
+    }, 1500);
   }
 
   /* ---------- 圆形扩散过渡 ---------- */
   function rippleOverlay(commit, targetResolved, done) {
     var mask = document.createElement('div');
     mask.className = 'theme-ripple';
-    mask.style.background = targetResolved === 'dark' ? '#141218' : '#FEF7FF';
+    mask.style.background = targetResolved === 'dark' ? DARK_BG : LIGHT_BG;
     mask.setAttribute('aria-hidden', 'true');
     document.body.appendChild(mask);
     var r = Math.ceil(Math.hypot(window.innerWidth, window.innerHeight) * 1.02);
@@ -118,7 +155,7 @@
     var after = resolve(next);
     var commit = function () { mode = next; writeMode(next); paint(); };
 
-    // 视觉结果没变化（如系统本来就是浅色，从“跟随设备”切到“亮色”）→ 直接落定，不做无意义动画
+    // 视觉结果没变化（如系统本来就是浅色，从“亮色”切到“跟随设备”）→ 直接落定，不做无意义动画
     if (before === after || opts.instant || prefersReducedMotion()) { commit(); return; }
 
     if (typeof document.startViewTransition === 'function') {
@@ -146,83 +183,16 @@
     rippleOverlay(commit, after);
   }
 
-  /* ---------- 三选一菜单 ---------- */
-  function closeMenu() {
-    if (!menuEl) return;
-    menuEl.hidden = true;
-    document.removeEventListener('click', onDocClick, true);
-    document.removeEventListener('keydown', onKeydown, true);
-    window.removeEventListener('resize', closeMenu);
-    window.removeEventListener('scroll', closeMenu, true);
-    if (menuOwner) { menuOwner.setAttribute('aria-expanded', 'false'); menuOwner = null; }
+  /* ---------- 点一下：亮 → 暗 → 跟随设备 ---------- */
+  function nextMode() {
+    if (mode === 'system') return osPrefersDark() ? 'light' : 'dark';
+    if (mode === 'dark') return 'light';
+    return 'system';
   }
 
-  function onDocClick(e) {
-    if (!menuEl) return;
-    if (menuEl.contains(e.target)) return;
-    if (menuOwner && menuOwner.contains(e.target)) return;
-    closeMenu();
-  }
-
-  function onKeydown(e) {
-    if (e.key !== 'Escape') return;
-    var owner = menuOwner;
-    closeMenu();
-    if (owner) owner.focus();
-  }
-
-  function ensureMenu() {
-    if (menuEl) return menuEl;
-    menuEl = document.createElement('div');
-    menuEl.className = 'theme-menu';
-    menuEl.setAttribute('role', 'menu');
-    menuEl.setAttribute('aria-label', '选择主题模式');
-    menuEl.hidden = true;
-    menuEl.innerHTML = MODES.map(function (m) {
-      return '<button type="button" class="theme-menu-item" role="menuitemradio" aria-checked="false" data-theme-mode-btn="' + m + '">' +
-        '<span class="theme-menu-ic">' + iconOf(ICON_NAMES[m]) + '</span>' +
-        '<span class="theme-menu-text"><b>' + LABELS[m] + '</b><small>' + HINTS[m] + '</small></span>' +
-        '<span class="theme-menu-check">' + iconOf('check') + '</span></button>';
-    }).join('');
-    document.body.appendChild(menuEl);
-    menuEl.addEventListener('click', function (e) {
-      var btn = e.target.closest ? e.target.closest('[data-theme-mode-btn]') : null;
-      if (!btn) return;
-      var next = btn.getAttribute('data-theme-mode-btn');
-      var owner = menuOwner;
-      closeMenu();
-      switchTo(next);
-      if (owner) owner.focus();
-    });
-    return menuEl;
-  }
-
-  function openMenu(anchor) {
-    var menu = ensureMenu();
-    menuOwner = anchor;
-    menu.hidden = false;
-    anchor.setAttribute('aria-expanded', 'true');
-    paint();
-    var rect = anchor.getBoundingClientRect();
-    var top = Math.round(rect.bottom + 8);
-    menu.style.top = top + 'px';
-    menu.style.right = Math.max(8, Math.round(window.innerWidth - rect.right)) + 'px';
-    menu.style.left = 'auto';
-    // 空间不足时向上展开
-    if (top + menu.offsetHeight > window.innerHeight - 8) {
-      menu.style.top = Math.max(8, Math.round(rect.top - menu.offsetHeight - 8)) + 'px';
-    }
-    document.addEventListener('click', onDocClick, true);
-    document.addEventListener('keydown', onKeydown, true);
-    window.addEventListener('resize', closeMenu);
-    window.addEventListener('scroll', closeMenu, true);
-    var first = menu.querySelector('[data-theme-mode-btn]');
-    if (first) first.focus({ preventScroll: true });
-  }
-
-  function toggleMenu(anchor) {
-    if (!menuEl || menuEl.hidden) openMenu(anchor);
-    else closeMenu();
+  function cycle() {
+    switchTo(nextMode());
+    showToast();
   }
 
   /* ---------- 对外 API ---------- */
@@ -230,17 +200,18 @@
     MODES: MODES.slice(),
     labels: LABELS,
     placeholderAvatar: FALLBACK_URL,
+    PALETTES: PALETTES.slice(),
     get: function () { return mode; },
     resolved: function () { return resolve(mode); },
+    palette: function () { return palette; },
+    setPalette: function (id, persist) { applyPalette(id, persist !== false); },
     set: function (next, opts) { switchTo(next, opts); },
-    cycle: function () {
-      var i = MODES.indexOf(mode);
-      switchTo(MODES[(i + 1) % MODES.length]);
-    },
+    cycle: cycle,
     init: function () {
       if (initialized) { paint(); return; }
       initialized = true;
       mode = readMode();
+      applyPalette(readPalette(), false);
       paint();
       if (mql) {
         var onChange = function () { if (mode === 'system') paint(); };
@@ -251,12 +222,118 @@
   };
   window.ThemeEngine = api;
 
-  // 事件委托：任何带 data-theme-toggle 的按钮点击都打开三选一菜单
+  /* ---------- 「主题与外观」对话框（显示模式 + 配色） ---------- */
+  var dialogEl = null;
+  var draftMode = 'system';
+  var draftPalette = 'ocean';
+
+  function closeDialog() {
+    if (!dialogEl) return;
+    dialogEl.hidden = true;
+    document.body.classList.remove('theme-dialog-open');
+    var trigger = document.querySelector('[data-theme-dialog]');
+    if (trigger) trigger.focus({ preventScroll: true });
+  }
+
+  function syncDialog() {
+    if (!dialogEl) return;
+    var segs = dialogEl.querySelectorAll('[data-mode]');
+    for (var i = 0; i < segs.length; i += 1) {
+      var on = segs[i].getAttribute('data-mode') === draftMode;
+      segs[i].classList.toggle('active', on);
+      segs[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    var items = dialogEl.querySelectorAll('[data-palette-id]');
+    for (var j = 0; j < items.length; j += 1) {
+      var sel = items[j].getAttribute('data-palette-id') === draftPalette;
+      items[j].classList.toggle('active', sel);
+      items[j].setAttribute('aria-checked', sel ? 'true' : 'false');
+    }
+  }
+
+  function buildDialog() {
+    if (dialogEl) return dialogEl;
+    var modeList = [
+      { id: 'light', label: '亮色', icon: 'sun' },
+      { id: 'system', label: '自动', icon: 'monitor' },
+      { id: 'dark', label: '暗色', icon: 'moon' }
+    ];
+    dialogEl = document.createElement('div');
+    dialogEl.className = 'theme-dialog-scrim';
+    dialogEl.hidden = true;
+    dialogEl.innerHTML =
+      '<div class="theme-dialog" role="dialog" aria-modal="true" aria-labelledby="themeDialogTitle">' +
+        '<div class="theme-dialog-head">' +
+          '<div><h2 id="themeDialogTitle">' + iconOf('palette') + '主题与外观</h2>' +
+          '<p class="theme-dialog-sub">自定义您的外观偏好</p></div>' +
+          '<button type="button" class="icon-btn small theme-dialog-close" aria-label="关闭">' + iconOf('close') + '</button>' +
+        '</div>' +
+        '<h3>显示模式</h3>' +
+        '<div class="seg" role="radiogroup" aria-label="显示模式">' +
+          modeList.map(function (m) {
+            return '<button type="button" role="radio" aria-checked="false" data-mode="' + m.id + '">' + iconOf(m.icon) + m.label + '</button>';
+          }).join('') +
+        '</div>' +
+        '<h3>配色方案</h3>' +
+        '<div class="palette-grid" role="radiogroup" aria-label="配色方案">' +
+          PALETTES.map(function (p) {
+            return '<button type="button" class="palette-item" role="radio" aria-checked="false" data-palette-id="' + p.id + '">' +
+              '<span class="palette-dot" style="background:' + p.color + '"></span>' + p.name + '</button>';
+          }).join('') +
+        '</div>' +
+        '<div class="theme-dialog-actions">' +
+          '<button type="button" class="btn btn-text" data-dlg-cancel>取消</button>' +
+          '<button type="button" class="btn btn-filled" data-dlg-apply>' + iconOf('check') + '应用</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(dialogEl);
+
+    dialogEl.addEventListener('click', function (e) {
+      if (e.target === dialogEl) { closeDialog(); return; }
+      var closeBtn = e.target.closest ? e.target.closest('.theme-dialog-close') : null;
+      if (closeBtn || (e.target.closest && e.target.closest('[data-dlg-cancel]'))) { closeDialog(); return; }
+      var seg = e.target.closest ? e.target.closest('[data-mode]') : null;
+      if (seg) { draftMode = seg.getAttribute('data-mode'); syncDialog(); return; }
+      var pal = e.target.closest ? e.target.closest('[data-palette-id]') : null;
+      if (pal) { draftPalette = pal.getAttribute('data-palette-id'); syncDialog(); return; }
+      var applyBtn = e.target.closest ? e.target.closest('[data-dlg-apply]') : null;
+      if (applyBtn) {
+        applyPalette(draftPalette, true);
+        if (draftMode !== mode) switchTo(draftMode);
+        closeDialog();
+      }
+    });
+    return dialogEl;
+  }
+
+  function openDialog() {
+    buildDialog();
+    draftMode = mode;
+    draftPalette = palette;
+    syncDialog();
+    dialogEl.hidden = false;
+    document.body.classList.add('theme-dialog-open');
+    var applyBtn = dialogEl.querySelector('[data-dlg-apply]');
+    if (applyBtn) applyBtn.focus({ preventScroll: true });
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && dialogEl && !dialogEl.hidden) closeDialog();
+  });
+
+  document.addEventListener('click', function (e) {
+    var trigger = e.target.closest ? e.target.closest('[data-theme-dialog]') : null;
+    if (!trigger) return;
+    e.preventDefault();
+    openDialog();
+  });
+
+  // 事件委托：右上角按钮点一下直接切换
   document.addEventListener('click', function (e) {
     var btn = e.target.closest ? e.target.closest('[data-theme-toggle]') : null;
     if (!btn) return;
     e.preventDefault();
-    toggleMenu(btn);
+    cycle();
   });
 
   api.init();
