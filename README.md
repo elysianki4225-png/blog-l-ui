@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
   - 访客读取时由 VPS 代理中转，带 LRU 磁盘缓存（容量可设，默认 64MB）
   - 每次发布/更新可**自动把文章备份推送到 TG**（可关）
   - 一键「下载备份 JSON / 发送到 TG」
-  - 超过 20MB 的文件自动落到服务器磁盘（Telegram Bot API 下载上限 20MB）
+  - ≤ 20MB 走 Bot API 落 TG；> 20MB 自动切成 16MB 分片落 TG（单文件最大 2GB），访客按需拉取分片 Range 流式重组、全程不落盘（无需额外配置）
 - **IP 安全中心**（隐私优先）：
   - 访客 IP **脱敏展示**（IPv4 仅显示前两段如 `203.0.*.*`，IPv6 同理），外加每日轮换的匿名访客标记
   - **48 小时**访客日志（含恶意评分、扫描特征、UA 指纹），到期自动删除
@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
   - 命中封禁 → 博客返回 403 拦截页（管理后台不受影响，避免自锁）
   - 可选「恶意 IP 自动封禁」开关
 - **账号批量管理**：批量建号（`用户名` 或 `用户名:密码`，缺省自动生成随机密码）、批量禁用/启用/删除/重置密码、角色区分（完整管理员 / 编辑）
-- 设置：Telegram 绑定与测试、代理缓存容量、自动备份开关、自动封禁开关、博客名称
+- 设置：Telegram 绑定与测试（>20MB 自动分片存 TG）、代理缓存容量、自动备份开关、自动封禁开关、博客名称、修改我的密码
 
 ---
 
@@ -188,7 +188,7 @@ sudo bash scripts/uninstall.sh --purge  # 卸载（默认保留数据）
 
 - **后端**：Python 3.9+ · FastAPI · SQLite（WAL 模式）+ FTS5 全文索引
 - **前端**：原生 HTML/CSS/JS（无构建步骤）· Material 3 设计系统 · 内联 SVG 图标 · 零外部依赖（国内网络友好）
-- **存储**：文章/账号/统计 → SQLite（几 MB）；媒体 → Telegram 频道（VPS 仅做 20MB 中转 + 可配置 LRU 缓存）；超限媒体自动落 VPS 磁盘
+- **存储**：文章/账号/统计 → SQLite（几 MB）；媒体 → Telegram 频道（VPS 仅做 ≤64MB 的 LRU 中转缓存；> 缓存容量时按 HTTP Range 直接从 TG 逐片流式中转，不落盘）。≤20MB 走 Bot API，>20MB 走分片 Bot API（每片 ≤16MB），均落 TG、绝不静默落盘
 - **安全**：PBKDF2-SHA256 密码哈希 · HttpOnly + SameSite Cookie 会话 · 登录限流（5 次/5 分钟）· IP 脱敏 · 48h 日志 · 统一封禁中间件
 
 ### IP 与隐私模型
@@ -220,8 +220,8 @@ Rocky 官方源与 EPEL **都没有** Caddy 包（这正是旧版脚本看似「
 **Q：国内访问博客慢/图片打不开？**
 所有图片视频经本机 VPS 中转（`https://你的域名/media/<id>`），不引用 t.me 或任何被墙域名。只要 VPS 能出海即可正常加载。VPS 本身无法连接 `api.telegram.org` 时，请在安装时或后台不填 TG Token —— 媒体自动存服务器磁盘，不受影响。
 
-**Q：Telegram Bot 20MB 限制？**
-Bot API `getFile` 下载上限为 20MB。≤ 20MB 的媒体默认落 TG（省磁盘）；> 20MB 自动落服务器磁盘并提示。
+**Q：Telegram 20MB 限制怎么解决？**
+Bot API `getFile` 下载上限 20MB，是 Bot 能力的硬限制，不能直接绕过。本项目的做法是：**> 20MB 的文件自动切成 16MB 分片**（每片是一条独立的 `sendDocument` 消息）存进你的 TG 存储会话，媒体记录里保存分片索引；访客读取时按 HTTP Range 只拉取需要的那几片并现场重组（支持视频拖动进度条）。文件 ≤20MB 走单文件直传。两种方式文件都只存 TG、VPS 不落盘；超过代理缓存容量（默认 64MB）时整个中转过程不写磁盘、内存常量级。代价是：大文件在频道里会出现多条 `xxx.part0001` 形式的分片消息（删除媒体仅删除索引，分片消息保留）。单文件最大 2GB。未绑定 TG 时，>20MB 的上传会被明确拒绝并提示（不会静默落盘）。
 
 **Q：小磁盘 VPS 够用吗？**
 博客文章全文 + 索引每万篇约 10–30 MB。媒体走 TG 时 VPS 磁盘占用趋近 0；代理缓存上限默认 64MB（可调为 0）。

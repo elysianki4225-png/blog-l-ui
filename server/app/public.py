@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from . import common, db, security
 from .config import CONFIG, LOCAL_MEDIA_DIR, PROXY_CACHE_DIR
@@ -38,10 +38,15 @@ def _enforce_cache_limit(cap_mb: int) -> None:
                     entries.append((st.st_mtime, e.path, st.st_size))
         if total <= cap:
             return
+        import time
+
+        fresh_after = time.time() - 60
         entries.sort(key=lambda x: x[0])
-        for _, path, size in entries:
+        for mtime, path, size in entries:
             if total <= cap:
                 break
+            if mtime > fresh_after:
+                continue  # 刚写入的文件不淘汰
             try:
                 os.remove(path)
                 total -= size
@@ -60,23 +65,33 @@ async def _flight_lock(name: str) -> asyncio.Lock:
         return lock
 
 
+def _parse_range(request: Request, size: int):
+    """解析 Range 头 → (start, end, error)。无 Range 时返回 (None, None, None)。"""
+    range_header = request.headers.get("range", "")
+    m = re.match(r"bytes=(\d*)-(\d*)", range_header)
+    if not m or not (m.group(1) or m.group(2)):
+        return None, None, None
+    if m.group(1):
+        start = int(m.group(1))
+        end = int(m.group(2)) if m.group(2) else size - 1
+    else:  # suffix: bytes=-N
+        length = int(m.group(2))
+        start = max(0, size - length)
+        end = size - 1
+    end = min(end, size - 1)
+    if start >= size or start > end:
+        return None, None, "unsatisfiable"
+    return start, end, None
+
+
 def _range_response(path: Path, mime: str, request: Request) -> Response:
     """支持 Range 的文件响应（视频 seek）。"""
     size = path.stat().st_size
-    range_header = request.headers.get("range", "")
     headers = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400, immutable"}
-    m = re.match(r"bytes=(\d*)-(\d*)", range_header)
-    if m and (m.group(1) or m.group(2)):
-        if m.group(1):
-            start = int(m.group(1))
-            end = int(m.group(2)) if m.group(2) else size - 1
-        else:  # suffix: bytes=-N
-            length = int(m.group(2))
-            start = max(0, size - length)
-            end = size - 1
-        end = min(end, size - 1)
-        if start >= size or start > end:
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+    start, end, err = _parse_range(request, size)
+    if err:
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+    if start is not None:
         data = path.open("rb")
         data.seek(start)
         chunk = data.read(end - start + 1)
@@ -99,6 +114,74 @@ async def media_proxy(media_id: int, request: Request):
         if not local.is_file():
             raise HTTPException(status_code=404, detail="文件已从服务器磁盘移除")
         return _range_response(local, mime, request)
+
+    from . import parts as parts_mod
+    part_rows = parts_mod.load_parts(media_id)
+    if part_rows:
+        size = int(row["size"] or 0)
+        try:
+            cache_cap_mb = int(common.get_setting("proxy_cache_mb", "64") or "64")
+        except ValueError:
+            cache_cap_mb = 64
+        cache_file = PROXY_CACHE_DIR / f"{row['id']}_parts"
+        if cache_file.is_file():
+            return _range_response(cache_file, mime, request)
+        token = common.get_setting("tg_bot_token", "")
+        chat_id = common.get_setting("tg_chat_id", "")
+        if not token:
+            raise HTTPException(status_code=503, detail="Telegram 未配置，且本地缓存缺失")
+        client = TelegramClient(token)
+
+        if size and size > cache_cap_mb * 1024 * 1024:
+            # 超过代理缓存容量：按 Range 直接从 Telegram 逐片流式中转，全程不写磁盘、内存常量级
+            start, end, err = _parse_range(request, size)
+            if err:
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+            want_start = 0 if start is None else start
+            want_end = size - 1 if start is None else end
+            windows = parts_mod.part_windows(part_rows, want_start, want_end)
+            want = want_end - want_start + 1
+
+            async def body():
+                sent = 0
+                for part, s, e in windows:
+                    try:
+                        data = await parts_mod.download_part(client, part["tg_file_id"])
+                    except TelegramError:
+                        break  # 中途失败：提前结束（客户端会看到连接中断）
+                    chunk = data[s:e]
+                    remain = want - sent
+                    if remain <= 0:
+                        break
+                    if len(chunk) > remain:
+                        chunk = chunk[:remain]
+                    sent += len(chunk)
+                    yield chunk
+
+            headers = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400",
+                       "Content-Length": str(want)}
+            status_code = 200
+            if start is not None:
+                status_code = 206
+                headers["Content-Range"] = f"bytes {want_start}-{want_end}/{size}"
+            return StreamingResponse(body(), status_code=status_code, media_type=mime, headers=headers)
+
+        # 小于缓存容量（或大小未知）：逐片拼装进 LRU 缓存后再服务
+        lock = await _flight_lock(str(media_id))
+        async with lock:
+            if not cache_file.is_file():
+                tmp = cache_file.with_suffix(".tmp-parts")
+                try:
+                    with tmp.open("wb") as out:
+                        for part in part_rows:
+                            data = await parts_mod.download_part(client, part["tg_file_id"])
+                            out.write(data)
+                except (TelegramError, OSError) as e:
+                    tmp.unlink(missing_ok=True)
+                    raise HTTPException(status_code=502, detail=f"从 Telegram 拉取分片失败：{e}") from e
+                os.replace(tmp, cache_file)
+                _enforce_cache_limit(cache_cap_mb)
+        return _range_response(cache_file, mime, request)
 
     cache_file = PROXY_CACHE_DIR / _media_cache_name(row)
     if not cache_file.is_file():
