@@ -22,6 +22,19 @@
 </div>
 
 <!-- ========== 首次设置（仅第一次进入时出现） ========== -->
+<!-- ========== 加载失败（网络/服务器异常时，绝不再永远转圈） ========== -->
+<div id="viewBootError" class="center-view" hidden>
+  <div class="auth-card card anim-scale-in">
+    <div class="auth-logo" style="color:var(--md-error)"><span data-icon="alert"></span></div>
+    <h1>后台加载失败</h1>
+    <p class="sub" id="bootErrorMsg">无法连接服务器。</p>
+    <div class="note-banner" style="margin-top:16px"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>终端排查：<code class="mono">systemctl status myblog</code>、<code class="mono">journalctl -u myblog -n 50 --no-pager</code>；或运行 <code class="mono">l-ui</code> →「查看服务状态」。前端连接本身有 12 秒超时，不会无限等待。</span></div>
+    <div style="display:flex;justify-content:center;margin-top:18px">
+      <button class="btn btn-filled" id="bootRetryBtn"><span data-icon="refresh"></span>重试</button>
+    </div>
+  </div>
+</div>
+
 <div id="viewSetup" class="center-view" hidden>
   <div class="auth-card card anim-scale-in">
     <div class="auth-logo"><span data-icon="key"></span></div>

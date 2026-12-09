@@ -67,16 +67,13 @@ function snack(msg) {
 }
 
 /* ---------- 统计 ---------- */
+function setText(id, value) { const el = document.getElementById(id); if (el) el.textContent = value; }
 async function loadStats() {
   try {
     const s = await api('/api/stats');
-    $('#statTotal').textContent = fmtNum(s.total_visits);
-    $('#statToday').textContent = fmtNum(s.today_visits);
-    $('#statPosts').textContent = fmtNum(s.total_posts);
-    $('#visitChipNum').textContent = fmtNum(s.total_visits);
-    $('#footTotal').textContent = fmtNum(s.total_visits);
-    $('#footToday').textContent = fmtNum(s.today_visits);
-    $('#footPosts').textContent = fmtNum(s.total_posts);
+    setText('statTotal', fmtNum(s.total_visits));
+    setText('statToday', fmtNum(s.today_visits));
+    setText('statPosts', fmtNum(s.total_posts));
     if (s.site_title) document.title = s.site_title;
   } catch (e) { /* 统计失败不影响阅读 */ }
 }

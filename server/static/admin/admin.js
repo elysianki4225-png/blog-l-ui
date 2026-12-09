@@ -39,9 +39,26 @@ const theme = (() => {
 class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
 async function api(path, options = {}) {
   const opts = Object.assign({ credentials: 'same-origin' }, options);
+  const timeoutMs = Number(opts.timeout || 12000);
+  delete opts.timeout;
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
   if (opts.body && typeof opts.body === 'string') opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers);
-  const res = await fetch(path, opts);
+  // 12 秒硬超时：任何悬挂的请求都会被中止并抛出可读错误，不会永远停在转圈/骨架页
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  opts.signal = ctrl.signal;
+  try {
+    const res = await fetch(path, opts);
+    return handleApiResponse(res);
+  } catch (e) {
+    if (e && (e.name === 'AbortError' || /aborted/i.test(String(e.message || '')))) {
+      throw new ApiError('请求超时（12 秒无响应）——服务器慢或网络中断，请稍后重试', 0);
+    }
+    if (e instanceof ApiError) throw e;
+    throw new ApiError('网络错误：' + (e && e.message ? e.message : '请求失败'), 0);
+  } finally { clearTimeout(timer); }
+}
+async function handleApiResponse(res) {
   if (res.status === 401) { enterLogin('登录已过期，请重新登录'); throw new ApiError('未登录', 401); }
   if (!res.ok) {
     let msg = '请求失败（' + res.status + '）';
@@ -111,7 +128,7 @@ function showPasswordsDialog(title, entries) {
 }
 
 /* ---------- 视图切换 ---------- */
-const views = { loading: $('#viewLoading'), setup: $('#viewSetup'), login: $('#viewLogin'), app: $('#viewApp') };
+const views = { loading: $('#viewLoading'), bootError: $('#viewBootError'), setup: $('#viewSetup'), login: $('#viewLogin'), app: $('#viewApp') };
 function showView(name) {
   Object.entries(views).forEach(([k, el]) => { el.hidden = k !== name; });
 }
@@ -784,6 +801,14 @@ $('#backupTgBtn').addEventListener('click', async () => {
 hydrateIcons(document);
 theme.apply(theme.get());
 hydrateIcons(document);
+function showBootError(detail) {
+  $('#bootErrorMsg').textContent = detail || '无法连接服务器。';
+  showView('bootError');
+}
+// 看门狗：无论何种原因（接口僵死、代理超时、JSON 异常……），10 秒后加载视图必须让位，绝不无限转圈
+setTimeout(() => {
+  if (!$('#viewLoading').hidden) showBootError('加载超时——服务器 10 秒内无响应。请确认服务在线后重试（可能是网络或证书问题）。');
+}, 10000);
 (async function boot() {
   try {
     const s = await api('/api/admin/status');
@@ -801,7 +826,7 @@ hydrateIcons(document);
       enterLogin();
     }
   } catch (e) {
-    showView('login');
-    snack('无法连接服务器：' + e.message);
+    showBootError('无法连接服务器：' + e.message);
   }
 })();
+$('#bootRetryBtn').addEventListener('click', () => location.reload());
