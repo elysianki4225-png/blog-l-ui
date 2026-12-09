@@ -786,6 +786,8 @@ async function loadSettings() {
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
     $('#infoVersion').textContent = 'v' + '1.0.0';
     fillTurnstileSettings(s);
+    renderBackupMeta(s);
+    loadSite();
     const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
   } catch (e) { snack(e.message); }
@@ -1281,11 +1283,185 @@ $('#changePassBtn').addEventListener('click', async () => {
     snack('密码已修改，其他设备已退出登录');
   } catch (e) { snack(e.message); }
 });
+/* ---------- 站点与访问：域名 / 端口 / TLS / 小黄云 ---------- */
+function sitePayload() {
+  return {
+    blog_host: ($('#siteBlogHost').value || '').trim(),
+    admin_host: ($('#siteAdminHost').value || '').trim(),
+    app_port: Number($('#siteAppPort').value) || 8000,
+    http_port: Number($('#siteHttpPort').value) || 80,
+    https_port: Number($('#siteHttpsPort').value) || 443,
+    tls_mode: $('#siteTlsMode').value || 'auto',
+    cf_proxy: !!$('#siteCfProxy').checked,
+    le_email: ($('#siteLeEmail').value || '').trim(),
+  };
+}
+
+function renderSiteStatus(site) {
+  const hint = $('#siteStatusHint');
+  if (!hint || !site) return;
+  const cur = site.current || {};
+  const st = site.status || {};
+  const parts = [`当前生效：博客 ${cur.blog_host || '（未设置）'} / 后台 ${cur.admin_host || '（未设置）'} · ${cur.https ? 'HTTPS' : 'HTTP'}`];
+  if (site.helper_installed) {
+    parts.push('root 助手已就绪，保存后自动热重载 Caddy');
+  } else {
+    parts.push('⚠️ 还没装 root 助手：保存后需在服务器执行 sudo bash <安装目录>/scripts/site_apply.sh（重跑 install.sh 可自动装上，以后一键应用）');
+  }
+  if (site.warnings && site.warnings.length) {
+    parts.push('提示：' + site.warnings.join(' '));
+  }
+  if (st && st.state && st.state !== 'never') {
+    parts.push(`上次应用：${st.state === 'ok' ? '成功' : st.state === 'pending' ? '进行中' : '失败'}${st.at ? '（' + String(st.at).replace('T', ' ') + '）' : ''}${st.detail ? ' · ' + st.detail : ''}`);
+  }
+  hint.textContent = parts.join(' ｜ ');
+}
+
+function fillSiteForm(site) {
+  if (!site || !site.config) return;
+  const c = site.config;
+  $('#siteBlogHost').value = c.blog_host || '';
+  $('#siteAdminHost').value = c.admin_host || '';
+  $('#siteAppPort').value = c.app_port || 8000;
+  $('#siteHttpPort').value = c.http_port || 80;
+  $('#siteHttpsPort').value = c.https_port || 443;
+  $('#siteTlsMode').value = c.tls_mode || 'auto';
+  $('#siteCfProxy').checked = !!c.cf_proxy;
+  $('#siteLeEmail').value = c.le_email || '';
+  const pre = $('#siteCaddyfile');
+  if (pre) pre.textContent = site.caddyfile || '';
+  renderSiteStatus(site);
+}
+
+async function loadSite() {
+  if (!$('#siteBlogHost')) return;
+  try {
+    const site = await api('/api/admin/site');
+    fillSiteForm(site);
+  } catch (e) { /* 忽略：设置页其它卡片照常可用 */ }
+}
+
+function renderSiteTests(result) {
+  const box = $('#siteTestResult');
+  if (!box) return;
+  box.hidden = false;
+  const rows = (result.checks || []).map((c) =>
+    `<div class="site-check ${c.ok ? 'ok' : 'bad'}"><b>${c.ok ? '✓' : '✕'} ${esc(c.name)}</b><span>${esc(c.detail)}</span></div>`
+  ).join('');
+  box.innerHTML = `<div class="site-test-head ${result.ok ? 'ok' : 'bad'}">${esc(result.summary || '')}</div>` + rows;
+}
+
+if ($('#siteTestBtn')) {
+  $('#siteTestBtn').addEventListener('click', async () => {
+    const btn = $('#siteTestBtn');
+    btn.disabled = true;
+    const box = $('#siteTestResult');
+    if (box) { box.hidden = false; box.innerHTML = '<div class="site-test-head">正在测试…（最多 30 秒）</div>'; }
+    try {
+      const r = await api('/api/admin/site/test', { method: 'POST', body: sitePayload(), timeout: 40000 });
+      renderSiteTests(r);
+      snack(r.ok ? '测试全部通过' : r.summary);
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="site-test-head bad">${esc(e.message)}</div>`;
+      snack(e.message);
+    }
+    btn.disabled = false;
+  });
+}
+
+if ($('#siteSaveBtn')) {
+  $('#siteSaveBtn').addEventListener('click', async () => {
+    if (!confirm('保存后会按新配置热重载 Caddy（失败自动回滚）。\n如果域名 / 端口改错，可能暂时打不开站点，确定继续？')) return;
+    const btn = $('#siteSaveBtn');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/site', { method: 'PUT', body: sitePayload() });
+      snack(r.helper_installed ? '已保存，正在应用…' : '已保存为待应用配置');
+      fillSiteForm(r.site);
+      if (r.helper_installed) {
+        setTimeout(loadSite, 2500);
+        setTimeout(loadSite, 6000);
+      }
+    } catch (e) { snack(e.message); }
+    btn.disabled = false;
+  });
+}
+
+/* ---------- 备份与数据：导出 / 导入 / 恢复默认设置 ---------- */
 $('#backupDownloadBtn').addEventListener('click', () => { window.location.href = '/api/admin/backup/download'; });
 $('#backupTgBtn').addEventListener('click', async () => {
-  try { const r = await api('/api/admin/backup', { method: 'POST' }); snack(`已发送备份到 TG（${fmtBytes(r.bytes)}）`); }
-  catch (e) { snack(e.message); }
+  try {
+    const r = await api('/api/admin/backup', { method: 'POST' });
+    snack(`已发送备份到 TG（${fmtBytes(r.bytes)}）`);
+    loadSettings();
+  } catch (e) { snack(e.message); }
 });
+
+function renderBackupMeta(s) {
+  const el = $('#backupMeta');
+  if (!el) return;
+  if (s && s.tg_backup_at) {
+    el.textContent = `最近一次发送到 TG：${s.tg_backup_at.replace('T', ' ')} UTC${s.tg_backup_name ? ' · ' + s.tg_backup_name : ''}`;
+  } else {
+    el.textContent = '还没有向 TG 发送过备份';
+  }
+}
+
+if ($('#importFile')) {
+  $('#importFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/json$/i.test(file.name)) { snack('请选择 .json 备份文件'); return; }
+    if (!confirm('导入会覆盖当前的文章、媒体索引、封禁和统计（管理员账号与密码不受影响）。\n导入前会自动快照当前数据库，继续？')) return;
+    const hint = $('#importHint');
+    const btn = $('#importFile');
+    try {
+      if (hint) hint.textContent = '正在导入…';
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      const r = await api('/api/admin/import?confirm=1', { method: 'POST', body: fd, timeout: 120000 });
+      snack(`导入完成：${r.posts} 篇文章、${r.media} 个媒体、${r.blocks} 条封禁；快照 ${r.snapshot}`);
+      if (hint) hint.textContent = `导入完成，已恢复 ${r.posts} 篇文章。旧数据快照：${r.snapshot}`;
+      loadDashboard();
+      loadSettings();
+    } catch (err) {
+      if (hint) hint.textContent = '导入失败：' + err.message;
+      snack(err.message);
+    }
+  });
+}
+
+if ($('#importTgBtn')) {
+  $('#importTgBtn').addEventListener('click', async () => {
+    if (!confirm('从 TG 恢复「最近一次发送」的备份？会覆盖当前文章、媒体索引、封禁和统计。\n导入前会自动快照当前数据库，继续？')) return;
+    const btn = $('#importTgBtn');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/import/tg?confirm=1', { method: 'POST', body: {} , timeout: 120000 });
+      snack(`已从 TG 恢复：${r.posts} 篇文章、${r.media} 个媒体；快照 ${r.snapshot}`);
+      loadDashboard();
+      loadSettings();
+    } catch (e) { snack(e.message); }
+    btn.disabled = false;
+  });
+}
+
+if ($('#resetBtn')) {
+  $('#resetBtn').addEventListener('click', async () => {
+    const scope = $('#resetScope').value;
+    const names = { appearance: '外观与资料', security: '安全与验证', all: '全部设置' };
+    if (!confirm(`恢复「${names[scope] || scope}」的默认值？\n不会动管理员账号、文章、媒体与封禁记录。`)) return;
+    const btn = $('#resetBtn');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/settings/reset', { method: 'POST', body: { scope, confirm: true } });
+      snack(`已恢复默认（清理 ${r.cleared.length} 项）`);
+      loadSettings();
+    } catch (e) { snack(e.message); }
+    btn.disabled = false;
+  });
+}
 
 /* ---------- 启动：状态机 ---------- */
 hydrateIcons(document);

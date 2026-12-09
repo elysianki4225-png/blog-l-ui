@@ -505,6 +505,74 @@
             </div>
           </div>
 
+          <div class="card panel" id="siteCard">
+            <h2><span data-icon="globe" data-icon-class="sm"></span>站点与访问</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
+              博客域名和后台域名<b>各自独立</b>，改一个不会动另一个。支持套 Cloudflare 小黄云，也支持不套；端口可以改到别的值。
+              保存后由服务器上的 root 助手校验并热重载 Caddy（失败自动回滚），不会把站点改挂。
+            </p>
+
+            <div class="ts-keys">
+              <div class="field">
+                <label for="siteBlogHost">博客域名</label>
+                <div class="field-box"><input id="siteBlogHost" type="text" maxlength="253" spellcheck="false" placeholder="blog.example.com"></div>
+              </div>
+              <div class="field">
+                <label for="siteAdminHost">后台域名</label>
+                <div class="field-box"><input id="siteAdminHost" type="text" maxlength="253" spellcheck="false" placeholder="admin.example.com"></div>
+              </div>
+            </div>
+
+            <div class="ts-nums">
+              <div class="field">
+                <label for="siteAppPort">源站端口（安装时确定）</label>
+                <div class="field-box"><input id="siteAppPort" type="number" min="1" max="65535" readonly title="由安装脚本决定，后台不改它；要改请重跑 install.sh"></div>
+              </div>
+              <div class="field">
+                <label for="siteHttpPort">对外 HTTP 端口</label>
+                <div class="field-box"><input id="siteHttpPort" type="number" min="1" max="65535"></div>
+              </div>
+              <div class="field">
+                <label for="siteHttpsPort">对外 HTTPS 端口</label>
+                <div class="field-box"><input id="siteHttpsPort" type="number" min="1" max="65535"></div>
+              </div>
+            </div>
+
+            <div class="field" style="margin-bottom:12px">
+              <label for="siteTlsMode">SSL / TLS 加密模式</label>
+              <div class="field-box">
+                <select id="siteTlsMode">
+                  <option value="off">① HTTP 明文 —— 配合 Cloudflare「Flexible」/ 内网反代</option>
+                  <option value="internal">② 自签 HTTPS —— 配合 Cloudflare「Full」（小黄云下最省事）</option>
+                  <option value="auto">③ 自动申请证书（Let's Encrypt）—— 配合「Full (strict)」或直连</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="lbl"><b>域名套了小黄云</b><span>开了以后端口必须用 Cloudflare 支持的端口；测试时会检查 cf-ray 头确认真的走了 CDN</span></div>
+              <label class="switch"><input type="checkbox" id="siteCfProxy"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+
+            <div class="field" style="margin:4px 0 14px">
+              <label for="siteLeEmail">ACME 邮箱（可选，证书到期提醒用）</label>
+              <div class="field-box"><input id="siteLeEmail" type="email" maxlength="120" spellcheck="false" placeholder="you@example.com"></div>
+            </div>
+
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-outlined" id="siteTestBtn" type="button"><span data-icon="activity" data-icon-class="sm"></span>测试是否可用</button>
+              <button class="btn btn-filled" id="siteSaveBtn" type="button"><span data-icon="globe" data-icon-class="sm"></span>保存并应用</button>
+            </div>
+            <p class="field-hint" id="siteStatusHint">正在读取当前配置…</p>
+
+            <div class="site-test" id="siteTestResult" hidden></div>
+
+            <details class="site-caddy">
+              <summary>查看将要写入的 Caddyfile</summary>
+              <pre id="siteCaddyfile">（加载中…）</pre>
+            </details>
+          </div>
+
           <div class="card panel">
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点信息</h2>
             <div class="setting-row">
@@ -617,12 +685,44 @@
             <div class="field-hint">服务器只保存<b>公钥</b>和一个计数器，无法推算私钥；删除这里的记录即让该密钥失效。</div>
           </div>
 
-          <div class="card panel">
-            <h2><span data-icon="archive" data-icon-class="sm"></span>备份</h2>
-            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">导出全部文章与媒体索引（不含密码与 Token）。可下载到本地，或直接推送到已绑定的 TG 存储会话。</p>
-            <div class="editor-actions">
-              <button class="btn btn-outlined" id="backupDownloadBtn"><span data-icon="download"></span>下载备份 JSON</button>
-              <button class="btn btn-tonal" id="backupTgBtn"><span data-icon="send"></span>发送到 TG</button>
+          <div class="card panel" id="backupCard">
+            <h2><span data-icon="archive" data-icon-class="sm"></span>备份与数据</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
+              导出<b>全站数据</b>：文章、媒体索引、站点设置、访问统计、IP 封禁。<b>不含</b>管理员密码、Telegram Token、Turnstile 密钥。
+              可下载到本地，也可以推送到已绑定的 TG 存储会话，之后从任意一份恢复。
+            </p>
+
+            <div class="setting-row" style="align-items:flex-start">
+              <div class="lbl"><b>导出</b><span id="backupMeta">还没有向 TG 发送过备份</span></div>
+              <div class="btn-row">
+                <button class="btn btn-outlined" id="backupDownloadBtn"><span data-icon="download"></span>下载 JSON</button>
+                <button class="btn btn-tonal" id="backupTgBtn"><span data-icon="send"></span>发送到 TG</button>
+              </div>
+            </div>
+
+            <div class="setting-row" style="align-items:flex-start">
+              <div class="lbl"><b>导入（覆盖）</b><span>导入前会自动把当前数据库快照到 <code class="mono">data/backups/</code>，出问题能回滚</span></div>
+              <div class="btn-row">
+                <label class="btn btn-outlined btn-sm" for="importFile"><span data-icon="upload" data-icon-class="sm"></span>选择备份文件</label>
+                <input id="importFile" type="file" accept="application/json,.json" hidden>
+                <button class="btn btn-tonal btn-sm" id="importTgBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>从 TG 恢复最近一次</button>
+              </div>
+            </div>
+            <p class="field-hint" id="importHint">支持本仓库导出的 <code class="mono">myblog-backup-*.json</code>；导入会覆盖文章、媒体索引、封禁和统计，管理员账号与密码不会被动。</p>
+          </div>
+
+          <div class="card panel" id="resetCard">
+            <h2><span data-icon="refresh" data-icon-class="sm"></span>恢复默认设置</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
+              只清站点配置，<b>不会动</b>管理员账号、文章、媒体和封禁记录。清掉后回到安装时的默认值。
+            </p>
+            <div class="reset-row">
+              <select id="resetScope" aria-label="恢复范围">
+                <option value="appearance">外观与资料（站点名 / 站长资料 / 头像框）</option>
+                <option value="security">安全与验证（Turnstile / 风控开关）</option>
+                <option value="all">全部设置（外观 + 安全）</option>
+              </select>
+              <button class="btn btn-outlined" id="resetBtn" type="button"><span data-icon="refresh"></span>恢复默认</button>
             </div>
           </div>
         </div>

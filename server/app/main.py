@@ -11,8 +11,8 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from . import admin_core, admin_passkeys, admin_posts, admin_sec, admin_storage, common, db, geo, public, security, turnstile
-from .config import CONFIG, DATA_DIR, DEV_MODE
+from . import admin_core, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, db, geo, public, security, turnstile
+from .config import CONFIG, CONFIG_FILE, DATA_DIR, DEV_MODE
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
 BLOG_DIR = APP_DIR / "blog"
@@ -379,6 +379,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_sec.router, prefix="/api/admin")
     app.include_router(admin_storage.router, prefix="/api/admin")
     app.include_router(admin_passkeys.router, prefix="/api/admin")
+    app.include_router(admin_site.router, prefix="/api/admin")
 
     @app.get("/robots.txt")
     async def robots():
@@ -399,6 +400,7 @@ def create_app() -> FastAPI:
     async def _startup() -> None:
         asyncio.create_task(_prune_loop())
         asyncio.create_task(_geo_loop())
+        asyncio.create_task(_config_loop())
 
     @app.get("/{full_path:path}")
     async def spa(full_path: str, request: Request):
@@ -417,6 +419,22 @@ def _seed_from_config() -> None:
         common.set_setting("tg_chat_id", chat)
     if not common.get_setting("site_title"):
         common.set_setting("site_title", "我的博客")
+
+
+async def _config_loop() -> None:
+    """每 10 秒重读 config.json：站点域名由 root 助手应用成功后即可无重启生效。"""
+    while True:
+        try:
+            if CONFIG_FILE.is_file():
+                data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+                for key in ("blog_host", "admin_host"):
+                    if key in data:
+                        CONFIG[key] = (data.get(key) or "").strip()
+                if "https" in data:
+                    CONFIG["https"] = bool(data["https"])
+        except Exception:
+            pass
+        await asyncio.sleep(3)
 
 
 async def _geo_loop() -> None:

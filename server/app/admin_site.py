@@ -1,0 +1,224 @@
+"""管理后台 API：站点与访问（域名 / 端口 / TLS 三模式 / Cloudflare 小黄云 / 连通性测试）"""
+from __future__ import annotations
+
+import asyncio
+import socket
+import ssl
+import time
+from dataclasses import asdict
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from . import common, site_config
+
+router = APIRouter()
+
+
+class SitePayload(BaseModel):
+    blog_host: str = Field(default="", max_length=253)
+    admin_host: str = Field(default="", max_length=253)
+    app_port: int = Field(default=8000, ge=1, le=65535)
+    http_port: int = Field(default=80, ge=1, le=65535)
+    https_port: int = Field(default=443, ge=1, le=65535)
+    tls_mode: str = Field(default="auto", max_length=12)
+    cf_proxy: bool = False
+    le_email: str = Field(default="", max_length=120)
+
+
+def _from_payload(payload: SitePayload) -> site_config.SiteConfig:
+    cfg = site_config.SiteConfig(
+        blog_host=payload.blog_host,
+        admin_host=payload.admin_host,
+        app_port=payload.app_port,
+        http_port=payload.http_port,
+        https_port=payload.https_port,
+        tls_mode=payload.tls_mode.strip().lower(),
+        cf_proxy=bool(payload.cf_proxy),
+        le_email=payload.le_email.strip(),
+    )
+    cfg.blog_host = site_config.clean_host(cfg.blog_host)
+    cfg.admin_host = site_config.clean_host(cfg.admin_host)
+    return cfg
+
+
+@router.get("/site")
+async def get_site(request: Request):
+    common.require_full_admin(request)
+    return site_config.snapshot()
+
+
+@router.get("/site/caddyfile")
+async def get_caddyfile(request: Request):
+    common.require_full_admin(request)
+    cfg = site_config.load()
+    return Response(
+        content=site_config.build_caddyfile(cfg),
+        media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.put("/site")
+async def put_site(payload: SitePayload, request: Request):
+    common.require_full_admin(request)
+    cfg = _from_payload(payload)
+    errors = site_config.validate(cfg)
+    if errors:
+        raise HTTPException(status_code=400, detail="；".join(errors))
+    site_config.save(cfg)
+    helper = site_config.helper_installed()
+    if helper:
+        site_config.request_apply(common.require_full_admin(request).get("username", "admin"))
+    return {
+        "ok": True,
+        "saved": True,
+        "helper_installed": helper,
+        "applied": False,
+        "detail": "已保存，root 助手会在几秒内应用并重启 Caddy 配置" if helper
+        else "已保存为待应用配置。还没安装 root 助手：请在服务器执行 sudo bash <安装目录>/scripts/site_apply.sh 立即应用（重跑一次 install.sh 可自动安装助手，以后就能在面板一键应用）",
+        "site": site_config.snapshot(),
+    }
+
+
+@router.post("/site/apply")
+async def apply_site(request: Request):
+    admin = common.require_full_admin(request)
+    cfg = site_config.load()
+    errors = site_config.validate(cfg)
+    if errors:
+        raise HTTPException(status_code=400, detail="；".join(errors))
+    if not site_config.helper_installed():
+        raise HTTPException(
+            status_code=409,
+            detail="还没安装 root 助手（重跑 install.sh，或在服务器执行 sudo bash <安装目录>/scripts/site_apply.sh）",
+        )
+    site_config.request_apply(admin.get("username", "admin"))
+    return {"ok": True, "detail": "已提交应用，几秒后刷新状态"}
+
+
+# ---------- 连通性测试 ----------
+def _fmt_addr(infos) -> str:
+    addrs = []
+    for info in infos:
+        addr = info[4][0]
+        if addr not in addrs:
+            addrs.append(addr)
+    return " / ".join(addrs[:4])
+
+
+async def _check_dns(host: str) -> dict:
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await asyncio.wait_for(loop.run_in_executor(None, socket.getaddrinfo, host, None), timeout=6)
+        return {"name": "DNS 解析", "ok": True, "detail": f"{host} → {_fmt_addr(infos)}"}
+    except Exception as e:
+        return {"name": "DNS 解析", "ok": False, "detail": f"{host} 解析失败：{e}"}
+
+
+async def _check_origin(port: int) -> dict:
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            r = await client.get(f"http://127.0.0.1:{port}/healthz")
+        ok = r.status_code == 200
+        return {"name": "应用本体", "ok": ok, "detail": f"127.0.0.1:{port}/healthz → {r.status_code}"}
+    except Exception as e:
+        return {"name": "应用本体", "ok": False, "detail": f"连不上应用端口 {port}：{e}"}
+
+
+def _tls_probe(host: str, port: int, verify: bool) -> dict:
+    ctx = ssl.create_default_context()
+    if not verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=6) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                cert = tls.getpeercert()
+                if verify:
+                    return {"name": "TLS 证书", "ok": True, "detail": "证书校验通过（Cloudflare Full strict / 直连可用）"}
+                subject = ""
+                if cert:
+                    for part in cert.get("subject", ()):
+                        for k, v in part:
+                            if k == "commonName":
+                                subject = v
+                return {"name": "TLS 证书", "ok": True, "detail": f"自签证书可握手（CN={subject or host}）"}
+    except ssl.SSLCertVerificationError as e:
+        return {"name": "TLS 证书", "ok": False, "detail": f"证书校验失败：{e.verify_message or e}"}
+    except Exception as e:
+        return {"name": "TLS 证书", "ok": False, "detail": f"TLS 握手失败：{e}"}
+
+
+async def _check_through_caddy(host: str, cfg: site_config.SiteConfig) -> dict:
+    if cfg.tls_mode == "off":
+        port, scheme = cfg.http_port, "http"
+    else:
+        port, scheme = cfg.https_port, "https"
+    url = f"{scheme}://127.0.0.1:{port}/healthz"
+    try:
+        async with httpx.AsyncClient(timeout=8.0, verify=False, follow_redirects=False) as client:
+            r = await client.get(url, headers={"Host": host})
+        ok = r.status_code == 200
+        return {"name": "Caddy 路由", "ok": ok, "detail": f"Host: {host} → {scheme} 127.0.0.1:{port} 返回 {r.status_code}"}
+    except Exception as e:
+        return {"name": "Caddy 路由", "ok": False, "detail": f"经 127.0.0.1:{port} 访问失败：{e}"}
+
+
+async def _check_public(host: str, cfg: site_config.SiteConfig) -> dict:
+    if cfg.cf_proxy:
+        url = f"https://{host}/healthz"
+    elif cfg.tls_mode == "off":
+        url = f"http://{host}" + ("" if cfg.http_port == 80 else f":{cfg.http_port}") + "/healthz"
+    else:
+        url = f"https://{host}" + ("" if cfg.https_port == 443 else f":{cfg.https_port}") + "/healthz"
+    try:
+        async with httpx.AsyncClient(timeout=10.0, verify=True, follow_redirects=True) as client:
+            r = await client.get(url)
+        cf_ray = r.headers.get("cf-ray")
+        server = r.headers.get("server", "")
+        via_cf = bool(cf_ray) or "cloudflare" in server.lower()
+        detail = f"{url} → {r.status_code}"
+        if via_cf:
+            detail += f"；Cloudflare 已代理（cf-ray {cf_ray or '有'}）"
+        elif cfg.cf_proxy:
+            detail += "；⚠️ 没看到 Cloudflare 头，可能小黄云没开或 DNS 还没生效"
+        return {"name": "公网访问", "ok": r.status_code == 200, "detail": detail}
+    except Exception as e:
+        return {"name": "公网访问", "ok": False, "detail": f"{url} 打不开：{e}"}
+
+
+@router.post("/site/test")
+async def test_site(payload: SitePayload, request: Request):
+    """按当前表单（未保存也可以）做一次连通性体检：DNS、应用、TLS、Caddy 路由、公网。"""
+    common.require_full_admin(request)
+    cfg = _from_payload(payload)
+    errors = site_config.validate(cfg)
+    if errors:
+        return {"ok": False, "checks": [{"name": "配置校验", "ok": False, "detail": "；".join(errors)}], "summary": "配置有问题，先改好再测"}
+
+    checks: list[dict] = []
+    for host, label in ((cfg.blog_host, "博客域名"), (cfg.admin_host, "后台域名")):
+        res = await _check_dns(host)
+        res["name"] = f"{label} DNS"
+        checks.append(res)
+
+    checks.append(await _check_origin(cfg.app_port))
+
+    if cfg.tls_mode != "off":
+        checks.append(
+            await asyncio.get_running_loop().run_in_executor(
+                None, _tls_probe, cfg.blog_host, cfg.https_port, cfg.tls_mode == "auto"
+            )
+        )
+    else:
+        checks.append({"name": "TLS 证书", "ok": True, "detail": "当前是 HTTP 模式（配合 Cloudflare Flexible），不需要源站证书"})
+
+    checks.append(await _check_through_caddy(cfg.blog_host, cfg))
+    checks.append(await _check_through_caddy(cfg.admin_host, cfg))
+    checks.append(await _check_public(cfg.blog_host, cfg))
+
+    failed = [c for c in checks if not c["ok"]]
+    summary = "全部通过" if not failed else f"{len(failed)} 项没通过：" + "、".join(c["name"] for c in failed)
+    return {"ok": not failed, "checks": checks, "summary": summary, "tested_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
