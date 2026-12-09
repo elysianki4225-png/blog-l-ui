@@ -156,7 +156,7 @@ step() {  # step <key> <pending|running|done|failed> [detail]
     [ "$LOG_IS_STDOUT" = "1" ] || printf '\n▸ [%s] %s\n' "$key" "${STEP_NAME[$key]}" >> "$LOG_FILE" 2>/dev/null || true
   fi
   STEP_STATUS[$key]="$st"
-  if [ -n "$detail" ]; then STEP_DETAIL[$key]=$(printf '%s' "$detail" | tr -d '|\n\r' | head -c 300); fi
+  if [ -n "$detail" ]; then local _d; _d=$(printf '%s' "$detail" | tr -d '|\n\r'); STEP_DETAIL[$key]="${_d:0:300}"; fi
   CURRENT_STEP="$key"
   export STEP_STATUS_$key="$st" STEP_DETAIL_$key="${STEP_DETAIL[$key]}" INSTALL_STATE BLOG_HOST ADMIN_HOST CURRENT_STEP
   write_status running
@@ -165,17 +165,17 @@ step() {  # step <key> <pending|running|done|failed> [detail]
 # 从 journal 里抓 caddy 报的最关键一行（进度页/日志里直接说人话）
 journal_caddy_err() {
   local line msg
-  line=$(journalctl -u caddy -n 80 --no-pager 2>/dev/null | grep -E 'Error:|error:|address already in use|bind:|no space|timeout|refusing|unauthori[sz]ed|denied|connection refused' | tail -1)
+  line=$(journalctl -u caddy -n 80 --no-pager 2>/dev/null | { grep -E 'Error:|error:|address already in use|bind:|no space|timeout|refusing|unauthori[sz]ed|denied|connection refused' || true; } | tail -1)
   [ -z "$line" ] && return 0
-  msg=$(printf '%s' "$line" | grep -oE '"msg":"[^"]*"' | tail -1 | sed -E 's/^"msg":"//; s/"$//')
+  msg=$(printf '%s' "$line" | { grep -oE '"msg":"[^"]*"' || true; } | tail -1 | sed -E 's/^"msg":"//; s/"$//')
   if [ -z "$msg" ]; then
     case "$line" in
       *Error:*) msg="Error:${line#*Error:}";;
       *error:*) msg="error:${line#*error:}";;
-      *)        msg=$(printf '%s' "$line" | cut -c1-240);;
+      *)        msg="${line:0:240}";;
     esac
   fi
-  printf '%s' "$msg" | head -c 260
+  printf '%s' "${msg:0:260}"
 }
 
 # 安装中途失败时，尽力把“上一次还能用的站”救回来：
@@ -226,11 +226,28 @@ restore_previous_web() {
   return 0
 }
 
+# 兜底：任何未走 die() 的意外退出（set -e 在函数/管道里杀死脚本）都要在终端说人话，
+# 否则 redirect 之后终端零输出，用户只看到“屏幕一下子回到提示符”，不知道发生了什么。
+_on_exit() {
+  local rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  [ "${INSTALL_STATE:-}" = "failed" ] && return 0   # die() 已处理过
+  INSTALL_STATE=failed
+  local detail="安装脚本意外退出（exit $rc）。完整日志：${LOG_FILE:-/var/log/myblog-install.log}（可直接重跑脚本，幂等安全）"
+  FAILED_MSG="$detail"; export FAILED_MSG
+  type write_status >/dev/null 2>&1 && write_status failed "${CURRENT_STEP:-}" >/dev/null 2>&1 || true
+  [ -n "${LOG_FILE:-}" ] && printf '[x] %s\n' "$detail" >>"$LOG_FILE" 2>/dev/null || true
+  printf '\n[x] %s\n' "$detail" >&3 2>/dev/null || true
+  type restore_previous_web >/dev/null 2>&1 && restore_previous_web >/dev/null 2>&1 || true
+  return 0
+}
+trap _on_exit EXIT
+
 die() {
   local msg="$*"
   printf '%s[x]%s %s\n' "$C_RED" "$C_RESET" "$msg" >&2
   [ "$LOG_IS_STDOUT" = "1" ] || printf '[x] %s\n' "$msg" >> "$LOG_FILE"
-  [ -n "${C_RESET:-}" ] && printf '%s[x]%s %s\n' "$C_RED" "$C_RESET" "$msg" >&3 2>/dev/null || true
+  printf '\n[x] %s\n' "$msg" >&3 2>/dev/null || true
   [ -n "$CURRENT_STEP" ] && step "$CURRENT_STEP" failed "$msg" || true
   INSTALL_STATE="failed"
   export INSTALL_STATE FAILED_MSG="$msg"
@@ -717,7 +734,8 @@ sweep_stale_status_pages() {
   local pid
   pgrep -f 'myblog-status\.[A-Za-z0-9]*/server\.py' 2>/dev/null | while read -r pid; do
     [ -n "$pid" ] && [ "$pid" != "$$" ] && kill -9 "$pid" 2>/dev/null || true
-  done
+  done || true
+  return 0
 }
 
 # ============================================================
