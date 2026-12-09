@@ -69,20 +69,43 @@ async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_p
     page = max(1, page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
-    where = "WHERE malicious = 1" if malicious else ""
+    where = "WHERE v.malicious = 1" if malicious else ""
+    # 后台悄悄识别一批未出境查询过的 IP（不阻塞本次请求）
+    try:
+        import asyncio
+        from . import geo as _geo
+        asyncio.create_task(asyncio.to_thread(_geo.resolve_pending, 8))
+    except Exception:
+        pass
     with db.connect() as conn:
-        total = conn.execute(f"SELECT COUNT(*) AS c FROM visit_log {where}").fetchone()["c"]
+        total = conn.execute(f"SELECT COUNT(*) AS c FROM visit_log v {where}").fetchone()["c"]
         rows = conn.execute(
-            f"SELECT id, ts, ip_mask, ip_tag, ua, path, score, malicious, reasons "
-            f"FROM visit_log {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            f"SELECT v.id, v.ts, v.ip_mask, v.ip_tag, v.ua, v.path, v.score, v.malicious, v.reasons, "
+            f"COALESCE(g.country_code, '') AS cc "
+            f"FROM visit_log v LEFT JOIN visit_geo g ON g.ip_raw = v.ip_raw "
+            f"{where} ORDER BY v.id DESC LIMIT ? OFFSET ?",
             (per_page, offset),
         ).fetchall()
     items = [{
         "id": r["id"], "ts": r["ts"], "ip_mask": r["ip_mask"], "ip_tag": r["ip_tag"],
         "ua": (r["ua"] or "")[:120], "path": r["path"][:200],
         "score": r["score"], "malicious": bool(r["malicious"]), "reasons": r["reasons"],
+        "cc": r["cc"],
     } for r in rows]
     return {"items": items, "total": total, "page": page, "pages": (total + per_page - 1) // per_page}
+
+
+@router.get("/visits/geo")
+async def visits_geo(request: Request):
+    """各国家访问累计（geo_daily，不随 48h 日志清理）。"""
+    common.require_admin(request)
+    from . import geo
+    try:
+        import asyncio
+        asyncio.create_task(asyncio.to_thread(geo.resolve_pending, 8))
+    except Exception:
+        pass
+    return geo.country_totals()
 
 
 class BanFromLogPayload(BaseModel):

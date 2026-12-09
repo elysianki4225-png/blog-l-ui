@@ -85,6 +85,18 @@ CREATE TABLE IF NOT EXISTS visit_log (
 CREATE INDEX IF NOT EXISTS idx_visit_ts ON visit_log(ts);
 CREATE INDEX IF NOT EXISTS idx_visit_mal ON visit_log(malicious, ts);
 CREATE INDEX IF NOT EXISTS idx_visit_day ON visit_log(day);
+CREATE TABLE IF NOT EXISTS visit_geo (
+  ip_raw TEXT PRIMARY KEY,
+  country_code TEXT NOT NULL DEFAULT '??',
+  resolved_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS geo_daily (
+  day TEXT NOT NULL,
+  country_code TEXT NOT NULL,
+  requests INTEGER NOT NULL DEFAULT 0,
+  malicious INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, country_code)
+);
 CREATE TABLE IF NOT EXISTS ip_blocks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   cidr TEXT NOT NULL UNIQUE,

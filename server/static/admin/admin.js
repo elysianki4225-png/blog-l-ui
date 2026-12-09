@@ -442,10 +442,13 @@ $('#mediaGrid').addEventListener('click', async (e) => {
 
 /* ---------- 访问与 IP ---------- */
 const visitsState = { page: 1, malicious: 0, pages: 1 };
+let geoLoaded = false;
 $$('.tab[data-ip-tab]').forEach(tab => tab.addEventListener('click', () => {
   $$('.tab[data-ip-tab]').forEach(t => t.classList.toggle('active', t === tab));
   $('#ipTabVisits').hidden = tab.dataset.ipTab !== 'visits';
   $('#ipTabBlocks').hidden = tab.dataset.ipTab !== 'blocks';
+  $('#ipTabGeo').hidden = tab.dataset.ipTab !== 'geo';
+  if (tab.dataset.ipTab === 'geo') loadGeo(!geoLoaded);
 }));
 $('#visitsAllChip').addEventListener('click', () => { visitsState.malicious = 0; $('#visitsAllChip').classList.add('active'); $('#visitsMalChip').classList.remove('active'); loadVisits(1); });
 $('#visitsMalChip').addEventListener('click', () => { visitsState.malicious = 1; $('#visitsMalChip').classList.add('active'); $('#visitsAllChip').classList.remove('active'); loadVisits(1); });
@@ -462,7 +465,7 @@ async function loadVisits(page) {
       tbody.innerHTML = d.items.map(v => `
         <tr>
           <td class="mono">${esc(String(v.ts).replace('T', ' ').slice(5, 19))}</td>
-          <td class="mono">${esc(v.ip_mask)}</td>
+          <td class="mono">${esc(v.ip_mask)} <span class="ip-geo" title="${esc(geoName(v.cc))}">${geoFlag(v.cc)} ${esc((v.cc || '').toUpperCase())}</span></td>
           <td><span class="chip outline" style="height:26px;font-size:11px">~${esc(v.ip_tag)}</span></td>
           <td class="mono reason-cell" title="${esc(v.path)}${v.reasons ? ' · ' + esc(v.reasons) : ''}">${esc(v.path)}</td>
           <td>${v.malicious ? `<span class="chip error">恶意 ${v.score}</span>` : `<span class="chip">正常 ${v.score}</span>`}</td>
@@ -888,3 +891,109 @@ setTimeout(() => {
   }
 })();
 $('#bootRetryBtn').addEventListener('click', () => location.reload());
+/* ---------- 国家地图（世界地图 + 国家排行） ---------- */
+const GEO_SHADES = ['#EFE6FD', '#D9C6F5', '#BEA3EA', '#9677D6', '#6D4AAE'];
+const GEO_EMPTY = '#ECE9EE';
+let worldSvgCache = null;
+
+function geoBucket(v, max) {
+  if (!v || max <= 0) return -1;
+  const t = Math.log(v + 1) / Math.log(max + 1);
+  return Math.min(GEO_SHADES.length - 1, Math.floor(t * GEO_SHADES.length));
+}
+
+async function loadGeo(force) {
+  const box = $('#geoMapBox');
+  try {
+    if (!worldSvgCache) {
+      const res = await fetch('/static/shared/world.svg', { cache: 'force-cache' });
+      if (!res.ok) throw new Error('地图资源加载失败（HTTP ' + res.status + '）');
+      worldSvgCache = await res.text();
+    }
+    if (force || !box.querySelector('svg')) box.innerHTML = worldSvgCache;
+    const d = await api('/api/admin/visits/geo');
+    renderGeo(d);
+    geoLoaded = true;
+  } catch (e) {
+    snack(e.message || '国家地图加载失败');
+  }
+}
+
+function renderGeo(d) {
+  const items = (d && d.items) || [];
+  const totals = (d && d.totals) || { requests: 0, malicious: 0, countries: 0 };
+  $('#geoTotalCountries').textContent = `${fmtNum(totals.countries)} 个国家/地区`;
+  $('#geoTotalRequests').textContent = `${fmtNum(totals.requests)} 次请求`;
+  $('#geoTotalMalicious').textContent = `${fmtNum(totals.malicious)} 次恶意`;
+
+  const byCode = new Map(items.map(i => [String(i.cc).toUpperCase(), i]));
+  const max = items.reduce((m, i) => Math.max(m, i.requests || 0), 0);
+
+  // 着色：路径 id 即 ISO alpha-2 小写
+  const svg = $('#geoMapBox svg');
+  if (svg) {
+    svg.querySelectorAll('path').forEach(p => {
+      const code = (p.id || '').toUpperCase();
+      const it = byCode.get(code);
+      const bucket = it ? geoBucket(it.requests, max) : -1;
+      p.style.fill = bucket >= 0 ? GEO_SHADES[bucket] : GEO_EMPTY;
+      p.dataset.cc = code;
+      p.dataset.requests = it ? String(it.requests) : '0';
+      p.dataset.malicious = it ? String(it.malicious || 0) : '0';
+    });
+  }
+
+  // 悬停提示
+  const tip = $('#geoTooltip');
+  const card = $('.geo-map-card');
+  if (svg && tip && card) {
+    svg.querySelectorAll('path').forEach(p => {
+      p.addEventListener('mousemove', ev => {
+        const code = p.dataset.cc || '';
+        const req = Number(p.dataset.requests || 0);
+        const mal = Number(p.dataset.malicious || 0);
+        const share = totals.requests > 0 ? ((req / totals.requests) * 100).toFixed(1) : '0.0';
+        tip.textContent = `${geoFlag(code)} ${geoName(code)} · ${fmtNum(req)} 次请求 · 恶意 ${fmtNum(mal)} · 占比 ${share}%`;
+        tip.hidden = false;
+        const rect = card.getBoundingClientRect();
+        tip.style.left = (ev.clientX - rect.left + 12) + 'px';
+        tip.style.top = (ev.clientY - rect.top + 12) + 'px';
+      });
+      p.addEventListener('mouseleave', () => { tip.hidden = true; });
+    });
+  }
+
+  // 排行榜 Top 8 + 其他
+  const rank = $('#geoRank');
+  if (!items.length) {
+    rank.innerHTML = '<div class="geo-empty">暂无国家统计。访客日志写入后，后台会先识别 IP 出境国家（同一 IP 只识别一次），识别完成后这里会出现排行。</div>';
+    return;
+  }
+  const sorted = [...items].sort((a, b) => (b.requests || 0) - (a.requests || 0));
+  const top = sorted.slice(0, 8);
+  const rest = sorted.slice(8);
+  const restReq = rest.reduce((s, i) => s + (i.requests || 0), 0);
+  const restMal = rest.reduce((s, i) => s + (i.malicious || 0), 0);
+  const rows = top.map((it, idx) => {
+    const code = String(it.cc).toUpperCase();
+    const pct = max > 0 ? Math.round((it.requests / max) * 100) : 0;
+    return `<div class="geo-rank-row">
+      <span class="geo-rank-idx">${idx + 1}</span>
+      <span class="geo-rank-flag">${geoFlag(code)}</span>
+      <span class="geo-rank-name" title="${esc(geoName(code))}">${esc(geoName(code))}</span>
+      <span class="geo-rank-bar"><span style="width:${pct}%"></span></span>
+      <span class="geo-rank-num mono">${fmtNum(it.requests)}</span>
+    </div>`;
+  });
+  if (rest.length) {
+    rows.push(`<div class="geo-rank-row geo-rank-rest">
+      <span class="geo-rank-idx">…</span>
+      <span class="geo-rank-flag">🌐</span>
+      <span class="geo-rank-name">其余 ${rest.length} 个国家/地区</span>
+      <span class="geo-rank-bar"><span style="width:${max > 0 ? Math.round((restReq / max) * 100) : 0}%"></span></span>
+      <span class="geo-rank-num mono">${fmtNum(restReq)}</span>
+    </div>`);
+  }
+  rank.innerHTML = rows.join('');
+}
+$('#geoRefreshBtn').addEventListener('click', () => loadGeo(true));
