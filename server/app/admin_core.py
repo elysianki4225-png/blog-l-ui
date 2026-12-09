@@ -6,7 +6,7 @@ import secrets
 import string
 from datetime import date, timedelta
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -316,6 +316,7 @@ async def get_settings(request: Request):
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_secret", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
+        "tg_backup_file_id", "tg_backup_at", "tg_backup_name",
     ])
     return {
         "telegram_bot_token_masked": common.mask_token(s["tg_bot_token"]),
@@ -341,6 +342,9 @@ async def get_settings(request: Request):
         "turnstile_pass_minutes": int(s["turnstile_pass_minutes"] or 120),
         "risk_scan_block": (s["risk_scan_block"] or "1") == "1",
         "risk_preview_block": s["risk_preview_block"] == "1",
+        "tg_backup_at": s["tg_backup_at"] or "",
+        "tg_backup_name": s["tg_backup_name"] or "",
+        "tg_backup_available": bool(s["tg_backup_file_id"]),
         "media_storage": s["media_storage"] or "auto",
         "blog_host": CONFIG.get("blog_host", ""),
         "admin_host": CONFIG.get("admin_host", ""),
@@ -467,21 +471,172 @@ async def test_telegram(request: Request):
 
 # ---------- 备份到 Telegram ----------
 def build_backup_payload() -> bytes:
+    """导出全站数据（文章 / 媒体索引 / 站点设置 / 统计 / 封禁），不含任何密码与 Token。"""
+    safe_settings = [
+        "site_title", "author_name", "author_bio", "author_avatar", "author_frame", "author_frame_css",
+        "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
+        "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
+        "turnstile_site_key", "turnstile_login_threshold", "turnstile_pass_minutes",
+        "risk_scan_block", "risk_preview_block",
+    ]
+    settings = common.get_settings_dict(safe_settings)
     with db.connect() as conn:
         posts = [dict(r) for r in conn.execute(
-            "SELECT id, title, slug, content_md, excerpt, status, view_count, created_at, updated_at, published_at FROM posts"
+            "SELECT id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
+            "view_count, created_at, updated_at, published_at FROM posts"
         ).fetchall()]
         media = [dict(r) for r in conn.execute(
             "SELECT id, filename, mime, size, storage, tg_file_id, created_at FROM media"
         ).fetchall()]
+        counters = [dict(r) for r in conn.execute("SELECT key, value FROM counters").fetchall()]
+        stats_daily = [dict(r) for r in conn.execute(
+            "SELECT day, visits FROM stats_daily"
+        ).fetchall()]
+        ip_blocks = [dict(r) for r in conn.execute(
+            "SELECT cidr, reason, created_at, created_by FROM ip_blocks"
+        ).fetchall()]
     doc = {
         "format": "myblog-backup",
-        "version": APP_VERSION,
+        "version": 2,
+        "app_version": APP_VERSION,
         "exported_at": security.iso_now(),
+        "counts": {
+            "posts": len(posts), "published": sum(1 for p in posts if p["status"] == "published"),
+            "media": len(media), "blocks": len(ip_blocks),
+        },
+        "settings": settings,
         "posts": posts,
         "media": media,
+        "counters": counters,
+        "stats_daily": stats_daily,
+        "ip_blocks": ip_blocks,
     }
     return json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _snapshot_db_file() -> str:
+    """导入前先把当前数据库完整备份一份（回滚用），返回文件名。"""
+    import sqlite3 as _sqlite3
+    from datetime import datetime as _dt
+    from .config import DATA_DIR
+
+    backup_dir = DATA_DIR / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    name = f"pre-import-{_dt.utcnow().strftime('%Y%m%d-%H%M%S')}.db"
+    target = backup_dir / name
+    src = _sqlite3.connect(db.DB_PATH, timeout=15)
+    dst = _sqlite3.connect(target)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    return name
+
+
+# 导入时永远不覆盖的键：装好站点的状态、机器人凭据、Turnstile 密钥
+IMPORT_PROTECTED = {"setup_done", "tg_bot_token", "tg_chat_id", "turnstile_secret", "tg_backup_file_id", "tg_backup_at"}
+
+
+def restore_from_bundle(raw: bytes) -> dict:
+    """把导出的 JSON 恢复进数据库：先快照，再一个事务替换文章/媒体/封禁/统计，设置只覆盖安全子集。"""
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="这不是一个有效的 JSON 备份文件")
+    if not isinstance(doc, dict) or doc.get("format") != "myblog-backup":
+        raise HTTPException(status_code=400, detail="备份格式不对：缺少 myblog-backup 标记")
+    posts = doc.get("posts")
+    if not isinstance(posts, list):
+        raise HTTPException(status_code=400, detail="备份里没有文章数据（posts）")
+
+    media = doc.get("media") if isinstance(doc.get("media"), list) else []
+    settings = doc.get("settings") if isinstance(doc.get("settings"), dict) else {}
+    counters = doc.get("counters") if isinstance(doc.get("counters"), list) else []
+    stats_daily = doc.get("stats_daily") if isinstance(doc.get("stats_daily"), list) else []
+    blocks = doc.get("ip_blocks") if isinstance(doc.get("ip_blocks"), list) else []
+
+    snapshot = _snapshot_db_file()
+
+    def val(row, key, default=None):
+        v = row.get(key, default)
+        return default if v is None else v
+
+    with db.connect() as conn:
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM posts")
+            conn.execute("DELETE FROM media")
+            conn.execute("DELETE FROM ip_blocks")
+            conn.execute("DELETE FROM counters")
+            conn.execute("DELETE FROM stats_daily")
+            for p in posts:
+                conn.execute(
+                    "INSERT INTO posts(id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
+                    "view_count, created_at, updated_at, published_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        val(p, "id"), str(val(p, "title", "无标题"))[:200], str(val(p, "slug", "post"))[:200],
+                        str(val(p, "content_md", "")), str(val(p, "excerpt", ""))[:500],
+                        "published" if val(p, "status") == "published" else "draft",
+                        val(p, "cover_media_id"),
+                        str(val(p, "post_css", ""))[:8000],
+                        str(val(p, "post_js", ""))[:20000],
+                        int(val(p, "view_count", 0) or 0),
+                        str(val(p, "created_at", security.iso_now())), str(val(p, "updated_at", security.iso_now())),
+                        val(p, "published_at"),
+                    ),
+                )
+            for m in media:
+                conn.execute(
+                    "INSERT INTO media(id, filename, mime, size, storage, tg_file_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        val(m, "id"), str(val(m, "filename", "file"))[:200], str(val(m, "mime", "application/octet-stream"))[:120],
+                        int(val(m, "size", 0) or 0), "telegram" if val(m, "storage") == "telegram" else "local",
+                        val(m, "tg_file_id"), str(val(m, "created_at", security.iso_now())),
+                    ),
+                )
+            for b in blocks:
+                cidr = security.normalize_ip_or_cidr(str(val(b, "cidr", "")))
+                if not cidr:
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO ip_blocks(cidr, reason, created_at, created_by) VALUES (?, ?, ?, ?)",
+                    (cidr, str(val(b, "reason", ""))[:200], str(val(b, "created_at", security.iso_now())),
+                     str(val(b, "created_by", "import"))[:40]),
+                )
+            for c in counters:
+                conn.execute("INSERT OR REPLACE INTO counters(key, value) VALUES (?, ?)",
+                             (str(val(c, "key", ""))[:60], int(val(c, "value", 0) or 0)))
+            for d in stats_daily:
+                day = str(val(d, "day", ""))[:10]
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                    continue
+                conn.execute("INSERT OR REPLACE INTO stats_daily(day, visits) VALUES (?, ?)",
+                             (day, int(val(d, "visits", 0) or 0)))
+            restored_keys = 0
+            for key, value in settings.items():
+                if key in IMPORT_PROTECTED or not isinstance(key, str) or not key:
+                    continue
+                conn.execute(
+                    "INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    (key, str(value)[:4000], security.iso_now()),
+                )
+                restored_keys += 1
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            raise HTTPException(status_code=400, detail=f"导入失败，已回滚（快照：{snapshot}）：{e}") from e
+    security.invalidate_blocklist()
+    return {
+        "ok": True,
+        "snapshot": snapshot,
+        "posts": len(posts),
+        "media": len(media),
+        "blocks": len(blocks),
+        "settings": restored_keys,
+    }
 
 
 @router.get("/backup/download")
@@ -494,6 +649,107 @@ async def backup_download(request: Request):
         media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.post("/backup")
+async def backup_to_telegram(request: Request):
+    common.require_full_admin(request)
+    s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
+    if not (s["tg_bot_token"] and s["tg_chat_id"]):
+        raise HTTPException(status_code=400, detail="请先在设置中绑定 Telegram Bot 与存储会话")
+    payload = build_backup_payload()
+    filename = f"myblog-backup-{security.today_str()}.json"
+    client = TelegramClient(s["tg_bot_token"])
+    try:
+        res = await client.send_document_bytes(s["tg_chat_id"], filename, payload, "application/json",
+                                               caption=f"我的博客备份 {security.iso_now()} UTC")
+    except TelegramError as e:
+        raise HTTPException(status_code=502, detail=f"备份发送失败：{e}") from e
+    doc = (res or {}).get("document") or {}
+    if doc.get("file_id"):
+        common.set_setting("tg_backup_file_id", doc["file_id"])
+        common.set_setting("tg_backup_at", security.iso_now())
+        common.set_setting("tg_backup_name", filename)
+    return {"ok": True, "filename": filename, "bytes": len(payload)}
+
+
+@router.post("/import")
+async def import_backup(request: Request, confirm: int = 0, file: UploadFile = File(...)):
+    """从本地上传的 JSON 备份恢复（会先自动快照当前数据库）。"""
+    common.require_full_admin(request)
+    if confirm != 1:
+        raise HTTPException(status_code=400, detail="请确认导入：这会覆盖当前文章、媒体索引、封禁与统计")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="文件是空的")
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="备份文件太大（上限 20MB）")
+    return restore_from_bundle(raw)
+
+
+@router.post("/import/tg")
+async def import_from_telegram(request: Request, confirm: int = 0):
+    """从 Telegram 拉回「最近一次发送的备份」并恢复。"""
+    common.require_full_admin(request)
+    if confirm != 1:
+        raise HTTPException(status_code=400, detail="请确认导入：这会覆盖当前文章、媒体索引、封禁与统计")
+    s = common.get_settings_dict(["tg_bot_token", "tg_chat_id", "tg_backup_file_id"])
+    if not (s["tg_bot_token"] and s["tg_chat_id"]):
+        raise HTTPException(status_code=400, detail="请先在设置中绑定 Telegram Bot 与存储会话")
+    if not s["tg_backup_file_id"]:
+        raise HTTPException(status_code=400, detail="还没有向 TG 发送过备份，先点「发送到 TG」")
+    client = TelegramClient(s["tg_bot_token"])
+    try:
+        info = await client.get_file(s["tg_backup_file_id"])
+        raw = await client.download_file(info["file_path"])
+    except TelegramError as e:
+        raise HTTPException(status_code=502, detail=f"从 Telegram 下载备份失败：{e}") from e
+    except KeyError:
+        raise HTTPException(status_code=502, detail="Telegram 返回的文件信息不完整")
+    return restore_from_bundle(raw)
+
+
+# ---------- 恢复默认设置 ----------
+RESET_GROUPS = {
+    "appearance": [
+        "site_title", "author_name", "author_bio", "author_avatar", "author_frame", "author_frame_css",
+    ],
+    "security": [
+        "turnstile_enabled", "turnstile_site_key", "turnstile_secret", "turnstile_login",
+        "turnstile_blog_gate", "turnstile_api_guard", "turnstile_login_threshold", "turnstile_pass_minutes",
+        "risk_scan_block", "risk_preview_block",
+        # 网络出口：恢复默认 = 回到直连、Xray 不再自启（已装的程序不自动删除）
+        "tg_proxy_url", "xray_download_url", "xray_autostart",
+    ],
+}
+
+
+class ResetPayload(BaseModel):
+    scope: str = Field(default="appearance")
+    confirm: bool = False
+
+
+@router.post("/settings/reset")
+async def reset_settings(payload: ResetPayload, request: Request):
+    """恢复默认设置：只清站点配置项，不动管理员账号、文章、媒体与封禁。"""
+    common.require_full_admin(request)
+    scope = (payload.scope or "").strip().lower()
+    if scope not in ("appearance", "security", "all"):
+        raise HTTPException(status_code=400, detail="scope 只能是 appearance / security / all")
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail="请确认恢复默认设置")
+    keys = []
+    if scope in ("appearance", "all"):
+        keys += RESET_GROUPS["appearance"]
+    if scope in ("security", "all"):
+        keys += RESET_GROUPS["security"]
+    with db.connect() as conn:
+        conn.execute(
+            f"DELETE FROM settings WHERE key IN ({','.join('?' * len(keys))})", keys
+        )
+        conn.commit()
+    turnstile.invalidate_cache()
+    return {"ok": True, "scope": scope, "cleared": keys}
 
 
 @router.post("/backup")

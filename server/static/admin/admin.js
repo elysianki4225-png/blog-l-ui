@@ -310,7 +310,7 @@ function renderPostsTable(items) {
   }
   tbody.innerHTML = items.map(p => `
     <tr data-id="${p.id}">
-      <td><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div></td>
+      <td><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div></div></div></td>
       <td>${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
       <td>${fmtNum(p.view_count)}</td>
       <td>${esc(fmtDateTime(p.updated_at))}</td>
@@ -352,7 +352,7 @@ $('#postsNext').addEventListener('click', () => { if (postsState.page < postsSta
 $('#newPostBtn').addEventListener('click', () => openEditor(null));
 
 /* ---------- 编辑器 ---------- */
-const editorState = { postId: null, previewTimer: null };
+const editorState = { postId: null, previewTimer: null, coverId: null };
 const editorBody = $('#editorBody');
 const editorTitle = $('#editorTitle');
 const editorSlug = $('#editorSlug');
@@ -360,7 +360,111 @@ const editorPreview = $('#editorPreview');
 const wordCountEl = $('#editorWordCount');
 
 function updateWordCount() { wordCountEl.textContent = fmtNum(editorBody.value.replace(/\s+/g, '').length) + ' 字'; }
-function renderPreview() { editorPreview.innerHTML = MyBlogMarkdown.renderMarkdown(editorBody.value || ''); }
+
+function applyPreviewCss() {
+  let el = document.getElementById('editorCustomCss');
+  if (!el) { el = document.createElement('style'); el.id = 'editorCustomCss'; document.head.appendChild(el); }
+  const css = ($('#postCss') && $('#postCss').value || '').trim();
+  // 和前台一致：用 CSS 嵌套把自定义样式关在预览区里
+  el.textContent = css ? '#editorPreview {\n' + css + '\n}' : '';
+}
+
+function renderPreview() {
+  editorPreview.innerHTML = MyBlogMarkdown.renderMarkdown(editorBody.value || '');
+  applyPreviewCss();
+  if (MyBlogMarkdown.bindEmbeds) MyBlogMarkdown.bindEmbeds();
+}
+
+function renderCover() {
+  const box = $('#coverPreview');
+  const img = $('#coverPreviewImg');
+  if (!box || !img) return;
+  if (editorState.coverId) {
+    img.src = '/media/' + editorState.coverId;
+    box.hidden = false;
+  } else {
+    box.hidden = true;
+    img.removeAttribute('src');
+  }
+}
+
+function editorPostCss() { return $('#postCss') ? $('#postCss').value : ''; }
+function editorPostJs() { return $('#postJs') ? $('#postJs').value : ''; }
+
+function updatePostJsHint() {
+  const el = $('#postJsHint');
+  if (!el) return;
+  const n = editorPostJs().length;
+  el.textContent = n ? `${n} / 20000 字符 · 只有完整管理员能保存自定义 JS` : '最多 20000 字符；编辑员账号保存会被拒绝';
+}
+
+if ($('#postCss')) $('#postCss').addEventListener('input', applyPreviewCss);
+if ($('#postJs')) $('#postJs').addEventListener('input', updatePostJsHint);
+
+/* ---------- 封面选择器 ---------- */
+async function openCoverPicker() {
+  const dlg = $('#coverPicker');
+  const grid = $('#coverPickerGrid');
+  if (!dlg || !grid) return;
+  dlg.hidden = false;
+  grid.innerHTML = '<div class="picker-empty">正在加载媒体库…</div>';
+  try {
+    const r = await api('/api/admin/media?per_page=48');
+    const imgs = (r.items || []).filter((m) => /^image\//.test(m.mime || ''));
+    if (!imgs.length) {
+      grid.innerHTML = '<div class="picker-empty">媒体库里还没有图片，点右上角「上传新图」。</div>';
+      return;
+    }
+    grid.innerHTML = imgs.map((m) =>
+      `<button type="button" class="picker-item" data-media-id="${m.id}" title="${esc(m.filename)}"><img src="${esc(m.url)}" alt="" loading="lazy"></button>`
+    ).join('');
+  } catch (e) {
+    grid.innerHTML = `<div class="picker-empty">${esc(e.message)}</div>`;
+  }
+}
+
+function closeCoverPicker() {
+  const dlg = $('#coverPicker');
+  if (dlg) dlg.hidden = true;
+}
+
+if ($('#coverPickBtn')) $('#coverPickBtn').addEventListener('click', openCoverPicker);
+if ($('#coverClearBtn')) $('#coverClearBtn').addEventListener('click', () => { editorState.coverId = null; renderCover(); });
+if ($('#coverPickerClose')) $('#coverPickerClose').addEventListener('click', closeCoverPicker);
+if ($('#coverPicker')) {
+  $('#coverPicker').addEventListener('click', (e) => {
+    if (e.target === $('#coverPicker')) { closeCoverPicker(); return; }
+    const item = e.target.closest ? e.target.closest('.picker-item') : null;
+    if (!item) return;
+    editorState.coverId = Number(item.getAttribute('data-media-id')) || null;
+    renderCover();
+    closeCoverPicker();
+  });
+}
+if ($('#coverUploadBtn')) {
+  $('#coverUploadBtn').addEventListener('click', () => $('#coverUploadFile').click());
+  $('#coverUploadFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^image\//.test(file.type || '')) { snack('请选择图片文件'); return; }
+    if (file.size > 8 * 1024 * 1024) { snack('图片不要超过 8MB'); return; }
+    const fd = new FormData();
+    fd.append('file', file, file.name || 'cover.png');
+    try {
+      snack('正在上传封面…');
+      const up = await api('/api/admin/media', { method: 'POST', body: fd, timeout: 60000 });
+      editorState.coverId = up.id || null;
+      if (!editorState.coverId) {
+        const m = String(up.url || '').match(/\/media\/(\d+)/);
+        editorState.coverId = m ? Number(m[1]) : null;
+      }
+      renderCover();
+      closeCoverPicker();
+      snack('封面已选好，记得保存文章');
+    } catch (err) { snack(err.message); }
+  });
+}
 editorBody.addEventListener('input', () => {
   updateWordCount();
   clearTimeout(editorState.previewTimer);
@@ -378,13 +482,21 @@ async function openEditor(postId) {
       editorTitle.value = p.title;
       editorSlug.value = p.slug;
       editorBody.value = p.content_md || '';
+      editorState.coverId = p.cover_media_id || null;
+      if ($('#postCss')) $('#postCss').value = p.post_css || '';
+      if ($('#postJs')) $('#postJs').value = p.post_js || '';
     } catch (e) { snack(e.message); return; }
   } else {
     editorTitle.value = '';
     editorSlug.value = '';
     editorBody.value = '';
+    editorState.coverId = null;
+    if ($('#postCss')) $('#postCss').value = '';
+    if ($('#postJs')) $('#postJs').value = '';
   }
   updateWordCount();
+  updatePostJsHint();
+  renderCover();
   renderPreview();
   setTimeout(() => editorTitle.focus(), 50);
 }
@@ -398,6 +510,9 @@ async function savePost(status) {
     content_md: editorBody.value,
     status,
     slug: editorSlug.value.trim() || null,
+    cover_media_id: editorState.coverId || null,
+    post_css: editorPostCss(),
+    post_js: editorPostJs(),
   };
   try {
     let r;
@@ -412,6 +527,16 @@ $('#saveDraftBtn').addEventListener('click', () => savePost('draft'));
 $('#publishBtn').addEventListener('click', () => savePost('published'));
 
 $('#editorUploadBtn').addEventListener('click', () => $('#editorFileInput').click());
+if ($('#insertBiliBtn')) $('#insertBiliBtn').addEventListener('click', () => {
+  insertAtCursor(editorBody, '\n@bilibili()\n');
+  snack('把括号里的 BV 号填上，例如 @bilibili(BV1xx411c7mD)');
+  renderPreview();
+});
+if ($('#insertYtBtn')) $('#insertYtBtn').addEventListener('click', () => {
+  insertAtCursor(editorBody, '\n@youtube()\n');
+  snack('把括号里的视频 ID 填上，例如 @youtube(dQw4w9WgXcQ)');
+  renderPreview();
+});
 $('#editorFileInput').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -786,6 +911,9 @@ async function loadSettings() {
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
     $('#infoVersion').textContent = 'v' + '1.0.0';
     fillTurnstileSettings(s);
+    renderBackupMeta(s);
+    loadSite();
+    loadNet();
     const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
   } catch (e) { snack(e.message); }
@@ -1281,11 +1409,185 @@ $('#changePassBtn').addEventListener('click', async () => {
     snack('密码已修改，其他设备已退出登录');
   } catch (e) { snack(e.message); }
 });
+/* ---------- 站点与访问：域名 / 端口 / TLS / 小黄云 ---------- */
+function sitePayload() {
+  return {
+    blog_host: ($('#siteBlogHost').value || '').trim(),
+    admin_host: ($('#siteAdminHost').value || '').trim(),
+    app_port: Number($('#siteAppPort').value) || 8000,
+    http_port: Number($('#siteHttpPort').value) || 80,
+    https_port: Number($('#siteHttpsPort').value) || 443,
+    tls_mode: $('#siteTlsMode').value || 'auto',
+    cf_proxy: !!$('#siteCfProxy').checked,
+    le_email: ($('#siteLeEmail').value || '').trim(),
+  };
+}
+
+function renderSiteStatus(site) {
+  const hint = $('#siteStatusHint');
+  if (!hint || !site) return;
+  const cur = site.current || {};
+  const st = site.status || {};
+  const parts = [`当前生效：博客 ${cur.blog_host || '（未设置）'} / 后台 ${cur.admin_host || '（未设置）'} · ${cur.https ? 'HTTPS' : 'HTTP'}`];
+  if (site.helper_installed) {
+    parts.push('root 助手已就绪，保存后自动热重载 Caddy');
+  } else {
+    parts.push('⚠️ 还没装 root 助手：保存后需在服务器执行 sudo bash <安装目录>/scripts/site_apply.sh（重跑 install.sh 可自动装上，以后一键应用）');
+  }
+  if (site.warnings && site.warnings.length) {
+    parts.push('提示：' + site.warnings.join(' '));
+  }
+  if (st && st.state && st.state !== 'never') {
+    parts.push(`上次应用：${st.state === 'ok' ? '成功' : st.state === 'pending' ? '进行中' : '失败'}${st.at ? '（' + String(st.at).replace('T', ' ') + '）' : ''}${st.detail ? ' · ' + st.detail : ''}`);
+  }
+  hint.textContent = parts.join(' ｜ ');
+}
+
+function fillSiteForm(site) {
+  if (!site || !site.config) return;
+  const c = site.config;
+  $('#siteBlogHost').value = c.blog_host || '';
+  $('#siteAdminHost').value = c.admin_host || '';
+  $('#siteAppPort').value = c.app_port || 8000;
+  $('#siteHttpPort').value = c.http_port || 80;
+  $('#siteHttpsPort').value = c.https_port || 443;
+  $('#siteTlsMode').value = c.tls_mode || 'auto';
+  $('#siteCfProxy').checked = !!c.cf_proxy;
+  $('#siteLeEmail').value = c.le_email || '';
+  const pre = $('#siteCaddyfile');
+  if (pre) pre.textContent = site.caddyfile || '';
+  renderSiteStatus(site);
+}
+
+async function loadSite() {
+  if (!$('#siteBlogHost')) return;
+  try {
+    const site = await api('/api/admin/site');
+    fillSiteForm(site);
+  } catch (e) { /* 忽略：设置页其它卡片照常可用 */ }
+}
+
+function renderSiteTests(result) {
+  const box = $('#siteTestResult');
+  if (!box) return;
+  box.hidden = false;
+  const rows = (result.checks || []).map((c) =>
+    `<div class="site-check ${c.ok ? 'ok' : 'bad'}"><b>${c.ok ? '✓' : '✕'} ${esc(c.name)}</b><span>${esc(c.detail)}</span></div>`
+  ).join('');
+  box.innerHTML = `<div class="site-test-head ${result.ok ? 'ok' : 'bad'}">${esc(result.summary || '')}</div>` + rows;
+}
+
+if ($('#siteTestBtn')) {
+  $('#siteTestBtn').addEventListener('click', async () => {
+    const btn = $('#siteTestBtn');
+    btn.disabled = true;
+    const box = $('#siteTestResult');
+    if (box) { box.hidden = false; box.innerHTML = '<div class="site-test-head">正在测试…（最多 30 秒）</div>'; }
+    try {
+      const r = await api('/api/admin/site/test', { method: 'POST', body: sitePayload(), timeout: 40000 });
+      renderSiteTests(r);
+      snack(r.ok ? '测试全部通过' : r.summary);
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="site-test-head bad">${esc(e.message)}</div>`;
+      snack(e.message);
+    }
+    btn.disabled = false;
+  });
+}
+
+if ($('#siteSaveBtn')) {
+  $('#siteSaveBtn').addEventListener('click', async () => {
+    if (!confirm('保存后会按新配置热重载 Caddy（失败自动回滚）。\n如果域名 / 端口改错，可能暂时打不开站点，确定继续？')) return;
+    const btn = $('#siteSaveBtn');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/site', { method: 'PUT', body: sitePayload() });
+      snack(r.helper_installed ? '已保存，正在应用…' : '已保存为待应用配置');
+      fillSiteForm(r.site);
+      if (r.helper_installed) {
+        setTimeout(loadSite, 2500);
+        setTimeout(loadSite, 6000);
+      }
+    } catch (e) { snack(e.message); }
+    btn.disabled = false;
+  });
+}
+
+/* ---------- 备份与数据：导出 / 导入 / 恢复默认设置 ---------- */
 $('#backupDownloadBtn').addEventListener('click', () => { window.location.href = '/api/admin/backup/download'; });
 $('#backupTgBtn').addEventListener('click', async () => {
-  try { const r = await api('/api/admin/backup', { method: 'POST' }); snack(`已发送备份到 TG（${fmtBytes(r.bytes)}）`); }
-  catch (e) { snack(e.message); }
+  try {
+    const r = await api('/api/admin/backup', { method: 'POST' });
+    snack(`已发送备份到 TG（${fmtBytes(r.bytes)}）`);
+    loadSettings();
+  } catch (e) { snack(e.message); }
 });
+
+function renderBackupMeta(s) {
+  const el = $('#backupMeta');
+  if (!el) return;
+  if (s && s.tg_backup_at) {
+    el.textContent = `最近一次发送到 TG：${s.tg_backup_at.replace('T', ' ')} UTC${s.tg_backup_name ? ' · ' + s.tg_backup_name : ''}`;
+  } else {
+    el.textContent = '还没有向 TG 发送过备份';
+  }
+}
+
+if ($('#importFile')) {
+  $('#importFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/json$/i.test(file.name)) { snack('请选择 .json 备份文件'); return; }
+    if (!confirm('导入会覆盖当前的文章、媒体索引、封禁和统计（管理员账号与密码不受影响）。\n导入前会自动快照当前数据库，继续？')) return;
+    const hint = $('#importHint');
+    const btn = $('#importFile');
+    try {
+      if (hint) hint.textContent = '正在导入…';
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      const r = await api('/api/admin/import?confirm=1', { method: 'POST', body: fd, timeout: 120000 });
+      snack(`导入完成：${r.posts} 篇文章、${r.media} 个媒体、${r.blocks} 条封禁；快照 ${r.snapshot}`);
+      if (hint) hint.textContent = `导入完成，已恢复 ${r.posts} 篇文章。旧数据快照：${r.snapshot}`;
+      loadDashboard();
+      loadSettings();
+    } catch (err) {
+      if (hint) hint.textContent = '导入失败：' + err.message;
+      snack(err.message);
+    }
+  });
+}
+
+if ($('#importTgBtn')) {
+  $('#importTgBtn').addEventListener('click', async () => {
+    if (!confirm('从 TG 恢复「最近一次发送」的备份？会覆盖当前文章、媒体索引、封禁和统计。\n导入前会自动快照当前数据库，继续？')) return;
+    const btn = $('#importTgBtn');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/import/tg?confirm=1', { method: 'POST', body: {} , timeout: 120000 });
+      snack(`已从 TG 恢复：${r.posts} 篇文章、${r.media} 个媒体；快照 ${r.snapshot}`);
+      loadDashboard();
+      loadSettings();
+    } catch (e) { snack(e.message); }
+    btn.disabled = false;
+  });
+}
+
+if ($('#resetBtn')) {
+  $('#resetBtn').addEventListener('click', async () => {
+    const scope = $('#resetScope').value;
+    const names = { appearance: '外观与资料', security: '安全与验证', all: '全部设置' };
+    if (!confirm(`恢复「${names[scope] || scope}」的默认值？\n不会动管理员账号、文章、媒体与封禁记录。`)) return;
+    const btn = $('#resetBtn');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/settings/reset', { method: 'POST', body: { scope, confirm: true } });
+      snack(`已恢复默认（清理 ${r.cleared.length} 项）`);
+      loadSettings();
+    } catch (e) { snack(e.message); }
+    btn.disabled = false;
+  });
+}
 
 /* ---------- 启动：状态机 ---------- */
 hydrateIcons(document);
@@ -1650,3 +1952,210 @@ $('#passkeyResetBtn')?.addEventListener('click', async () => {
     }
   });
 });
+
+/* ============================================================
+   设置 · 网络与代理（Telegram 代理 / 可选 Xray）
+   ============================================================ */
+const netState = { proxyMask: '', xray: null };
+
+function verNewer(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
+function netInputUrl() {
+  const v = ($('#tgProxyUrl')?.value || '').trim();
+  return v === netState.proxyMask ? '' : v; // 密码打码的回显不算修改
+}
+
+function renderXrayStatus(st) {
+  netState.xray = st;
+  const box = $('#xrayStatusText');
+  if (!box) return;
+  if (!st.installed) {
+    box.className = 'xray-status';
+    box.textContent = '状态：未安装（默认不安装，不占磁盘、不联网）';
+  } else if (st.running) {
+    box.className = 'xray-status on';
+    box.textContent = `状态：运行中 · 版本 ${st.version || '未知'} · SOCKS 127.0.0.1:${st.socks_port} · HTTP 127.0.0.1:${st.http_port}`;
+  } else {
+    box.className = 'xray-status';
+    box.textContent = `状态：已安装 ${st.version || ''}，当前未运行${st.node ? ` · 已导入节点 ${st.node.protocol} ${st.node.host}:${st.node.port}` : ' · 还没导入节点'}`;
+  }
+  $('#xrayInstallBox').hidden = !!st.installed;
+  $('#xrayNodeBox').hidden = !st.installed;
+  const latestHint = st.latest ? `当前官方最新：v${st.latest}` : '当前官方最新：安装时取 GitHub latest（也可以填镜像地址）';
+  if ($('#xrayLatestHint')) $('#xrayLatestHint').textContent = latestHint;
+  if (st.installed && $('#xrayVersionText')) {
+    const ver = st.version ? 'v' + st.version : '版本未知';
+    const canUpdate = !!(st.latest && (st.update_available || verNewer(st.latest, st.version)));
+    const tail = st.latest
+      ? (canUpdate ? ` · 可更新到 v${st.latest}` : ` · 已是最新（v${st.latest}）`)
+      : '';
+    $('#xrayVersionText').textContent = `版本：${ver}${tail}`;
+  }
+  if ($('#xrayUpdateBtn')) {
+    const btn = $('#xrayUpdateBtn');
+    btn.disabled = !st.installed;
+    btn.title = st.latest ? `重新下载官方 latest（v${st.latest}）` : '重新下载官方 latest';
+  }
+  if (st.installed) {
+    if (st.node && st.node.protocol) {
+      const extra = [st.node.transport, st.node.security].filter(Boolean).join(' · ');
+      $('#xrayNodeHint').textContent = `当前节点：${st.node.name || ''} ${st.node.protocol}${extra ? '（' + extra + '）' : ''} ${st.node.host}:${st.node.port}${st.tg_uses_xray ? ' · Telegram 正在走它' : ''}`;
+    } else {
+      $('#xrayNodeHint').textContent = '已安装，把一条节点链接贴到上面即可生成配置。';
+    }
+    if (st.socks_port) $('#xraySocksPort').value = st.socks_port;
+    if (st.http_port) $('#xrayHttpPort').value = st.http_port;
+    const logBox = $('#xrayLogBox');
+    if (st.log) { logBox.hidden = false; logBox.textContent = st.log; }
+  }
+}
+
+async function loadNet() {
+  if (!$('#netCard')) return;
+  try {
+    const [p, st] = await Promise.all([api('/api/admin/net/proxy'), api('/api/admin/xray/status')]);
+    netState.proxyMask = p.proxy_set ? p.proxy_masked : '';
+    $('#tgProxyUrl').value = netState.proxyMask;
+    $('#tgProxyUrl').placeholder = p.proxy_set ? '已保存；要修改请重新输入完整地址' : 'socks5h://127.0.0.1:10808 或 http://user:pass@host:port';
+    $('#tgProxyHint').textContent = p.proxy_set
+      ? `已保存：${p.proxy_masked}（密码已打码；要改请重新输入完整地址）`
+      : '尚未设置（直连）';
+    if (!$('#xrayDownloadUrl').value) $('#xrayDownloadUrl').value = p.xray_download_url || '';
+    renderXrayStatus(st);
+  } catch (e) { snack(e.message); }
+}
+
+async function netAction(btn, fn) {
+  const old = btn ? btn.disabled : null;
+  if (btn) btn.disabled = true;
+  try { await fn(); } catch (e) { snack(e.message); } finally { if (btn) btn.disabled = old; }
+}
+
+if ($('#tgProxySaveBtn')) {
+  $('#tgProxySaveBtn').addEventListener('click', () => netAction($('#tgProxySaveBtn'), async () => {
+    const raw = ($('#tgProxyUrl').value || '').trim();
+    const url = raw === netState.proxyMask ? null : raw;
+    if (url === null) { snack('地址没有变化；要改密码请重新输入完整的代理地址'); return; }
+    const r = await api('/api/admin/net/proxy', { method: 'PUT', body: { url } });
+    snack(r.proxy_set ? '代理已保存，建议点「测试代理」确认能连上' : '已恢复直连');
+    await loadNet();
+  }));
+}
+
+if ($('#tgProxyClear')) {
+  $('#tgProxyClear').addEventListener('click', () => netAction($('#tgProxyClear'), async () => {
+    const ok = await confirmDialog({
+      title: '恢复直连',
+      bodyHTML: '清空后，Telegram 请求会直接连 <b>api.telegram.org</b>（和没设代理时一样）。确定？',
+      confirmLabel: '清空代理',
+    });
+    if (!ok) return;
+    await api('/api/admin/net/proxy', { method: 'PUT', body: { url: '' } });
+    snack('已恢复直连');
+    await loadNet();
+  }));
+}
+
+if ($('#tgProxyTestBtn')) {
+  $('#tgProxyTestBtn').addEventListener('click', () => netAction($('#tgProxyTestBtn'), async () => {
+    const url = netInputUrl();
+    snack(url ? '正在通过代理连接 Telegram…' : '正在测试已保存的代理…');
+    const r = await api('/api/admin/net/proxy/test', { method: 'POST', body: { url: url || null } });
+    if (r.ok) snack(`代理可用：Bot @${r.bot_username || ''}${r.bot_name ? '（' + r.bot_name + '）' : ''}`);
+    else snack(r.detail || '代理测试失败');
+  }));
+}
+
+if ($('#tgProxyUseXrayBtn')) {
+  $('#tgProxyUseXrayBtn').addEventListener('click', () => netAction($('#tgProxyUseXrayBtn'), async () => {
+    const r = await api('/api/admin/net/proxy/use-xray', { method: 'POST', body: {} });
+    snack(r.running ? 'Telegram 已指向本机 Xray 的 SOCKS 入站' : '已填入本机 Xray 地址；Xray 还没运行，记得点「启动」');
+    await loadNet();
+  }));
+}
+
+if ($('#xrayInstallBtn')) {
+  $('#xrayInstallBtn').addEventListener('click', () => netAction($('#xrayInstallBtn'), async () => {
+    if (!$('#xrayAgree').checked) { snack('请先勾选免责声明'); return; }
+    const url = ($('#xrayDownloadUrl').value || '').trim();
+    snack('正在下载 Xray（几十 MB，可能要一两分钟）…');
+    const r = await api('/api/admin/xray/install', { method: 'POST', body: { url, agree: true }, timeout: 180000 });
+    snack(`Xray 安装完成${r.version ? '：' + r.version : ''}，接着导入节点吧`);
+    await loadNet();
+  }));
+}
+
+if ($('#xrayImportBtn')) {
+  $('#xrayImportBtn').addEventListener('click', () => netAction($('#xrayImportBtn'), async () => {
+    const link = ($('#xrayNodeLink').value || '').trim();
+    if (!link) { snack('请先粘贴节点链接'); return; }
+    const socks = Number($('#xraySocksPort').value || 10808);
+    const http = Number($('#xrayHttpPort').value || 10809);
+    const r = await api('/api/admin/xray/node', { method: 'POST', body: { link, socks_port: socks, http_port: http } });
+    $('#xrayNodeLink').value = '';
+    snack(`节点已导入：${r.protocol} ${r.node} · SOCKS ${r.socks_port} / HTTP ${r.http_port}`);
+    await loadNet();
+  }));
+}
+
+if ($('#xrayStartBtn')) {
+  $('#xrayStartBtn').addEventListener('click', () => netAction($('#xrayStartBtn'), async () => {
+    const r = await api('/api/admin/xray/start', { method: 'POST', body: {} });
+    snack(r.already ? 'Xray 已经在运行' : `Xray 已启动（PID ${r.pid}）`);
+    await loadNet();
+  }));
+}
+
+if ($('#xrayStopBtn')) {
+  $('#xrayStopBtn').addEventListener('click', () => netAction($('#xrayStopBtn'), async () => {
+    await api('/api/admin/xray/stop', { method: 'POST', body: {} });
+    snack('Xray 已停止');
+    await loadNet();
+  }));
+}
+
+if ($('#xrayUpdateBtn')) {
+  $('#xrayUpdateBtn').addEventListener('click', () => netAction($('#xrayUpdateBtn'), async () => {
+    const ok = await confirmDialog({
+      title: '更新 Xray',
+      bodyHTML: '会从官方 latest 重新下载并替换当前版本；如果代理正在运行，会先短暂停止，装好后自动拉起。途中失败的话旧版本不会被删除。确定更新？',
+      confirmLabel: '开始更新',
+    });
+    if (!ok) return;
+    snack('正在下载最新版 Xray…');
+    const r = await api('/api/admin/xray/update', { method: 'POST', body: { confirm: true }, timeout: 240000 });
+    snack(`已更新到 v${r.version || '最新版'}${r.latest ? '（官方 latest v' + r.latest + '）' : ''}`);
+    await loadNet();
+  }));
+}
+
+if ($('#xrayTestBtn')) {
+  $('#xrayTestBtn').addEventListener('click', () => netAction($('#xrayTestBtn'), async () => {
+    snack('正在通过本机 Xray 访问 Telegram…');
+    const r = await api('/api/admin/xray/test', { method: 'POST', body: {} });
+    snack(r.ok ? `Xray 连通正常：HTTP ${r.status}，耗时 ${r.ms}ms` : (r.detail || 'Xray 连通测试失败'));
+  }));
+}
+
+if ($('#xrayUninstallBtn')) {
+  $('#xrayUninstallBtn').addEventListener('click', () => netAction($('#xrayUninstallBtn'), async () => {
+    const ok = await confirmDialog({
+      title: '卸载 Xray',
+      bodyHTML: '会<b>停止代理</b>并删除 <code>data/xray/</code> 下的程序、配置和节点信息；如果 Telegram 正在走本机 Xray，会自动改回直连。<br><br>以后想用可以重新安装并再导入节点。确定卸载？',
+      confirmLabel: '卸载',
+      danger: true,
+    });
+    if (!ok) return;
+    await api('/api/admin/xray/uninstall', { method: 'POST', body: { confirm: true } });
+    snack('Xray 已卸载，磁盘已清理');
+    await loadNet();
+  }));
+}

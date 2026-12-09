@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# ============================================================
+# 以 root 应用「站点与访问」配置
+#   1) 用 venv 里的 Python 按 data/site_config.json 生成 Caddyfile
+#   2) caddy validate 校验（不通过就什么都不改）
+#   3) 备份旧 Caddyfile → 原子替换 → systemctl reload caddy
+#   4) 成功后把域名写进 config.json（应用 3 秒内自动生效，无需重启）
+#   失败自动回滚，并把结果写进 data/site_apply_status.json 供后台显示
+# 由 systemd path(myblog-site.path) 监听 data/site_config.json 自动触发，
+# 也可以手动执行：sudo bash /opt/myblog/scripts/site_apply.sh
+# ============================================================
+set -uo pipefail
+
+INSTALL_DIR="${MYBLOG_DIR:-/opt/myblog}"
+PY="$INSTALL_DIR/venv/bin/python"
+LOG="${MYBLOG_APPLY_LOG:-/var/log/myblog-site-apply.log}"
+CADDY_BIN="$(command -v caddy || echo /usr/local/bin/caddy)"
+NEW="$(mktemp)"
+trap 'rm -f "$NEW"' EXIT
+
+export PYTHONPATH="$INSTALL_DIR/server"
+export MYBLOG_HOME="$INSTALL_DIR"
+
+note() { echo "[$(date -Is 2>/dev/null || date)] $*" >> "$LOG" 2>/dev/null || true; }
+status() { "$PY" -m app.site_config --status "$1" --detail "${2:-}" >/dev/null 2>&1 || true; }
+
+note "apply start"
+if [ ! -x "$PY" ]; then
+  status fail "找不到 Python 环境：$PY"
+  note "missing python"
+  exit 1
+fi
+if ! "$PY" -m app.site_config --render "$NEW" >>"$LOG" 2>&1; then
+  status fail "站点配置校验未通过，没有做任何改动"
+  note "render failed"
+  exit 1
+fi
+if ! "$CADDY_BIN" validate --config "$NEW" --adapter caddyfile >>"$LOG" 2>&1; then
+  status fail "Caddy 校验未通过，没有做任何改动"
+  note "caddy validate failed"
+  exit 1
+fi
+
+BACKUP="/etc/caddy/Caddyfile.bak.$(date +%s)"
+cp -a /etc/caddy/Caddyfile "$BACKUP" 2>/dev/null || true
+
+if ! install -m 0644 "$NEW" /etc/caddy/Caddyfile; then
+  status fail "写入 /etc/caddy/Caddyfile 失败"
+  note "install failed"
+  exit 1
+fi
+
+if ! systemctl reload caddy >>"$LOG" 2>&1; then
+  if [ -f "$BACKUP" ]; then
+    cp -a "$BACKUP" /etc/caddy/Caddyfile
+    systemctl reload caddy >>"$LOG" 2>&1 || true
+  fi
+  status fail "Caddy 热重载失败，已回滚到旧配置"
+  note "reload failed, rolled back"
+  exit 1
+fi
+
+# 重载成功后才切应用的域名（保持一致，失败时不会出现「域名已切、Caddy 没切」）
+"$PY" -m app.site_config --write-config >>"$LOG" 2>&1 || note "write-config failed"
+status ok "已应用并热重载 Caddy"
+note "apply ok"
+exit 0

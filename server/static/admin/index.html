@@ -206,9 +206,23 @@
             <span class="chip outline mono" style="height:30px">链接 /<input type="text" class="slug-input" id="editorSlug" placeholder="自动生成" maxlength="82" autocomplete="off" spellcheck="false"></span>
             <span class="chip outline" id="editorWordCount">0 字</span>
           </div>
+
+          <div class="cover-row">
+            <div class="cover-preview" id="coverPreview" hidden><img id="coverPreviewImg" alt="封面预览"></div>
+            <div class="cover-meta">
+              <b>封面图</b>
+              <span class="field-hint">显示在文章列表卡片和正文开头；不设也完全没问题。</span>
+              <div class="btn-row" style="justify-content:flex-start">
+                <button class="btn btn-outlined btn-sm" id="coverPickBtn" type="button"><span data-icon="image" data-icon-class="sm"></span>选择封面</button>
+                <button class="btn btn-text btn-sm" id="coverClearBtn" type="button"><span data-icon="close" data-icon-class="sm"></span>移除</button>
+              </div>
+            </div>
+          </div>
           <div class="editor-actions">
             <button class="btn btn-outlined" id="editorUploadBtn"><span data-icon="image"></span>插入图片/视频</button>
             <input type="file" id="editorFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden>
+            <button class="btn btn-text btn-sm" id="insertBiliBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>B站</button>
+            <button class="btn btn-text btn-sm" id="insertYtBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>YouTube</button>
             <div class="spacer"></div>
             <button class="btn btn-tonal" id="saveDraftBtn"><span data-icon="save"></span>保存草稿</button>
             <button class="btn btn-filled" id="publishBtn"><span data-icon="send"></span>发布</button>
@@ -217,13 +231,33 @@
         <div class="editor-layout">
           <div class="card editor-pane">
             <div class="pane-head"><span data-icon="edit" data-icon-class="sm"></span>Markdown</div>
-            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 链接" spellcheck="false"></textarea>
+            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 链接&#10;视频：单独一行贴 B站 / YouTube 链接，点图上的播放按钮即可内嵌播放" spellcheck="false"></textarea>
           </div>
           <div class="card editor-pane">
             <div class="pane-head"><span data-icon="eye" data-icon-class="sm"></span>实时预览</div>
             <div class="preview-pane md-body" id="editorPreview"></div>
           </div>
         </div>
+
+        <details class="post-custom" id="postCustomPanel">
+          <summary>进阶：这一篇的自定义 CSS / JS（可选）</summary>
+          <div class="post-custom-body">
+            <p class="field-hint">
+              自定义 <b>CSS</b> 会自动限定在正文里（直接写 <code class="mono">&</code> 或 <code class="mono">& .类名</code>），不会影响整站。
+              自定义 <b>JS</b> 只有完整管理员能保存，且禁止 <code class="mono">document.cookie</code>、<code class="mono">localStorage</code>、<code class="mono">fetch</code> 等会带走访客数据的 API；保存时会校验。
+            </p>
+            <div class="field">
+              <label for="postCss">自定义 CSS</label>
+              <div class="field-box"><textarea id="postCss" rows="5" maxlength="8000" spellcheck="false" placeholder="& .callout { padding: 12px 16px; border-radius: 12px; background: #E8F0FE; }"></textarea></div>
+              <span class="field-hint">最多 8000 字符</span>
+            </div>
+            <div class="field">
+              <label for="postJs">自定义 JS</label>
+              <div class="field-box"><textarea id="postJs" rows="5" maxlength="20000" spellcheck="false" placeholder="// 例如：& 里的代码块加一键复制按钮"></textarea></div>
+              <span class="field-hint" id="postJsHint">最多 20000 字符；编辑员账号保存会被拒绝</span>
+            </div>
+          </div>
+        </details>
       </section>
 
       <!-- ========== 媒体库 ========== -->
@@ -384,6 +418,77 @@
             </div>
           </div>
 
+          <div class="card panel net-card" id="netCard">
+            <h2><span data-icon="globe" data-icon-class="sm"></span>网络与代理（Telegram / Xray）</h2>
+            <p class="net-intro">Telegram 机器人 API 被阻断时，可以给 Bot 单独设置代理。支持 <b>SOCKS5 / SOCKS5H / HTTP / HTTPS</b>；<b>不填就是直连</b>，和以前完全一样。</p>
+
+            <div class="field" style="margin-bottom:10px">
+              <label for="tgProxyUrl">Telegram Bot 代理地址</label>
+              <div class="field-box">
+                <input id="tgProxyUrl" type="text" placeholder="socks5h://127.0.0.1:10808 或 http://user:pass@host:port" autocomplete="off" spellcheck="false">
+                <button type="button" class="icon-btn small" id="tgProxyClear" aria-label="清空代理（恢复直连）" title="清空 = 恢复直连"><span data-icon="close" data-icon-class="sm"></span></button>
+              </div>
+              <span class="field-hint" id="tgProxyHint">尚未设置（直连）</span>
+            </div>
+            <div class="editor-actions" style="margin-top:0;flex-wrap:wrap">
+              <button class="btn btn-tonal btn-sm" id="tgProxySaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存代理</button>
+              <button class="btn btn-outlined btn-sm" id="tgProxyTestBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>测试代理</button>
+              <button class="btn btn-text btn-sm" id="tgProxyUseXrayBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>让 Telegram 走本机 Xray</button>
+            </div>
+            <p class="field-hint" style="margin-top:10px">只影响本站发出的 Telegram 请求（上传媒体、备份、测试连接），不影响访客访问博客。</p>
+
+            <details class="xray-panel" id="xrayPanel">
+              <summary><span data-icon="shield" data-icon-class="sm"></span>可选：Xray（默认<b>没有</b>安装，可随时卸载）</summary>
+              <div class="xray-body">
+                <div class="disclaimer-box">
+                  <b>免责声明</b>
+                  <p>本功能只用于在 Telegram 机器人 API 或部分网络被阻断时恢复你自己的正常访问。在部分国家和地区，使用代理、VPN 或类似工具可能<b>违反当地法律</b>或被限制；是否使用完全由你决定并自行承担全部后果。本项目不提供任何节点、不代理任何第三方流量，也不对因此产生的任何责任负责。请先确认你所在地区的法律允许，再点安装。</p>
+                </div>
+
+                <div class="xray-status" id="xrayStatusText">状态：未安装（默认不安装，不占用磁盘、不联网）</div>
+
+                <div id="xrayInstallBox">
+                  <div class="field" style="margin-bottom:10px">
+                    <label for="xrayDownloadUrl">下载地址 <span style="opacity:.6">（可选；GitHub 慢可填镜像 zip 地址）</span></label>
+                    <div class="field-box"><input id="xrayDownloadUrl" type="text" placeholder="留空 = GitHub 官方 Xray-core latest" autocomplete="off" spellcheck="false"></div>
+                  </div>
+                  <label class="xray-agree"><input type="checkbox" id="xrayAgree"> 我已阅读并理解上面的免责声明，确认在我所在地区使用代理是合法的，一切后果由我自己承担</label>
+                  <div class="editor-actions" style="margin-top:10px">
+                    <button class="btn btn-tonal btn-sm" id="xrayInstallBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>下载并安装 Xray（官方 latest）</button>
+                    <span class="field-hint" id="xrayLatestHint"></span>
+                  </div>
+                </div>
+
+                <div id="xrayNodeBox" hidden>
+                  <div class="xray-version-row">
+                    <span id="xrayVersionText">版本：–</span>
+                    <button class="btn btn-text btn-sm" id="xrayUpdateBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>更新到最新版</button>
+                  </div>
+                  <div class="field" style="margin-bottom:10px">
+                    <label for="xrayNodeLink">节点链接 <span style="opacity:.6">（vless / vmess / trojan / ss 分享链接）</span></label>
+                    <div class="field-box"><textarea id="xrayNodeLink" rows="4" placeholder="vless://…&#10;vmess://…&#10;trojan://…&#10;ss://…&#10;hysteria2://… / wireguard://…&#10;或直接粘贴 outbound JSON" spellcheck="false"></textarea></div>
+                    <span class="field-hint">支持 <b>vless / vmess / trojan / ss / socks / http(s) / hysteria2 / wireguard</b> 分享链接（含 RAW、WebSocket、gRPC、HTTPUpgrade、XHTTP、mKCP、REALITY、TLS），也可以直接粘贴 Xray 的 <b>outbound JSON</b>（MASQUE 等高级写法）。只在本机 <b>127.0.0.1</b> 上开 SOCKS / HTTP 入站，不对外提供服务；节点由你自己提供，本项目不附带任何节点。</span>
+                  </div>
+                  <div class="xray-ports">
+                    <label>SOCKS 端口 <input id="xraySocksPort" type="number" min="1024" max="65535" value="10808"></label>
+                    <label>HTTP 端口 <input id="xrayHttpPort" type="number" min="1024" max="65535" value="10809"></label>
+                  </div>
+                  <div class="editor-actions" style="margin-top:10px;flex-wrap:wrap">
+                    <button class="btn btn-filled btn-sm" id="xrayImportBtn" type="button"><span data-icon="check" data-icon-class="sm"></span>导入节点</button>
+                    <button class="btn btn-outlined btn-sm" id="xrayStartBtn" type="button"><span data-icon="send" data-icon-class="sm"></span>启动</button>
+                    <button class="btn btn-text btn-sm" id="xrayStopBtn" type="button"><span data-icon="ban" data-icon-class="sm"></span>停止</button>
+                    <button class="btn btn-text btn-sm" id="xrayTestBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>测试连通</button>
+                  </div>
+                  <div class="xray-foot">
+                    <span class="field-hint" id="xrayNodeHint"></span>
+                    <button class="btn btn-text btn-sm xray-danger" id="xrayUninstallBtn" type="button"><span data-icon="trash" data-icon-class="sm"></span>卸载 Xray</button>
+                  </div>
+                  <pre class="xray-log" id="xrayLogBox" hidden></pre>
+                </div>
+              </div>
+            </details>
+          </div>
+
           <div class="card panel">
             <h2><span data-icon="settings" data-icon-class="sm"></span>存储与缓存</h2>
             <div class="setting-row">
@@ -505,6 +610,74 @@
             </div>
           </div>
 
+          <div class="card panel" id="siteCard">
+            <h2><span data-icon="globe" data-icon-class="sm"></span>站点与访问</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
+              博客域名和后台域名<b>各自独立</b>，改一个不会动另一个。支持套 Cloudflare 小黄云，也支持不套；端口可以改到别的值。
+              保存后由服务器上的 root 助手校验并热重载 Caddy（失败自动回滚），不会把站点改挂。
+            </p>
+
+            <div class="ts-keys">
+              <div class="field">
+                <label for="siteBlogHost">博客域名</label>
+                <div class="field-box"><input id="siteBlogHost" type="text" maxlength="253" spellcheck="false" placeholder="blog.example.com"></div>
+              </div>
+              <div class="field">
+                <label for="siteAdminHost">后台域名</label>
+                <div class="field-box"><input id="siteAdminHost" type="text" maxlength="253" spellcheck="false" placeholder="admin.example.com"></div>
+              </div>
+            </div>
+
+            <div class="ts-nums">
+              <div class="field">
+                <label for="siteAppPort">源站端口（安装时确定）</label>
+                <div class="field-box"><input id="siteAppPort" type="number" min="1" max="65535" readonly title="由安装脚本决定，后台不改它；要改请重跑 install.sh"></div>
+              </div>
+              <div class="field">
+                <label for="siteHttpPort">对外 HTTP 端口</label>
+                <div class="field-box"><input id="siteHttpPort" type="number" min="1" max="65535"></div>
+              </div>
+              <div class="field">
+                <label for="siteHttpsPort">对外 HTTPS 端口</label>
+                <div class="field-box"><input id="siteHttpsPort" type="number" min="1" max="65535"></div>
+              </div>
+            </div>
+
+            <div class="field" style="margin-bottom:12px">
+              <label for="siteTlsMode">SSL / TLS 加密模式</label>
+              <div class="field-box">
+                <select id="siteTlsMode">
+                  <option value="off">① HTTP 明文 —— 配合 Cloudflare「Flexible」/ 内网反代</option>
+                  <option value="internal">② 自签 HTTPS —— 配合 Cloudflare「Full」（小黄云下最省事）</option>
+                  <option value="auto">③ 自动申请证书（Let's Encrypt）—— 配合「Full (strict)」或直连</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="lbl"><b>域名套了小黄云</b><span>开了以后端口必须用 Cloudflare 支持的端口；测试时会检查 cf-ray 头确认真的走了 CDN</span></div>
+              <label class="switch"><input type="checkbox" id="siteCfProxy"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+
+            <div class="field" style="margin:4px 0 14px">
+              <label for="siteLeEmail">ACME 邮箱（可选，证书到期提醒用）</label>
+              <div class="field-box"><input id="siteLeEmail" type="email" maxlength="120" spellcheck="false" placeholder="you@example.com"></div>
+            </div>
+
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-outlined" id="siteTestBtn" type="button"><span data-icon="activity" data-icon-class="sm"></span>测试是否可用</button>
+              <button class="btn btn-filled" id="siteSaveBtn" type="button"><span data-icon="globe" data-icon-class="sm"></span>保存并应用</button>
+            </div>
+            <p class="field-hint" id="siteStatusHint">正在读取当前配置…</p>
+
+            <div class="site-test" id="siteTestResult" hidden></div>
+
+            <details class="site-caddy">
+              <summary>查看将要写入的 Caddyfile</summary>
+              <pre id="siteCaddyfile">（加载中…）</pre>
+            </details>
+          </div>
+
           <div class="card panel">
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点信息</h2>
             <div class="setting-row">
@@ -617,12 +790,44 @@
             <div class="field-hint">服务器只保存<b>公钥</b>和一个计数器，无法推算私钥；删除这里的记录即让该密钥失效。</div>
           </div>
 
-          <div class="card panel">
-            <h2><span data-icon="archive" data-icon-class="sm"></span>备份</h2>
-            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">导出全部文章与媒体索引（不含密码与 Token）。可下载到本地，或直接推送到已绑定的 TG 存储会话。</p>
-            <div class="editor-actions">
-              <button class="btn btn-outlined" id="backupDownloadBtn"><span data-icon="download"></span>下载备份 JSON</button>
-              <button class="btn btn-tonal" id="backupTgBtn"><span data-icon="send"></span>发送到 TG</button>
+          <div class="card panel" id="backupCard">
+            <h2><span data-icon="archive" data-icon-class="sm"></span>备份与数据</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
+              导出<b>全站数据</b>：文章、媒体索引、站点设置、访问统计、IP 封禁。<b>不含</b>管理员密码、Telegram Token、Turnstile 密钥。
+              可下载到本地，也可以推送到已绑定的 TG 存储会话，之后从任意一份恢复。
+            </p>
+
+            <div class="setting-row" style="align-items:flex-start">
+              <div class="lbl"><b>导出</b><span id="backupMeta">还没有向 TG 发送过备份</span></div>
+              <div class="btn-row">
+                <button class="btn btn-outlined" id="backupDownloadBtn"><span data-icon="download"></span>下载 JSON</button>
+                <button class="btn btn-tonal" id="backupTgBtn"><span data-icon="send"></span>发送到 TG</button>
+              </div>
+            </div>
+
+            <div class="setting-row" style="align-items:flex-start">
+              <div class="lbl"><b>导入（覆盖）</b><span>导入前会自动把当前数据库快照到 <code class="mono">data/backups/</code>，出问题能回滚</span></div>
+              <div class="btn-row">
+                <label class="btn btn-outlined btn-sm" for="importFile"><span data-icon="upload" data-icon-class="sm"></span>选择备份文件</label>
+                <input id="importFile" type="file" accept="application/json,.json" hidden>
+                <button class="btn btn-tonal btn-sm" id="importTgBtn" type="button"><span data-icon="download" data-icon-class="sm"></span>从 TG 恢复最近一次</button>
+              </div>
+            </div>
+            <p class="field-hint" id="importHint">支持本仓库导出的 <code class="mono">myblog-backup-*.json</code>；导入会覆盖文章、媒体索引、封禁和统计，管理员账号与密码不会被动。</p>
+          </div>
+
+          <div class="card panel" id="resetCard">
+            <h2><span data-icon="refresh" data-icon-class="sm"></span>恢复默认设置</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
+              只清站点配置，<b>不会动</b>管理员账号、文章、媒体和封禁记录。清掉后回到安装时的默认值。
+            </p>
+            <div class="reset-row">
+              <select id="resetScope" aria-label="恢复范围">
+                <option value="appearance">外观与资料（站点名 / 站长资料 / 头像框）</option>
+                <option value="security">安全与验证（Turnstile / 风控开关）</option>
+                <option value="all">全部设置（外观 + 安全）</option>
+              </select>
+              <button class="btn btn-outlined" id="resetBtn" type="button"><span data-icon="refresh"></span>恢复默认</button>
             </div>
           </div>
         </div>
@@ -653,6 +858,21 @@
   <div class="dialog" id="dialogBox"></div>
 </div>
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
+
+<!-- 封面选择器 -->
+<div class="picker-scrim" id="coverPicker" hidden>
+  <div class="picker-card" role="dialog" aria-modal="true" aria-label="选择封面">
+    <div class="picker-head">
+      <h3>选择封面</h3>
+      <div class="spacer" style="flex:1"></div>
+      <button class="btn btn-text btn-sm" id="coverUploadBtn" type="button"><span data-icon="upload" data-icon-class="sm"></span>上传新图</button>
+      <input type="file" id="coverUploadFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+      <button class="icon-btn" id="coverPickerClose" type="button" aria-label="关闭"><span data-icon="close"></span></button>
+    </div>
+    <div class="picker-grid" id="coverPickerGrid"></div>
+    <p class="field-hint" id="coverPickerHint">只显示图片文件；点一张即设为封面。</p>
+  </div>
+</div>
 
 <script src="/static/shared/icons.js"></script>
 <script src="/static/shared/theme.js"></script>

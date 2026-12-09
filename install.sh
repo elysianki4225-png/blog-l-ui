@@ -1076,6 +1076,41 @@ if [ "$DRY_RUN" != "1" ]; then
 fi
 run "systemctl daemon-reload"
 run "systemctl enable myblog"
+
+# 站点配置应用助手：后台改域名 / 端口 / SSL 模式后，由 root 校验 Caddyfile 并热重载
+if [ "$DRY_RUN" != "1" ]; then
+  mkdir -p "$INSTALL_DIR/data"
+  chown -R myblog:myblog "$INSTALL_DIR/data" 2>/dev/null || true
+  if [ -f "$INSTALL_DIR/scripts/site_apply.sh" ]; then
+    install -m 0755 "$INSTALL_DIR/scripts/site_apply.sh" /usr/local/bin/myblog-site-apply
+    cat > /etc/systemd/system/myblog-site.service <<EOF
+[Unit]
+Description=MyBlog apply site config (Caddyfile)
+After=network-online.target caddy.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/myblog-site-apply
+Nice=10
+EOF
+    cat > /etc/systemd/system/myblog-site.path <<EOF
+[Unit]
+Description=Watch MyBlog site config for changes
+
+[Path]
+PathModified=$INSTALL_DIR/data/site_config.json
+Unit=myblog-site.service
+
+[Install]
+WantedBy=paths.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --now myblog-site.path >/dev/null 2>&1 && \
+      ok "已启用「站点与访问」助手：后台改域名 / 端口 / SSL 后自动热重载 Caddy" || \
+      warn "站点配置助手启用失败（后台仍可保存，但需手动执行 sudo myblog-site-apply）"
+  fi
+fi
 step services done
 
 # ============================================================

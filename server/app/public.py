@@ -339,4 +339,6 @@ async def read_post(slug: str):
         "view_count": row["view_count"] + 1,
         "reading_time": reading,
         "cover_media_id": row["cover_media_id"],
+        "post_css": row["post_css"] or "",
+        "post_js": row["post_js"] or "",
     }

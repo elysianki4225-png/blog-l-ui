@@ -125,6 +125,7 @@ async function loadStats() {
 function postCardHTML(p) {
   return `
   <a class="post-card" href="#/post/${encodeURIComponent(p.slug)}" aria-label="${esc(p.title)}">
+    ${p.cover_media_id ? `<img class="post-cover" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}
     <h2>${esc(p.title)}</h2>
     <p class="excerpt">${esc(p.excerpt || '')}</p>
     <div class="meta">
@@ -197,8 +198,22 @@ async function openPost(slug) {
     $('#readerDate').textContent = fmtDate(p.published_at);
     $('#readerTime').textContent = String(p.reading_time);
     $('#readerViews').textContent = fmtNum(p.view_count);
+    // 封面（可选）
+    const cover = $('#readerCover');
+    const coverImg = $('#readerCoverImg');
+    if (cover && coverImg) {
+      if (p.cover_media_id) {
+        coverImg.src = '/media/' + encodeURIComponent(String(p.cover_media_id));
+        coverImg.alt = p.title;
+        cover.hidden = false;
+      } else {
+        cover.hidden = true;
+        coverImg.removeAttribute('src');
+      }
+    }
     // 内容由 md 渲染器安全输出（HTML 已转义，链接协议白名单）
     $('#readerBody').innerHTML = MyBlogMarkdown.renderMarkdown(p.content_md || '');
+    applyPostCustom(p.post_css, p.post_js);
   } catch (e) {
     $('#readerBody').innerHTML = '';
     $('#readerTitle').textContent = '文章不可用';
@@ -206,7 +221,99 @@ async function openPost(slug) {
   }
 }
 
+/* 每篇文章的自定义 CSS / JS（CSS 自动限定在正文内；JS 只在管理员允许时存在） */
+function postJsSandbox() {
+  const deny = (what) => { throw new Error('文章自定义 JS 不允许访问 ' + what); };
+  const denyFn = (what) => function () { deny(what); };
+  const bind = (target, value) => (typeof value === 'function' ? value.bind(target) : value);
+  const safeDocument = new Proxy(document, {
+    get(t, k) {
+      if (k === 'cookie') deny('cookie');
+      if (k === 'defaultView') return safeWindow;
+      return bind(t, Reflect.get(t, k));
+    },
+    set(t, k, v) {
+      if (k === 'cookie') deny('cookie');
+      return Reflect.set(t, k, v);
+    },
+  });
+  const safeWindow = new Proxy(window, {
+    get(t, k) {
+      if (k === 'document') return safeDocument;
+      if (k === 'localStorage' || k === 'sessionStorage' || k === 'indexedDB' || k === 'caches') deny(k);
+      if (k === 'fetch' || k === 'XMLHttpRequest' || k === 'WebSocket' || k === 'EventSource') deny(k);
+      if (k === 'open' || k === 'eval' || k === 'Function') deny(k);
+      return bind(t, Reflect.get(t, k));
+    },
+    set(t, k, v) {
+      if (k === 'location') deny('页面跳转');
+      return Reflect.set(t, k, v);
+    },
+  });
+  const safeLocation = new Proxy(window.location, {
+    get(t, k) {
+      if (k === 'assign' || k === 'replace' || k === 'reload') return () => deny('页面跳转');
+      return bind(t, Reflect.get(t, k));
+    },
+    set() { deny('页面跳转'); return true; },
+  });
+  const safeNavigator = new Proxy(window.navigator, {
+    get(t, k) {
+      if (k === 'clipboard' || k === 'sendBeacon' || k === 'geolocation') deny(k);
+      return bind(t, Reflect.get(t, k));
+    },
+  });
+  return {
+    window: safeWindow,
+    location: safeLocation,
+    navigator: safeNavigator,
+    document: safeDocument,
+    globalThis: safeWindow,
+    self: safeWindow,
+    top: safeWindow,
+    parent: safeWindow,
+    localStorage: { getItem: () => deny('localStorage'), setItem: () => deny('localStorage') },
+    sessionStorage: { getItem: () => deny('sessionStorage'), setItem: () => deny('sessionStorage') },
+    indexedDB: denyFn('indexedDB'),
+    caches: denyFn('caches'),
+    fetch: denyFn('网络请求'),
+    XMLHttpRequest: denyFn('网络请求'),
+    WebSocket: denyFn('网络请求'),
+    EventSource: denyFn('网络请求'),
+    cookieStore: denyFn('cookie'),
+  };
+}
+
+function applyPostCustom(css, js) {
+  let styleEl = document.getElementById('postCustomCss');
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = 'postCustomCss';
+    document.head.appendChild(styleEl);
+  }
+  const clean = String(css || '').trim();
+  // 用 CSS 嵌套把作者写的样式关在 #readerBody 里，避免影响整站
+  styleEl.textContent = clean ? '#readerBody {\n' + clean + '\n}' : '';
+
+  const old = document.getElementById('postCustomJs');
+  if (old) old.remove();
+  const code = String(js || '').trim();
+  if (!code) return;
+  // 双重保险：服务端已拦掉敏感 API，这里再把 cookie / 存储 / 网络请求的影子变量关死
+  try {
+    const box = postJsSandbox();
+    const names = Object.keys(box);
+    const runner = new Function(...names, '"use strict";\ntry {\n' + code + '\n} catch (e) { console.warn("[文章自定义 JS]", e); }');
+    runner(...names.map((n) => box[n]));
+  } catch (e) {
+    console.warn('[文章自定义 JS]', e);
+  }
+}
+
 function showHome() {
+  applyPostCustom('', '');
+  const homeCover = $('#readerCover');
+  if (homeCover) homeCover.hidden = true;
   showView(listView);
   setActiveNav('navHome');
   document.title = state.siteTitle;
@@ -215,6 +322,9 @@ function showHome() {
 }
 
 function showAbout() {
+  applyPostCustom('', '');
+  const aboutCover = $('#readerCover');
+  if (aboutCover) aboutCover.hidden = true;
   showView(aboutView);
   setActiveNav('navAbout');
   document.title = '关于 · ' + state.siteTitle;

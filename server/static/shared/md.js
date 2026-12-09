@@ -39,6 +39,65 @@
     return s;
   }
 
+  /* ---------- B 站 / YouTube 嵌入 ---------- */
+  var BV_RE = /^BV[0-9A-Za-z]{10}$/;
+  var AV_RE = /^av[0-9]+$/i;
+  var YT_RE = /^[A-Za-z0-9_-]{11}$/;
+
+  function parseVideoLine(line) {
+    var t = String(line || '').trim();
+    var m = t.match(/^@(bilibili|youtube)\(([^)\s]+)\)$/i);
+    if (m) {
+      var kind = m[1].toLowerCase(), id = m[2];
+      if (kind === 'bilibili' && (BV_RE.test(id) || AV_RE.test(id))) return { kind: kind, id: id };
+      if (kind === 'youtube' && YT_RE.test(id)) return { kind: kind, id: id };
+      return null;
+    }
+    m = t.match(/^https?:\/\/(?:www\.|m\.)?bilibili\.com\/video\/(BV[0-9A-Za-z]{10}|av[0-9]+)/i);
+    if (m) return { kind: 'bilibili', id: m[1] };
+    m = t.match(/^https?:\/\/(?:www\.|m\.)?youtube\.com\/(?:watch\?[^\s]*v=|shorts\/|embed\/)([A-Za-z0-9_-]{11})/i);
+    if (m) return { kind: 'youtube', id: m[1] };
+    m = t.match(/^https?:\/\/youtu\.be\/([A-Za-z0-9_-]{11})/i);
+    if (m) return { kind: 'youtube', id: m[1] };
+    return null;
+  }
+
+  function videoCardHTML(v) {
+    var label = v.kind === 'bilibili' ? '哔哩哔哩' : 'YouTube';
+    var poster = v.kind === 'youtube'
+      ? '<img src="https://i.ytimg.com/vi/' + v.id + '/hqdefault.jpg" alt="" loading="lazy" referrerpolicy="no-referrer">'
+      : '';
+    return '<div class="embed-video embed-' + v.kind + '" data-embed="' + v.kind + '" data-id="' + v.id + '">' +
+      '<button type="button" class="embed-play" aria-label="播放 ' + label + ' 视频">' +
+      '<span class="embed-poster">' + poster + '<span class="embed-badge">' + label + '</span></span>' +
+      '<span class="embed-playbtn" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span>' +
+      '</button></div>';
+  }
+
+  function playerSrc(kind, id) {
+    if (kind === 'bilibili') {
+      return AV_RE.test(id)
+        ? 'https://player.bilibili.com/player.html?aid=' + encodeURIComponent(id.slice(2)) + '&autoplay=1&high_quality=1&danmaku=0'
+        : 'https://player.bilibili.com/player.html?bvid=' + encodeURIComponent(id) + '&autoplay=1&high_quality=1&danmaku=0';
+    }
+    return 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(id) + '?autoplay=1&rel=0&modestbranding=1';
+  }
+
+  /* 点击封面才真正加载播放器：省流量、也不让第三方脚本常驻 */
+  function bindEmbeds() {
+    if (typeof document === 'undefined' || bindEmbeds.done) return;
+    bindEmbeds.done = true;
+    document.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.embed-play') : null;
+      if (!btn) return;
+      var box = btn.closest('[data-embed]');
+      if (!box || box.querySelector('iframe')) return;
+      e.preventDefault();
+      var src = playerSrc(box.getAttribute('data-embed'), box.getAttribute('data-id'));
+      box.innerHTML = '<iframe src="' + src + '" title="视频播放器" loading="lazy" allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>';
+    });
+  }
+
   function renderMarkdown(src) {
     const input = String(src || '').replace(/\r\n?/g, '\n');
     // 1) 先摘出围栏代码块
@@ -80,6 +139,12 @@
       if (!trimmed) { flushAll(); i++; continue; }
 
       let m;
+      const video = parseVideoLine(trimmed);
+      if (video) {
+        flushAll();
+        html.push(videoCardHTML(video));
+        i++; continue;
+      }
       if ((m = trimmed.match(/^(#{1,6})\s+(.*)$/))) {
         flushAll();
         const level = m[1].length;
@@ -119,7 +184,9 @@
     return html.join('\n');
   }
 
-  const api = { renderMarkdown, escapeHtml, sanitizeUrl };
+  if (typeof document !== 'undefined') bindEmbeds();
+
+  const api = { renderMarkdown, escapeHtml, sanitizeUrl, parseVideoLine, playerSrc };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.MyBlogMarkdown = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -14,11 +14,85 @@ class TelegramError(Exception):
     pass
 
 
+SUPPORTED_PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
+
+
+def proxy_from_settings() -> str:
+    """读取「设置 → 网络与代理」里保存的代理地址；空字符串表示直连。"""
+    try:
+        from . import common
+        return (common.get_setting("tg_proxy_url", "") or "").strip()
+    except Exception:
+        return ""
+
+
+def normalize_proxy_url(raw: str) -> str:
+    """校验并规范化代理地址：http(s):// 或 socks5(h)://[user:pass@]host:port。空串 = 直连。"""
+    import re
+    from urllib.parse import urlsplit
+    url = (raw or "").strip()
+    if not url:
+        return ""
+    if len(url) > 400:
+        raise ValueError("代理地址太长（上限 400 字符）")
+    if any(ch.isspace() for ch in url):
+        raise ValueError("代理地址里不能有空格或换行")
+    try:
+        parts = urlsplit(url)
+    except Exception:
+        raise ValueError("代理地址格式不对，应形如 socks5://127.0.0.1:10808 或 http://user:pass@host:port")
+    scheme = (parts.scheme or "").lower()
+    if scheme not in SUPPORTED_PROXY_SCHEMES:
+        raise ValueError("只支持 http / https / socks5 / socks5h 代理")
+    if not parts.hostname:
+        raise ValueError("代理地址缺少主机名")
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError("代理端口不是数字")
+    if not port or not (1 <= port <= 65535):
+        raise ValueError("代理端口必须在 1-65535 之间")
+    if "/" in (parts.path or "") or parts.query or parts.fragment:
+        raise ValueError("代理地址不要带路径、参数或 #号")
+    userinfo = ""
+    if parts.username is not None:
+        from urllib.parse import quote, unquote
+        userinfo = quote(unquote(parts.username), safe="")
+        if parts.password is not None:
+            userinfo += ":" + quote(unquote(parts.password), safe="")
+        userinfo += "@"
+    host = parts.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{scheme}://{userinfo}{host}:{port}"
+
+
+def mask_proxy_url(url: str) -> str:
+    """把代理地址里的密码打码，用于回显给后台。"""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    import re
+    return re.sub(r"://([^:/@]+):([^@]+)@", lambda m: f"://{m.group(1)}:***@", url)
+
+
 class TelegramClient:
-    def __init__(self, token: str):
+    def __init__(self, token: str, proxy: Optional[str] = None):
         self.token = token.strip()
         if not self.token:
             raise TelegramError("未配置 Bot Token")
+        # proxy=None → 用设置里保存的代理；proxy="" → 强制直连
+        self.proxy = proxy_from_settings() if proxy is None else (proxy or "").strip()
+
+    def _client(self, timeout) -> httpx.AsyncClient:
+        if not self.proxy:
+            return httpx.AsyncClient(timeout=timeout)
+        try:
+            return httpx.AsyncClient(timeout=timeout, proxy=self.proxy)
+        except ImportError as e:
+            raise TelegramError(
+                "SOCKS 代理需要 socksio 依赖（重跑 install.sh 或 pip install socksio 后再试）"
+            ) from e
 
     @property
     def _base(self) -> str:
@@ -26,7 +100,7 @@ class TelegramClient:
 
     async def _request(self, method: str, timeout: Optional[httpx.Timeout] = None, **kwargs):
         try:
-            async with httpx.AsyncClient(timeout=timeout or TIMEOUT) as client:
+            async with self._client(timeout or TIMEOUT) as client:
                 resp = await client.post(f"{self._base}/{method}", **kwargs)
             data = resp.json()
         except httpx.HTTPError as e:
@@ -80,7 +154,7 @@ class TelegramClient:
     async def download_file(self, file_path: str) -> bytes:
         url = f"{API}/file/bot{self.token}/{file_path}"
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            async with self._client(httpx.Timeout(60.0, connect=10.0)) as client:
                 resp = await client.get(url)
             if resp.status_code != 200:
                 raise TelegramError(f"下载文件失败（HTTP {resp.status_code}）")
