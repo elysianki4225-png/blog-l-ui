@@ -1,4 +1,5 @@
 """管理后台 API（一）：状态/首次设置/登录/仪表盘/站点与 Telegram 设置/备份到 Telegram"""
+from typing import Optional
 import json
 import re
 import secrets
@@ -184,12 +185,12 @@ async def dashboard(request: Request):
 
 # ---------- 站点 / Telegram 设置 ----------
 class SettingsPayload(BaseModel):
-    telegram_bot_token: str | None = None
-    telegram_chat_id: str | None = None
-    auto_backup: bool | None = None
-    proxy_cache_mb: int | None = None
-    auto_block: bool | None = None
-    site_title: str | None = None
+    telegram_bot_token: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+    auto_backup: Optional[bool] = None
+    proxy_cache_mb: Optional[int] = None
+    auto_block: Optional[bool] = None
+    site_title: Optional[str] = None
     verify: bool = True  # 校验 token 是否可连接；失败时前端可带 verify=false 强制保存
 
 

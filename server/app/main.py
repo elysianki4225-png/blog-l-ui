@@ -1,6 +1,7 @@
 """我的博客 —— FastAPI 主程序
 博客前台（blog host）+ 管理后台（admin host）同一进程同一端口，由 Caddy 按域名分发。
 """
+from typing import Optional
 import asyncio
 import mimetypes
 import time
@@ -241,7 +242,7 @@ def serve_spa(full_path: str, request: Request):
     return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
-def _safe_join(base: Path, rel: str) -> Path | None:
+def _safe_join(base: Path, rel: str) -> Optional[Path]:
     """把 rel 安全解析到 base 之内；越界或非文件返回 None。"""
     rel = rel.strip("/")
     if not rel:

@@ -1,5 +1,6 @@
 """Telegram Bot API 客户端（异步）。用作博客媒体存储：照片/视频/文档落到私有频道，
 VPS 仅做 20MB 下载代理 + 小容量磁盘缓存，绝不把 t.me / telegram 链接暴露给访客。"""
+from typing import Optional
 import httpx
 
 API = "https://api.telegram.org"
@@ -23,7 +24,7 @@ class TelegramClient:
     def _base(self) -> str:
         return f"{API}/bot{self.token}"
 
-    async def _request(self, method: str, timeout: httpx.Timeout | None = None, **kwargs):
+    async def _request(self, method: str, timeout: Optional[httpx.Timeout] = None, **kwargs):
         try:
             async with httpx.AsyncClient(timeout=timeout or TIMEOUT) as client:
                 resp = await client.post(f"{self._base}/{method}", **kwargs)

@@ -796,6 +796,18 @@ step venv running "正在创建虚拟环境并安装依赖…"
 log "创建虚拟环境并安装 Python 依赖……"
 run "rm -rf '$INSTALL_DIR/venv'"
 run "'$PYTHON_BIN' -m venv '$INSTALL_DIR/venv'"
+# Rocky/RHEL 的 ensurepip 可能被禁用（虚拟环境创建成功但缺 pip）→ 补齐或给出确切修复办法
+if [ "$DRY_RUN" != "1" ] && [ ! -x "$INSTALL_DIR/venv/bin/pip" ]; then
+  warn "虚拟环境缺少 pip（Rocky/RHEL 的 ensurepip 可能未启用），尝试补齐……"
+  if ! "$INSTALL_DIR/venv/bin/python" -m ensurepip --upgrade >/dev/null 2>&1; then
+    # RHEL/Rocky 常整体移除 ensurepip → 用官方引导脚本补齐（等价于 dnf 安装 pip）
+    warn "ensurepip 不可用，改用 bootstrap.pypa.io 引导安装 pip……"
+    if ! curl -fsSL --max-time 90 https://bootstrap.pypa.io/get-pip.py | "$INSTALL_DIR/venv/bin/python" - >/dev/null 2>&1; then
+      die "虚拟环境启用 pip 失败。Rocky 9 请先执行: sudo dnf install python3.11-pip（如装了 3.12 则用 python3.12-pip）后重新运行本脚本"
+    fi
+  fi
+  ok "pip 已在虚拟环境中启用"
+fi
 PIP_INDEX="${PIP_INDEX_URL:-https://pypi.org/simple}"
 if ! prun 600 "'$INSTALL_DIR/venv/bin/pip' install --disable-pip-version-check --no-input -i '$PIP_INDEX' -r '$INSTALL_DIR/server/requirements.txt'"; then
   warn "官方 PyPI 安装失败，回退清华镜像……"
@@ -985,6 +997,12 @@ if [ "$DRY_RUN" != "1" ]; then
     stop_status_server
     STATUS_PORT=8088
     export STATUS_PORT
+    # 8088 仅供切换期间看进度用：运行时临时放行（不永久写入），最终退出前关闭
+    if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+      run "firewall-cmd --add-port=8088/tcp" || true
+    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+      run "ufw allow 8088/tcp" || true
+    fi
     start_status_server || true
   else
     log "正在切换到 Caddy……"
@@ -1079,4 +1097,11 @@ if [ "${STATUS_ENABLED:-0}" = "1" ] && [ -f "$STATUS_PIDFILE" ]; then
   log "进度页（http://${DISPLAY_IP}:${STATUS_PORT}/）保留 45 秒后自动关闭……"
   sleep 45
   stop_status_server
+  if [ "$STATUS_PORT" = "8088" ]; then
+    if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+      run "firewall-cmd --remove-port=8088/tcp" || true
+    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+      run "ufw delete allow 8088/tcp" || true
+    fi
+  fi
 fi

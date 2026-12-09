@@ -1,4 +1,5 @@
 """安全工具：密码哈希（PBKDF2）、会话令牌、IP 脱敏/标记、IP/CIDR 解析与封禁匹配"""
+from typing import Optional
 import hashlib
 import hmac
 import ipaddress
@@ -82,7 +83,7 @@ def ip_tag(ip: str) -> str:
 _cidr_re = re.compile(r"^[0-9a-fA-F:.\/]+$")
 
 
-def normalize_ip_or_cidr(text: str) -> str | None:
+def normalize_ip_or_cidr(text: str) -> Optional[str]:
     """把 '1.2.3.4' -> '1.2.3.4/32'，校验并规范化 CIDR；非法返回 None。"""
     text = (text or "").strip()
     if not text or not _cidr_re.match(text):

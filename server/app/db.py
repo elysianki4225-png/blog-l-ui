@@ -1,4 +1,5 @@
 """SQLite 数据层：schema、FTS 全文搜索、通用查询助手（全部参数化，杜绝注入）"""
+from typing import Optional
 import sqlite3
 import threading
 from pathlib import Path
@@ -155,7 +156,7 @@ def fts_remove(conn, post_id: int) -> None:
     conn.execute("DELETE FROM posts_fts WHERE rowid = ?", (post_id,))
 
 
-def fts_search(conn, query: str, only_published: bool, status: str | None,
+def fts_search(conn, query: str, only_published: bool, status: Optional[str],
                limit: int, offset: int):
     """返回 (rows, total)。中文用 trigram 子串匹配；短词回退 LIKE。"""
     q = (query or "").strip()
