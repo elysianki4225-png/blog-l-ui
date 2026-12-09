@@ -88,3 +88,20 @@
 @media (max-width: 640px) {
   .home-aside { flex-direction: column; }
 }
+
+/* ---------- 广告/跟踪器拦截提示 ---------- */
+.blocker-bait { position: absolute; left: -9999px; top: -9999px; width: 10px; height: 10px; }
+.blocker-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px; background: rgba(20, 18, 24, .45); animation: blocker-fade .18s ease; }
+.blocker-overlay.is-leaving { opacity: 0; transition: opacity .18s; }
+.blocker-card { width: min(430px, 100%); background: var(--md-surface-container-high); color: var(--md-on-surface); border-radius: 28px; padding: 26px 24px 18px; box-shadow: 0 12px 40px rgba(0, 0, 0, .35); text-align: center; animation: blocker-pop .25s var(--ease, cubic-bezier(.2,.8,.2,1)); }
+.blocker-icon { width: 52px; height: 52px; border-radius: 16px; margin: 0 auto 12px; display: grid; place-items: center; background: var(--md-primary-container); color: var(--md-on-primary-container); }
+.blocker-icon svg { width: 28px; height: 28px; }
+.blocker-card h2 { font-size: 19px; font-weight: 600; margin-bottom: 10px; letter-spacing: .3px; }
+.blocker-text { font-size: 13px; line-height: 1.9; color: var(--md-on-surface-variant); text-align: left; }
+.blocker-text strong { color: var(--md-on-surface); font-weight: 600; }
+.blocker-actions { display: flex; justify-content: center; margin-top: 16px; }
+@keyframes blocker-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes blocker-pop { from { transform: translateY(14px) scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .blocker-overlay, .blocker-card { animation: none; }
+}
