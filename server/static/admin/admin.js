@@ -145,6 +145,15 @@ function enterApp(user) {
   $$('.nav-admin-only').forEach(el => { el.style.display = isAdmin ? '' : 'none'; });
   activatePage('dashboard');
   loadDashboard();
+  // 若上次浏览器关闭时迁移正在进行，服务器仍在跑——这里恢复进度浮层
+  api('/api/admin/storage/migrate/status').then(st => {
+    if (st && st.state === 'running') {
+      openMigrateOverlay(st.direction);
+      updateMigrateUI(st);
+      clearInterval(migratePollTimer);
+      migratePollTimer = setInterval(pollMigrate, 600);
+    }
+  }).catch(() => {});
 }
 
 /* ---------- 导航 ---------- */
@@ -320,6 +329,7 @@ async function openEditor(postId) {
   editorState.postId = postId;
   activatePage('editor');
   $('#editorStateChip').textContent = postId ? '编辑文章' : '新文章';
+  if (!postId) maybePromptTgBinding();
   if (postId) {
     try {
       const p = await api(`/api/admin/posts/${postId}`);
@@ -732,7 +742,195 @@ async function loadSettings() {
     $('#infoBlogHost').textContent = s.blog_host || '（当前由安装脚本写入的域名生效）';
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
     $('#infoVersion').textContent = 'v' + '1.0.0';
+    const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
+    $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
   } catch (e) { snack(e.message); }
+  loadStorageInfo();
+}
+
+/* ---------- 媒体存储位置：用量 / 选择 / 迁移 ---------- */
+async function loadStorageInfo() {
+  try {
+    const info = await api('/api/admin/storage/info');
+    $('#usageTgChip').textContent = `TG：${fmtNum(info.tg_count)} 个 · ${fmtBytes(info.tg_bytes)}`;
+    $('#usageLocalChip').textContent = `磁盘：${fmtNum(info.local_count)} 个 · ${fmtBytes(info.local_bytes)}`;
+    $('#diskFreeChip').textContent = `磁盘剩余 ${fmtBytes(info.disk_free)}`;
+    const hint = $('#storageHint');
+    if (hint) hint.textContent = info.telegram_configured
+      ? '已绑定 TG：可把媒体在 TG 与服务器磁盘之间一键互迁，成功后来源侧数据会被删除。'
+      : '未绑定 TG：所有媒体会保存到服务器磁盘；如需 TG 存储，请先在上方绑定 Bot 与存储频道。';
+  } catch (e) { /* editor/非完整管理员：静默 */ }
+}
+
+$('#mediaManageStorageBtn')?.addEventListener('click', () => activatePage('settings'));
+$('#storageSaveBtn').addEventListener('click', async () => {
+  const pref = ($('input[name="mediaStoragePref"]:checked') || {}).value || 'auto';
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: { media_storage: pref } });
+    snack('存储位置选择已保存');
+  } catch (e) { snack(e.message); }
+});
+
+let migratePollTimer = null;
+let migrateDirection = null;
+function openMigrateOverlay(direction) {
+  migrateDirection = direction;
+  $('#migrateScrim').hidden = false;
+  $('#migrateTitle').textContent = '正在迁移媒体…';
+  $('#migrateSub').textContent = '准备中…';
+  $('#migrateBar').style.width = '0%';
+  $('#migrateCount').textContent = '0 / 0';
+  $('#migrateBytes').textContent = '0 MB / 0 MB';
+  $('#migrateNote').hidden = false;
+  $('#migrateErrors').hidden = true;
+  $('#migrateErrors').innerHTML = '';
+  $('#migrateCancelBtn').hidden = false;
+  $('#migrateCancelBtn').disabled = false;
+  $('#migrateDoneBtn').hidden = true;
+}
+function closeMigrateOverlay() {
+  clearInterval(migratePollTimer);
+  migratePollTimer = null;
+  $('#migrateScrim').hidden = true;
+}
+function renderMigrateErrors(s) {
+  const box = $('#migrateErrors');
+  if (!s.error_count) { box.hidden = true; return; }
+  box.innerHTML = `<b>${s.error_count} 个文件失败（来源侧数据已保留）：</b>` +
+    (s.errors || []).map(e => `<div>· ${esc(e)}</div>`).join('');
+  box.hidden = false;
+}
+function updateMigrateUI(s) {
+  const pct = s.total_bytes > 0
+    ? Math.min(100, Math.round((s.done_bytes / s.total_bytes) * 100))
+    : (s.total_items ? Math.min(100, Math.round((s.done_items / s.total_items) * 100)) : 0);
+  $('#migrateBar').style.width = pct + '%';
+  $('#migrateCount').textContent = `${fmtNum(s.done_items)} / ${fmtNum(s.total_items)}`;
+  $('#migrateBytes').textContent = `${fmtBytes(s.done_bytes)} / ${fmtBytes(s.total_bytes)}`;
+  $('#migrateSub').textContent = s.state === 'running'
+    ? (s.cancel_requested ? '正在取消…' : (s.current ? `正在处理：${s.current}` : '准备中…'))
+    : (s.summary || '');
+  renderMigrateErrors(s);
+}
+function onMigrateFinished(s) {
+  clearInterval(migratePollTimer);
+  migratePollTimer = null;
+  $('#migrateTitle').textContent = s.state === 'done' ? '迁移完成' : (s.state === 'cancelled' ? '迁移已取消' : '迁移失败');
+  $('#migrateNote').hidden = true;
+  $('#migrateCancelBtn').hidden = true;
+  $('#migrateDoneBtn').hidden = false;
+  updateMigrateUI(s);
+  loadStorageInfo();
+  if (currentPage === 'media') loadMedia(1);
+  const parts = [s.summary || ''];
+  if (s.tg_deleted || s.tg_delete_failed) parts.push(`TG 消息已删 ${s.tg_deleted} 条${s.tg_delete_failed ? `，${s.tg_delete_failed} 条删除失败` : ''}`);
+  snack(parts.filter(Boolean).join('；') || '迁移结束');
+}
+async function pollMigrate() {
+  try {
+    const s = await api('/api/admin/storage/migrate/status');
+    updateMigrateUI(s);
+    if (s.state !== 'running') onMigrateFinished(s);
+  } catch (e) {
+    clearInterval(migratePollTimer);
+    migratePollTimer = null;
+    closeMigrateOverlay();
+    snack(e.message);
+  }
+}
+$('#migrateCancelBtn').addEventListener('click', async () => {
+  try { await api('/api/admin/storage/migrate/cancel', { method: 'POST' }); snack('已请求取消，当前文件处理完后停下'); $('#migrateCancelBtn').disabled = true; }
+  catch (e) { snack(e.message); }
+});
+$('#migrateDoneBtn').addEventListener('click', closeMigrateOverlay);
+
+async function startMigration(direction) {
+  const label = direction === 'tg_to_local' ? 'Telegram → 服务器磁盘' : '服务器磁盘 → Telegram';
+  let plan;
+  try { plan = await api('/api/admin/storage/plan?direction=' + encodeURIComponent(direction)); }
+  catch (e) { snack(e.message); return; }
+  if (!plan.items) { snack('没有需要迁移的媒体'); return; }
+  if (!plan.can_migrate) {
+    if (direction === 'tg_to_local') {
+      const box = openDialog(`
+        <h2>磁盘空间不足，无法迁移</h2>
+        <div style="font-size:14px;line-height:1.9;color:var(--md-on-surface-variant)">
+          TG 中有 <b style="color:var(--md-on-surface)">${fmtNum(plan.items)} 个文件 · ${fmtBytes(plan.bytes)}</b>，<br>
+          而本机磁盘仅剩 <b style="color:var(--md-on-surface)">${fmtBytes(plan.disk_free)}</b>（需要约 ${fmtBytes(plan.need || plan.bytes)}，含安全余量）。<br><br>
+          可以改为<b>打包下载全部数据到你的设备</b>（包含媒体原文件 + 文章 JSON，不占用服务器磁盘）。
+        </div>
+        <div class="dialog-actions">
+          <button class="btn btn-text" id="dlCancelBtn">取消</button>
+          <button class="btn btn-filled" id="dlExportBtn">${icon('download', 'sm')}下载数据包</button>
+        </div>`);
+      box.querySelector('#dlCancelBtn').addEventListener('click', () => closeDialog(false));
+      box.querySelector('#dlExportBtn').addEventListener('click', () => {
+        closeDialog(true);
+        window.location.href = '/api/admin/storage/export';
+      });
+      return;
+    }
+    const box = openDialog(`
+      <h2>暂时无法迁移</h2>
+      <div style="font-size:14px;line-height:1.9;color:var(--md-on-surface-variant)">${esc(plan.message || '未知原因')}</div>
+      <div class="dialog-actions">
+        <button class="btn btn-text" id="noPlanCancelBtn">取消</button>
+        <button class="btn btn-filled" id="noPlanSettingsBtn">去设置绑定</button>
+      </div>`);
+    box.querySelector('#noPlanCancelBtn').addEventListener('click', () => closeDialog(false));
+    box.querySelector('#noPlanSettingsBtn').addEventListener('click', () => { closeDialog(true); activatePage('settings'); setTimeout(() => $('#tgToken')?.focus(), 250); });
+    return;
+  }
+  const ok = await confirmDialog({
+    title: label,
+    bodyHTML: `将迁移 <b>${fmtNum(plan.items)} 个文件 · ${fmtBytes(plan.bytes)}</b>。<br><br>` +
+      (direction === 'tg_to_local'
+        ? '迁移成功后，<b>TG 上的原文件会尽力删除</b>（Bot 需有删除消息权限，删不掉会如实汇报），本地文件保留。'
+        : '迁移成功后，<b>服务器磁盘上的原文件会被删除</b>，TG 侧保留。') +
+      '<br><br>迁移在服务器后台进行，可以随时关闭/刷新页面，回来后自动显示进度。失败的文件会保留在来源侧。',
+    confirmLabel: '开始迁移',
+  });
+  if (!ok) return;
+  try {
+    await api('/api/admin/storage/migrate', { method: 'POST', body: { direction } });
+  } catch (e) { snack(e.message); return; }
+  openMigrateOverlay(direction);
+  clearInterval(migratePollTimer);
+  migratePollTimer = setInterval(pollMigrate, 600);
+  pollMigrate();
+}
+$('#migrateLocalToTgBtn').addEventListener('click', () => startMigration('local_to_tg'));
+$('#migrateTgToLocalBtn').addEventListener('click', () => startMigration('tg_to_local'));
+
+/* ---------- 首次写文章且未绑定 TG：询问绑定 ---------- */
+function maybePromptTgBinding() {
+  if (localStorage.getItem('myblog-tg-bind-asked') === '1') return;
+  api('/api/admin/dashboard').then(d => {
+    if (!d || d.telegram_configured) return;
+    if (localStorage.getItem('myblog-tg-bind-asked') === '1') return; // 弹窗期间可能被设上
+    const box = openDialog(`
+      <h2>要绑定 Telegram 存储吗？</h2>
+      <div style="font-size:14px;line-height:1.9;color:var(--md-on-surface-variant)">
+        你还没绑定 Telegram 机器人。<br><br>
+        <b style="color:var(--md-on-surface)">不绑定的话，本篇文章里的图片、视频、文件都会落到服务器磁盘</b>，占用你的 VPS 空间；绑定后会落到你的 TG 私有频道（不占磁盘），访客读取时由本站中转，绝不暴露 t.me 链接。<br><br>
+        之后也可以随时去「设置 → Telegram 绑定」。
+      </div>
+      <div class="dialog-actions">
+        <button class="btn btn-text" id="tgBindLaterBtn">暂不绑定，直接写</button>
+        <button class="btn btn-filled" id="tgBindGoBtn">${icon('send', 'sm')}去设置绑定</button>
+      </div>`);
+    box.querySelector('#tgBindLaterBtn').addEventListener('click', () => {
+      localStorage.setItem('myblog-tg-bind-asked', '1');
+      closeDialog();
+      editorTitle.focus();
+    });
+    box.querySelector('#tgBindGoBtn').addEventListener('click', () => {
+      localStorage.setItem('myblog-tg-bind-asked', '1');
+      closeDialog();
+      activatePage('settings');
+      setTimeout(() => $('#tgToken')?.focus(), 250);
+    });
+  }).catch(() => {});
 }
 $('#tgTokenToggle').addEventListener('click', () => {
   const input = $('#tgToken');

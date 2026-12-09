@@ -237,27 +237,39 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
         mime = file.content_type or "application/octet-stream"
         s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
         tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
+        pref = (common.get_setting("media_storage", "auto").strip().lower() or "auto")
+        if pref == "telegram" and not tg_ready:
+            raise HTTPException(
+                status_code=400,
+                detail="媒体存储位置已选择“始终使用 Telegram”，但尚未绑定 Bot Token / 存储频道——请先在 设置 → Telegram 绑定；或改选“自动 / 始终用服务器磁盘”。",
+            )
         warning = None
         storage = "local"
         tg_file_id = tg_unique = None
+        tg_message_id = None
         sent_parts = None
+        # pref=local → 全走落盘；pref=telegram → 必须走 TG（失败直接报错，不静默落盘）；
+        # pref=auto   → TG 绑定时存 TG，未绑定则落盘（>20MB 必须绑定 TG）
+        use_tg = pref in ("telegram", "auto") and tg_ready
 
-        if tg_ready and size <= MAX_BOT_DOWNLOAD:
+        if use_tg and size <= MAX_BOT_DOWNLOAD:
             # ≤20MB：走 Bot API（访客中转可直接 getFile）
             content = Path(tmp_path).read_bytes()
             try:
                 client = TelegramClient(s["tg_bot_token"])
-                tg_file_id, tg_unique, storage = await upload_to_storage(client, s["tg_chat_id"], filename, content, mime)
+                tg_file_id, tg_unique, storage, tg_message_id = await upload_to_storage(client, s["tg_chat_id"], filename, content, mime)
             except TelegramError as e:
+                if pref == "telegram":
+                    raise HTTPException(status_code=502, detail=f"上传到 Telegram 失败：{e}。文件未保存。") from e
                 warning = f"Telegram 上传失败（{e}），已改存服务器磁盘"
-        elif size > MAX_BOT_DOWNLOAD:
+        elif pref in ("telegram", "auto") and size > MAX_BOT_DOWNLOAD:
             # >20MB：切 16MB 分片落 TG（频道内每文件多条分片消息），访客按需拉取重组；绝不落盘
             if not tg_ready:
                 raise HTTPException(
                     status_code=400,
                     detail="文件超过 20MB。大文件通过“切分分片存 Telegram”支持（单文件最大 2GB），"
                            "需要先在 设置 → Telegram 绑定 Bot Token 和存储会话（频道）；"
-                           "或先把文件压缩到 20MB 以内。",
+                           "或先把文件压缩到 20MB 以内；或者在 设置 → 媒体存储位置 中改选“始终用服务器磁盘”。",
                 )
             try:
                 client = TelegramClient(s["tg_bot_token"])
@@ -278,19 +290,19 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
 
         with db.connect() as conn:
             cur = conn.execute(
-                "INSERT INTO media(filename, mime, size, storage, tg_file_id, tg_file_unique_id, local_path, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (filename, mime, size, storage, tg_file_id, tg_unique, local_path, security.iso_now()),
+                "INSERT INTO media(filename, mime, size, storage, tg_file_id, tg_file_unique_id, tg_message_id, local_path, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (filename, mime, size, storage, tg_file_id, tg_unique, tg_message_id, local_path, security.iso_now()),
             )
             media_id = cur.lastrowid
             if sent_parts:
                 conn.executemany(
-                    "INSERT INTO media_parts(media_id, seq, tg_file_id, tg_file_unique_id, size) VALUES (?, ?, ?, ?, ?)",
-                    [(media_id, p["seq"], p["file_id"], p["unique_id"], p["size"]) for p in sent_parts],
+                    "INSERT INTO media_parts(media_id, seq, tg_file_id, tg_file_unique_id, size, message_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    [(media_id, p["seq"], p["file_id"], p["unique_id"], p["size"], p.get("message_id")) for p in sent_parts],
                 )
             conn.commit()
         result = {"ok": True, "id": media_id, "url": f"/media/{media_id}", "storage": storage, "warning": warning,
-                  "via": "parts" if sent_parts else ("bot_api" if tg_ready and size <= MAX_BOT_DOWNLOAD else "local")}
+                  "via": "parts" if sent_parts else ("bot_api" if use_tg and size <= MAX_BOT_DOWNLOAD else "local")}
         if sent_parts:
             result["parts"] = len(sent_parts)
         return result

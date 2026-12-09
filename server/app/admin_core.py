@@ -191,6 +191,7 @@ class SettingsPayload(BaseModel):
     proxy_cache_mb: Optional[int] = None
     auto_block: Optional[bool] = None
     site_title: Optional[str] = None
+    media_storage: Optional[str] = None  # auto | telegram | local
     verify: bool = True  # 校验 token 是否可连接；失败时前端可带 verify=false 强制保存
 
 
@@ -199,7 +200,7 @@ async def get_settings(request: Request):
     common.require_full_admin(request)
     s = common.get_settings_dict([
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
-        "site_title", "setup_done",
+        "site_title", "setup_done", "media_storage",
     ])
     return {
         "telegram_bot_token_masked": common.mask_token(s["tg_bot_token"]),
@@ -209,6 +210,7 @@ async def get_settings(request: Request):
         "proxy_cache_mb": int(s["proxy_cache_mb"] or 64),
         "auto_block": s["auto_block"] == "1",
         "site_title": s["site_title"] or "我的博客",
+        "media_storage": s["media_storage"] or "auto",
         "blog_host": CONFIG.get("blog_host", ""),
         "admin_host": CONFIG.get("admin_host", ""),
     }
@@ -242,6 +244,11 @@ async def put_settings(payload: SettingsPayload, request: Request):
         common.set_setting("auto_block", "1" if payload.auto_block else "0")
     if payload.site_title is not None:
         common.set_setting("site_title", payload.site_title.strip()[:80])
+    if payload.media_storage is not None:
+        pref = payload.media_storage.strip().lower()
+        if pref not in ("auto", "telegram", "local"):
+            raise HTTPException(status_code=400, detail="media_storage 必须是 auto / telegram / local")
+        common.set_setting("media_storage", pref)
     return {"ok": True}
 
 

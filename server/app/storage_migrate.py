@@ -1,0 +1,425 @@
+"""媒体存储位置：TG ↔ 服务器磁盘 双向迁移（后台任务 + 进度轮询）与全量数据打包导出。
+
+用户契约：
+  · 支持选择 TG 存储 / 落盘存储（media_storage 设置），也支持互相迁移；
+  · 迁移成功后，来源侧数据会被删除（本地文件已删 / TG 消息尽力删除并汇报结果）；
+  · TG → 磁盘迁移前先做空间检查：磁盘不够就拒绝启动，前端提示「无法迁移」，
+    并可改用「打包下载到你的设备」（导出媒体文件 + 文章 JSON，不落盘到服务器）；
+  · 单文件失败：保留来源侧数据，不产生目标侧半成品（临时文件直接清理）；
+  · 逐文件原子提交：即使中途中断/重启，最多是当前文件不完整（会被重试覆盖），其余都一致。
+"""
+from typing import Optional
+import asyncio
+import json
+import os
+import secrets
+import shutil
+import time
+from pathlib import Path
+
+from . import common, db, parts as parts_mod, security
+from .config import LOCAL_MEDIA_DIR, PROXY_CACHE_DIR
+from .telegram import TelegramClient, TelegramError, MAX_BOT_DOWNLOAD, upload_to_storage
+
+MAX_ERRORS = 20
+DISK_MARGIN_ABS = 64 * 1024 * 1024  # 迁移需要的绝对安全余量 64MB
+DISK_MARGIN_RATIO = 0.05            # 以及 5% 余量
+
+
+class MigrateJob:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.direction: Optional[str] = None       # tg_to_local | local_to_tg
+        self.state = "idle"                        # idle|running|done|cancelled|failed
+        self.total_items = 0
+        self.total_bytes = 0
+        self.done_items = 0
+        self.done_bytes = 0
+        self.current = ""
+        self.errors: list[str] = []
+        self.summary = ""
+        self.started_at: Optional[float] = None
+        self.finished_at: Optional[float] = None
+        self.cancel_requested = False
+        self.tg_deleted = 0
+        self.tg_delete_failed = 0
+        self.local_deleted = 0
+
+    def snapshot(self) -> dict:
+        return {
+            "state": self.state,
+            "direction": self.direction,
+            "total_items": self.total_items,
+            "total_bytes": self.total_bytes,
+            "done_items": self.done_items,
+            "done_bytes": self.done_bytes,
+            "current": self.current,
+            "errors": list(self.errors[:MAX_ERRORS]),
+            "error_count": len(self.errors),
+            "summary": self.summary,
+            "cancel_requested": self.cancel_requested,
+            "tg_deleted": self.tg_deleted,
+            "tg_delete_failed": self.tg_delete_failed,
+            "local_deleted": self.local_deleted,
+        }
+
+
+job = MigrateJob()
+
+
+def _media_rows(where: str):
+    with db.connect() as conn:
+        rows = conn.execute(
+            f"SELECT id, filename, mime, size, storage, tg_file_id, tg_file_unique_id, tg_message_id, local_path FROM media {where} ORDER BY id"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _tg_binding() -> tuple[str, str]:
+    s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
+    return s["tg_bot_token"].strip(), s["tg_chat_id"].strip()
+
+
+def _disk_free() -> int:
+    try:
+        return shutil.disk_usage(LOCAL_MEDIA_DIR).free
+    except OSError:
+        return 0
+
+
+def storage_info() -> dict:
+    auto = "SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS b FROM media WHERE storage = ?"
+    with db.connect() as conn:
+        lt = conn.execute(auto, ("local",)).fetchone()
+        tg = conn.execute(auto, ("telegram",)).fetchone()
+    disk_total = disk_free = 0
+    try:
+        usage = shutil.disk_usage(LOCAL_MEDIA_DIR)
+        disk_total, disk_free = usage.total, usage.free
+    except OSError:
+        pass
+    tg_bytes = int(tg["b"])
+    pref = common.get_setting("media_storage", "auto").strip().lower() or "auto"
+    token, chat = _tg_binding()
+    return {
+        "media_storage": pref,
+        "telegram_configured": bool(token and chat),
+        "local_count": int(lt["c"]),
+        "local_bytes": int(lt["b"]),
+        "tg_count": int(tg["c"]),
+        "tg_bytes": tg_bytes,
+        "disk_total": disk_total,
+        "disk_free": disk_free,
+        "can_migrate_tg_to_local": disk_free >= tg_bytes + max(DISK_MARGIN_ABS, int(tg_bytes * DISK_MARGIN_RATIO)),
+    }
+
+
+def migration_plan(direction: str) -> dict:
+    info = storage_info()
+    if direction == "local_to_tg":
+        items, bytes_sum, free = info["local_count"], info["local_bytes"], None
+        if not info["telegram_configured"]:
+            return {**info, "items": items, "bytes": bytes_sum, "direction": direction,
+                    "can_migrate": False,
+                    "message": "尚未绑定 Telegram Bot / 存储频道——请先在「设置 → Telegram 绑定」配置，然后再迁移。"}
+        return {**info, "items": items, "bytes": bytes_sum, "direction": direction,
+                "can_migrate": items > 0,
+                "message": "" if items > 0 else "没有需要迁移的磁盘媒体。"}
+    if direction == "tg_to_local":
+        items, bytes_sum, free = info["tg_count"], info["tg_bytes"], info["disk_free"]
+        need = bytes_sum + max(DISK_MARGIN_ABS, int(bytes_sum * DISK_MARGIN_RATIO))
+        ok = free >= need and items > 0
+        msg = ""
+        if items == 0:
+            msg = "没有需要迁移的 Telegram 媒体。"
+        elif free < need:
+            msg = (f"TG 中有 {items} 个文件 · {bytes_sum / 1024 / 1024:.1f} MB，"
+                   f"而本机磁盘仅剩 {free / 1024 / 1024 / 1024:.2f} GB（需要约 {need / 1024 / 1024 / 1024:.2f} GB 含安全余量），无法迁移。")
+        return {**info, "items": items, "bytes": bytes_sum, "free": free, "need": need,
+                "direction": direction, "can_migrate": ok, "message": msg}
+    raise ValueError("direction 必须是 tg_to_local 或 local_to_tg")
+
+
+async def start_migration(direction: str) -> dict:
+    if job.state == "running":
+        raise RuntimeError("已有迁移任务正在进行中")
+    plan = migration_plan(direction)
+    if not plan["can_migrate"]:
+        raise RuntimeError(plan["message"] or "无法迁移")
+    job.reset()
+    job.direction = direction
+    job.state = "running"
+    job.total_items = plan["items"]
+    job.total_bytes = plan["bytes"]
+    job.started_at = time.time()
+    asyncio.create_task(_run())
+    return job.snapshot()
+
+
+async def _run() -> None:
+    direction = job.direction
+    token, chat_id = _tg_binding()
+    rows = _media_rows("WHERE storage = 'local'" if direction == "local_to_tg" else "WHERE storage = 'telegram'")
+    client = TelegramClient(token) if token else None
+    try:
+        for row in rows:
+            if job.cancel_requested:
+                job.state = "cancelled"
+                job.summary = f"已取消：完成 {job.done_items}/{job.total_items} 个，失败 {len(job.errors)} 个"
+                job.finished_at = time.time()
+                return
+            job.current = row["filename"] or f"#{row['id']}"
+            try:
+                migrated_bytes = (await _migrate_one_local_to_tg(client, chat_id, row)
+                                  if direction == "local_to_tg"
+                                  else await _migrate_one_tg_to_local(client, chat_id, row))
+                job.done_bytes += migrated_bytes
+                job.done_items += 1
+            except Exception as e:  # 单文件失败：记录并继续，来源侧数据保留
+                job.errors.append(f"{row['filename']}: {e}")
+        job.current = ""
+        job.finished_at = time.time()
+        if job.done_items == 0 and job.errors:
+            job.state = "failed"
+            job.summary = f"迁移失败：{len(job.errors)} 个文件均未成功（来源侧数据已保留）"
+        else:
+            job.state = "done"
+            job.summary = (f"完成 {job.done_items}/{job.total_items} 个"
+                           + (f"，{len(job.errors)} 个失败（来源侧保留）" if job.errors else "，全部成功"))
+    except Exception as e:
+        job.state = "failed"
+        job.summary = f"迁移中断：{e}"
+        job.finished_at = time.time()
+        job.current = ""
+
+
+async def _migrate_one_local_to_tg(client, chat_id: str, row: dict) -> int:
+    """本地 → TG。成功后删除本地文件。返回迁移字节数。"""
+    src = Path(row["local_path"] or "")
+    if not src.is_file():
+        raise RuntimeError("本地文件缺失（可能已被手动删除），已跳过")
+    size = row["size"] or src.stat().st_size
+    filename = row["filename"] or src.name
+    mime = row["mime"] or "application/octet-stream"
+    if client is None:
+        raise RuntimeError("Telegram 未绑定")
+    if size <= MAX_BOT_DOWNLOAD:
+        content = src.read_bytes()
+        fid, unique, _kind, message_id = await upload_to_storage(client, chat_id, filename, content, mime)
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE media SET storage = 'telegram', tg_file_id = ?, tg_file_unique_id = ?, tg_message_id = ?, local_path = NULL WHERE id = ?",
+                (fid, unique, message_id, row["id"]),
+            )
+            conn.commit()
+    else:
+        sent_parts = await parts_mod.send_parts(client, chat_id, filename, str(src), size)
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE media SET storage = 'telegram', tg_file_id = NULL, tg_file_unique_id = NULL, tg_message_id = NULL, local_path = NULL WHERE id = ?",
+                (row["id"],),
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO media_parts(media_id, seq, tg_file_id, tg_file_unique_id, size, message_id) VALUES (?, ?, ?, ?, ?, ?)",
+                [(row["id"], p["seq"], p["file_id"], p["unique_id"], p["size"], p.get("message_id")) for p in sent_parts],
+            )
+            conn.commit()
+    # 提交成功后才删来源侧文件
+    try:
+        src.unlink(missing_ok=True)
+        job.local_deleted += 1
+    except OSError:
+        pass
+    _drop_proxy_cache(row["id"])
+    return int(size)
+
+
+async def _migrate_one_tg_to_local(client, chat_id: str, row: dict) -> int:
+    """TG → 磁盘。成功后尽力删除 TG 消息。返回迁移字节数。"""
+    if client is None:
+        raise RuntimeError("Telegram 未绑定")
+    filename = row["filename"] or f"media-{row['id']}"
+    ext = Path(filename).suffix[:10]
+    unique_name = f"{security.today_str()}_{secrets.token_hex(6)}{ext}"
+    tmp = LOCAL_MEDIA_DIR / f".migrating-{row['id']}.tmp"
+    written = 0
+    try:
+        with tmp.open("wb") as out:
+            part_rows = parts_mod.load_parts(row["id"])
+            if part_rows:
+                for part in part_rows:
+                    data = await parts_mod.download_part(client, part["tg_file_id"])
+                    out.write(data)
+                    written += len(data)
+            else:
+                meta = await client.get_file(row["tg_file_id"] or "")
+                file_path = meta.get("file_path")
+                if not file_path:
+                    raise TelegramError("Telegram 未返回 file_path")
+                data = await client.download_file(file_path)
+                out.write(data)
+                written = len(data)
+        if row["size"] and written != row["size"]:
+            raise RuntimeError(f"大小不符（写入 {written} 字节，预期 {row['size']}）")
+        final = LOCAL_MEDIA_DIR / unique_name
+        os.replace(tmp, final)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    # 写库：先记住要删的 TG 消息 id，再清 TG 字段并删分片索引
+    with db.connect() as conn:
+        part_rows = conn.execute("SELECT message_id FROM media_parts WHERE media_id = ?", (row["id"],)).fetchall()
+        message_ids = [int(r["message_id"]) for r in part_rows if r["message_id"]]
+        if row.get("tg_message_id"):
+            message_ids.append(int(row["tg_message_id"]))
+        conn.execute("DELETE FROM media_parts WHERE media_id = ?", (row["id"],))
+        conn.execute(
+            "UPDATE media SET storage = 'local', local_path = ?, tg_file_id = NULL, tg_file_unique_id = NULL, tg_message_id = NULL WHERE id = ?",
+            (str(final), row["id"]),
+        )
+        conn.commit()
+    _drop_proxy_cache(row["id"])
+    # 来源侧（TG）删除：尽力而为，失败不影响迁移结果，但如实汇报
+    for message_id in message_ids:
+        try:
+            await client.delete_message(chat_id, message_id)
+            job.tg_deleted += 1
+        except Exception:
+            job.tg_delete_failed += 1
+    return int(written)
+
+
+def _drop_proxy_cache(media_id: int) -> None:
+    for name in (f"{media_id}_parts",):
+        try:
+            (PROXY_CACHE_DIR / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        for e in PROXY_CACHE_DIR.iterdir():
+            if e.name.startswith(f"{media_id}_"):
+                e.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+# ============ 全量数据打包导出（tar.gz 流式，内存恒定，不落盘） ============
+
+def _tar_header(name: bytes, size: int, mtime: int) -> bytes:
+    h = bytearray(512)
+    name = name[:100]
+    h[0:len(name)] = name
+    h[100:108] = b"0000644\0"
+    h[108:116] = b"0000000\0"
+    h[116:124] = b"0000000\0"
+    h[124:136] = format(size, "011o").encode() + b"\0"
+    h[136:148] = format(int(mtime), "011o").encode() + b"\0"
+    h[148:156] = b"        "
+    h[156] = ord("0")
+    h[257:263] = b"ustar\0"
+    h[263:265] = b"00"
+    h[265:297] = b"root".ljust(32, b"\0")
+    h[297:329] = b"root".ljust(32, b"\0")
+    checksum = sum(h)
+    h[148:156] = format(checksum, "06o").encode() + b"\0 "
+    return bytes(h)
+
+
+async def _iter_file_chunks(path: Path, chunk_size: int = 1024 * 1024):
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            yield chunk
+
+
+async def _chunk_bytes(data: bytes, chunk_size: int = 1024 * 1024):
+    for i in range(0, len(data), chunk_size):
+        yield data[i:i + chunk_size]
+
+
+async def _export_entries():
+    """产出 (tar_name, size, mtime, chunk_iterator)。调用方负责写 header/padding。"""
+    with db.connect() as conn:
+        posts = [dict(r) for r in conn.execute(
+            "SELECT id, title, slug, content_md, excerpt, status, view_count, created_at, updated_at, published_at FROM posts ORDER BY id"
+        ).fetchall()]
+        media_rows = [dict(r) for r in conn.execute("SELECT * FROM media ORDER BY id").fetchall()]
+    posts_bytes = json.dumps({
+        "format": "myblog-export",
+        "version": "1.0.0",
+        "exported_at": security.iso_now(),
+        "posts": posts,
+    }, ensure_ascii=False, indent=2).encode("utf-8")
+    yield ("myblog-export/posts.json", len(posts_bytes), time.time(), _chunk_bytes(posts_bytes))
+
+    token, chat_id = _tg_binding()
+    client = TelegramClient(token) if token else None
+    index_entries = []
+    for r in media_rows:
+        base = os.path.basename(r["filename"] or f"media-{r['id']}") or "file"
+        base = base.replace("\\", "_").replace("/", "_")[:80] or "file"
+        tar_name = f"myblog-export/media/{r['id']:05d}-{base}"
+        size = int(r["size"] or 0)
+        index_entries.append({"id": r["id"], "filename": r["filename"], "mime": r["mime"],
+                              "size": size, "storage": r["storage"], "archive_path": tar_name})
+        if r["storage"] == "local":
+            p = Path(r["local_path"] or "")
+            if not p.is_file():
+                continue  # 本地文件缺失：跳过（索引里仍会标记出来）
+            yield (tar_name, p.stat().st_size, time.time(), _iter_file_chunks(p))
+        else:
+            part_rows = parts_mod.load_parts(r["id"])
+            total = sum(int(p["size"] or 0) for p in part_rows) or size
+
+            async def tg_iter(row=r, parts=part_rows, client=client):
+                if client is None:
+                    return
+                if parts:
+                    for part in parts:
+                        data = await parts_mod.download_part(client, part["tg_file_id"])
+                        yield data
+                else:
+                    meta = await client.get_file(row["tg_file_id"] or "")
+                    file_path = meta.get("file_path")
+                    if not file_path:
+                        return
+                    data = await client.download_file(file_path)
+                    yield data
+
+            yield (tar_name, total, time.time(), tg_iter())
+
+    index_bytes = json.dumps({"media": index_entries}, ensure_ascii=False, indent=2).encode("utf-8")
+    yield ("myblog-export/media-index.json", len(index_bytes), time.time(), _chunk_bytes(index_bytes))
+
+
+async def export_tar_gz_stream():
+    """流式产出 .tar.gz 字节：内存恒定（单个 TG 分片 ≤16MB），全程不落盘。"""
+    import zlib
+    comp = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+
+    def emit(data: bytes):
+        out = comp.compress(data)
+        return (out,) if out else ()
+
+    async for name, size, mtime, chunks in _export_entries():
+        header = _tar_header(name.encode("utf-8"), size, int(mtime))
+        for piece in emit(header):
+            yield piece
+        sent = 0
+        async for chunk in chunks:
+            sent += len(chunk)
+            for piece in emit(chunk):
+                yield piece
+        pad = (512 - (sent % 512)) % 512
+        if pad:
+            for piece in emit(b"\0" * pad):
+                yield piece
+    for piece in emit(b"\0" * 1024):
+        yield piece
+    tail = comp.flush()
+    if tail:
+        yield tail
