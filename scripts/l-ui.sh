@@ -190,13 +190,131 @@ cmd_urls() {
   echo "  ${C_DIM}（以上就是你的访问地址，分享前台链接给访客即可）${C_RESET}"
 }
 
-run_script() { # run_script <path> [args...] —— 找不到文件时给提示
-  local script="$1"; shift
-  if [ -f "$script" ]; then
-    bash "$script" "$@"
+cmd_blog() {
+  local blog_host admin_host; read -r blog_host admin_host <<< "$(cfg_hosts)"
+  if [ -z "$blog_host" ]; then die "config.json 里没有 blog_host（还没部署？）"; fi
+  printf '  博客地址：%shttps://%s/%s\n' "$C_BOLD" "$blog_host" "$C_RESET"
+  local code; code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://$blog_host/healthz" 2>/dev/null; true)
+  case "${code:-000}" in
+    200) ok "HTTP 200，博客正在运行";;
+    000) warn "暂时无法连接（证书未签发 / DNS 未生效 / 防火墙未放行 80·443）";;
+    *)   warn "HTTP ${code}（证书可能还在签发，Caddy 会自动重试）";;
+  esac
+}
+
+cmd_admin() {
+  local blog_host admin_host; read -r blog_host admin_host <<< "$(cfg_hosts)"
+  if [ -z "$admin_host" ]; then die "config.json 里没有 admin_host（还没部署？）"; fi
+  printf '  管理后台：%shttps://%s/%s\n' "$C_BOLD" "$admin_host" "$C_RESET"
+  local code; code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://$admin_host/" 2>/dev/null; true)
+  case "${code:-000}" in
+    200|301|302|307) ok "HTTP ${code}，后台可以访问（首次进入会要求设置管理员账号）";;
+    000) warn "暂时无法连接（证书未签发 / DNS 未生效 / 防火墙未放行 80·443）";;
+    *)   warn "HTTP ${code}（证书可能还在签发，Caddy 会自动重试）";;
+  esac
+}
+
+cmd_deploy() {
+  local status_file="/tmp/myblog-install-status.json"
+  local log_file="/var/log/myblog-install.log"
+  local blog_host admin_host
+  read -r blog_host admin_host <<< "$(cfg_hosts)"
+  echo
+  if [ -f "$status_file" ]; then
+    python3 - "$status_file" "$blog_host" "$admin_host" <<'PY'
+import json, sys, time
+
+path, blog_host, admin_host = sys.argv[1:4]
+ICON = {"done": "✓", "running": "●", "pending": "·", "failed": "✗"}
+NAME = {"sysdeps": "安装系统依赖", "caddy": "安装 Caddy（HTTPS）", "app": "获取应用代码",
+        "venv": "Python 环境与依赖", "config": "站点配置 / 域名 / 证书",
+        "services": "systemd 服务与防火墙", "verify": "启动服务并验证"}
+
+try:
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+except Exception as e:
+    print(f"[!] 状态文件损坏：{e}")
+    sys.exit(0)
+
+started = d.get("started_at") or 0
+end = d.get("finished_at") or time.time()
+el = int(max(0, end - started))
+state = d.get("state", "running")
+label = {"running": "部署中", "done": "部署完成", "failed": "部署失败", "pending": "等待中"}.get(state, state)
+print(f"  部署状态：{label}（已用时 {el // 60} 分 {el % 60} 秒）")
+for step in d.get("steps") or []:
+    mark = ICON.get(step.get("status"), "?")
+    detail = f"  — {step['detail']}" if step.get("detail") else ""
+    print(f"    {mark} {NAME.get(step.get('key'), step.get('key'))}{detail}")
+print()
+if state == "running":
+    ip, port = d.get("display_ip"), str(d.get("status_port") or "")
+    if ip and port and port != "0":
+        print(f"  进度页：http://{ip}:{port}/  （浏览器打开可实时看，断开 SSH 也不影响）")
+    print(f"  日志：tail -f {d.get('log_file') or '/var/log/myblog-install.log'}")
+elif state == "done":
+    if blog_host:
+        print(f"  博客前台：https://{blog_host}/")
+    if admin_host:
+        print(f"  管理后台：https://{admin_host}/")
+    print("  （健康检查也可以：l-ui status）")
+elif state == "failed":
+    print(f"  失败步骤：{NAME.get(d.get('failed_step') or '', d.get('failed_step') or '未知')}")
+    print(f"  日志：{d.get('log_file') or '/var/log/myblog-install.log'}")
+    print("  修复后重跑安装脚本即可（幂等，不会重复部署）。")
+tail = (d.get("log_tail") or "").rstrip()
+if tail:
+    print()
+    print("  ---- 日志尾部 ----")
+    print("  " + tail.replace("\n", "\n  "))
+PY
   else
-    die "找不到 $script（该安装方式可能不包含 scripts/ 目录，可改用 curl 方式重装）"
+    echo "  未找到部署状态文件 /tmp/myblog-install-status.json"
+    echo "  （可能已重启过 / 用旧版脚本安装，或 /tmp 被清理了）"
+    if have_systemd && [ "$(svc_state myblog)" = "active" ]; then
+      ok "myblog 服务正在运行"
+    else
+      warn "myblog 未在运行（或本机无 systemd）——部署可能未完成"
+    fi
+    [ -n "$blog_host" ]  && echo "  博客前台：https://$blog_host/"
+    [ -n "$admin_host" ] && echo "  管理后台：https://$admin_host/"
+    if [ -f "$log_file" ]; then
+      echo
+      echo "  ---- 日志尾部（$log_file）----"
+      tail -n 15 "$log_file" | sed 's/^/  /'
+    fi
   fi
+}
+
+cmd_factory_reset() { # 恢复默认 root/12345678（公开默认值，仅用于应急登录）
+  warn "将创建 / 重置公开默认账号：root / 12345678"
+  warn "任何人都知道这个默认密码——应急登录后请立即在面板「设置 → 修改我的密码」改成强密码"
+  echo
+  if [ "${L_UI_ASSUME_YES:-0}" = "1" ]; then
+    log "L_UI_ASSUME_YES=1，跳过确认直接执行"
+  else
+    ui_read ans '  请输入 RESET 确认（其他任意键取消）: ' || ans=""
+    [ "$ans" = "RESET" ] || { echo "已取消"; return 0; }
+  fi
+  run_script "$MYBLOG_HOME/scripts/reset_admin_password.py" --factory-reset
+  local blog_host admin_host; read -r blog_host admin_host <<< "$(cfg_hosts)"
+  echo
+  [ -n "$admin_host" ] && echo "  现在可以用 root / 12345678 登录：https://$admin_host/"
+  echo "  然后进入 设置 →「修改我的密码」改成你的强密码。"
+}
+
+run_script() { # run_script <path> [args...] —— 找不到文件时给提示；.py 用 python3 执行
+  local script="$1"; shift
+  [ -f "$script" ] || die "找不到 $script（该安装方式可能不包含 scripts/ 目录，可改用 curl 方式重装）"
+  case "$script" in
+    *.py)
+      local py; py="$(command -v python3 || command -v python || true)"
+      [ -n "$py" ] || die "找不到 python3"
+      "$py" "$script" "$@";;
+    *)
+      bash "$script" "$@";;
+  esac
 }
 
 cmd_update() {
@@ -264,12 +382,19 @@ ${C_BOLD}l-ui${C_RESET} v${VERSION} —— 我的博客 · VPS 管理台
   l-ui status           查看服务 / 健康检查 / HTTPS 状态
   l-ui start|stop|restart   启动 / 停止 / 重启（myblog + caddy）
   l-ui logs             查看最近日志
-  l-ui urls             显示访问地址
-  l-ui password         重置管理员密码
+  l-ui blog             查询博客地址（并探测 HTTPS 是否就绪）
+  l-ui admin            查询管理后台地址（并探测 HTTPS 是否就绪）
+  l-ui urls             显示两个访问地址
+  l-ui deploy           查看部署进度（断线 / 没看到网址时用）
+  l-ui password         重置管理员密码（交互输入用户名与新密码）
+  l-ui factory-reset    恢复默认账号 root / 12345678（公开默认，仅应急）
   l-ui update           更新到最新版（保留数据）
   l-ui reinstall        重新部署 / 修复（保留数据）
   l-ui uninstall --keep|--purge   卸载（默认保留数据需显式指定）
   l-ui help             显示本帮助
+
+管理面板里也能改密码：登录后 设置 →「修改我的密码」。
+忘记面板密码且进不去时：l-ui password 或 l-ui factory-reset。
 
 提示：SSH 里不论大小写输入 l-ui（L-UI / l-Ui / L-Ui …）都能识别。
 数据目录：${MYBLOG_HOME}/data   ·   配置文件：${MYBLOG_HOME}/config.json
@@ -284,8 +409,12 @@ dispatch() {
     restart)   cmd_restart;;
     logs)      cmd_logs;;
     urls)      cmd_urls;;
+    blog|blog-url)   cmd_blog;;
+    admin|admin-url) cmd_admin;;
+    deploy|deploy-status|progress) cmd_deploy;;
     update)    cmd_update;;
-    password|reset-password) cmd_password;;
+    password|reset-password|change-password) cmd_password;;
+    factory-reset|reset-root-default) cmd_factory_reset;;
     reinstall|repair) cmd_repair;;
     uninstall)
       case "${2:-}" in
@@ -345,16 +474,19 @@ while true; do
   3) 停止服务
   4) 重启服务
   5) 查看最近日志
-  6) 重置管理员密码
-  7) 更新到最新版（保留数据）
-  8) 重新部署 / 修复（保留数据）
-  9) 彻底重装（清空数据后重新安装）
- 10) 卸载
- 11) 显示访问地址
+  6) 查询博客地址
+  7) 查询管理后台地址
+  8) 查看部署进度（断线 / 没看到网址时用）
+  9) 修改管理员密码（终端交互）
+ 10) 恢复默认账号 root / 12345678（公开默认值，仅应急）
+ 11) 更新到最新版（保留数据）
+ 12) 重新部署 / 修复（保留数据）
+ 13) 彻底重装（清空数据后重新安装）
+ 14) 卸载
   0) 退出
 EOF
   echo
-  if ! ui_read choice '  请选择 [0-11]: '; then
+  if ! ui_read choice '  请选择 [0-14]: '; then
     echo
     ok "输入结束，退出 l-ui"
     exit 0
@@ -366,12 +498,15 @@ EOF
     3)  cmd_stop;;
     4)  cmd_restart;;
     5)  cmd_logs;;
-    6)  cmd_password;;
-    7)  cmd_update;;
-    8)  cmd_repair;;
-    9)  cmd_purge_reinstall;;
-    10) cmd_uninstall;;
-    11) cmd_urls;;
+    6)  cmd_blog;;
+    7)  cmd_admin;;
+    8)  cmd_deploy;;
+    9)  cmd_password;;
+    10) cmd_factory_reset;;
+    11) cmd_update;;
+    12) cmd_repair;;
+    13) cmd_purge_reinstall;;
+    14) cmd_uninstall;;
     0|q|Q) ok "再见 —— 有问题就再敲 l-ui"; exit 0;;
     *)  warn "无效选择：$choice";;
   esac

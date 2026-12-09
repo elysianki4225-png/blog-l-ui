@@ -95,6 +95,7 @@ write_status() {
   local state="${1:-$INSTALL_STATE}" failed_step="${2:-}"
   INSTALL_STATE="$state"
   BLOG_HOST="$BLOG_HOST" ADMIN_HOST="$ADMIN_HOST" CURRENT_STEP="$CURRENT_STEP" \
+  DISPLAY_IP="${DISPLAY_IP:-}" STATUS_PORT="${STATUS_PORT:-}" \
   python3 - "$STATUS_FILE" "$LOG_FILE" "$INSTALL_STARTED" "$INSTALL_VERSION" "$failed_step" "${STEP_KEYS[*]}" <<'PY' || true
 import json, os, sys, time
 path, log_file, started, version, failed_step = sys.argv[1:6]
@@ -121,6 +122,8 @@ out = {
     "finished_at": (int(time.time()) if os.environ.get("INSTALL_STATE") in ("done", "failed") else None),
     "blog_host": os.environ.get("BLOG_HOST", ""),
     "admin_host": os.environ.get("ADMIN_HOST", ""),
+    "display_ip": os.environ.get("DISPLAY_IP", ""),
+    "status_port": os.environ.get("STATUS_PORT", ""),
     "failed_step": failed_step,
     "steps": steps,
     "log_file": log_file,

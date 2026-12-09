@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """我的博客 · 管理员密码重置工具
+
 用法（在 VPS 上以 root 运行）：
-  sudo python3 scripts/reset_admin_password.py admin 新密码
-或不指定参数进入交互模式：
-  sudo python3 scripts/reset_admin_password.py
+  sudo python3 scripts/reset_admin_password.py                      # 交互模式（输入用户名与新密码）
+  sudo python3 scripts/reset_admin_password.py <用户名> <新密码>      # 直接指定
+  sudo python3 scripts/reset_admin_password.py --factory-reset       # 恢复默认：root / 12345678
 """
 import getpass
 import os
@@ -15,14 +16,74 @@ INSTALL_DIR = Path(os.environ.get("MYBLOG_HOME", "/opt/myblog"))
 sys.path.insert(0, str(INSTALL_DIR / "server"))
 
 
+FACTORY_USER = "root"
+FACTORY_PASSWORD = "12345678"
+
+
+def admin_host() -> str:
+    """读安装时写入的 config.json，尽量给出管理后台地址提示"""
+    try:
+        import json
+
+        with open(INSTALL_DIR / "config.json", encoding="utf-8") as f:
+            return (json.load(f).get("admin_host") or "").strip()
+    except Exception:
+        return ""
+
+
+def factory_reset() -> int:
+    """恢复默认管理员：root / 12345678（用于忘记密码且需要进面板修改的场景）"""
+    try:
+        from app import db, security  # noqa: WPS433
+    except Exception as e:
+        print(f"[x] 无法加载应用模块（{INSTALL_DIR}）：{e}")
+        return 1
+
+    with db.connect() as conn:
+        row = conn.execute("SELECT id FROM admin_users WHERE username = ?", (FACTORY_USER,)).fetchone()
+        pw_hash = security.hash_password(FACTORY_PASSWORD)
+        if row is not None:
+            conn.execute(
+                "UPDATE admin_users SET password_hash = ?, role = 'admin', disabled = 0 WHERE id = ?",
+                (pw_hash, row["id"]),
+            )
+            user_id = row["id"]
+            action = "已重置"
+        else:
+            conn.execute(
+                "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, 'admin', 0, ?)",
+                (FACTORY_USER, pw_hash, security.iso_now()),
+            )
+            user_id = conn.execute("SELECT id FROM admin_users WHERE username = ?", (FACTORY_USER,)).fetchone()["id"]
+            action = "已创建"
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        conn.commit()
+    print(f"[+] {action}默认管理员：用户名 {FACTORY_USER}，密码 {FACTORY_PASSWORD}")
+    print("[!] 这是公开默认值，任何人都能登录。请立即：")
+    host = admin_host()
+    if host:
+        print(f"      1. 浏览器打开 https://{host}/ 并登录")
+    else:
+        print("      1. 浏览器打开管理后台并登录")
+    print("      2. 进入 设置 →「修改我的密码」设为强密码（或在 账号管理 里重置）")
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if args and args[0] in ("--factory-reset", "factory-reset", "--default"):
+        return factory_reset()
     if len(args) >= 2:
         username, password = args[0], args[1]
     else:
-        username = input("管理员用户名 [admin]: ").strip() or "admin"
-        password = getpass.getpass("新密码（至少 8 位）: ").strip()
-        confirm = getpass.getpass("再输入一次: ").strip()
+        try:
+            username = input("管理员用户名 [admin]: ").strip() or "admin"
+            password = getpass.getpass("新密码（至少 8 位）: ").strip()
+            confirm = getpass.getpass("再输入一次: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            print("[x] 输入已中断，未做任何修改")
+            return 1
         if password != confirm:
             print("[x] 两次输入不一致")
             return 1

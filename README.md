@@ -121,20 +121,41 @@ myblog ● 运行中   caddy ● 运行中
 3) 停止服务
 4) 重启服务
 5) 查看最近日志
-6) 重置管理员密码
-7) 更新到最新版（保留数据）
-8) 重新部署 / 修复（保留数据）
-9) 彻底重装（清空数据后重新安装）
-10) 卸载
-11) 显示访问地址
+6) 查询博客地址
+7) 查询管理后台地址
+8) 查看部署进度（断线 / 没看到网址时用）
+9) 修改管理员密码（终端交互）
+10) 恢复默认账号 root / 12345678（公开默认值，仅应急）
+11) 更新到最新版（保留数据）
+12) 重新部署 / 修复（保留数据）
+13) 彻底重装（清空数据后重新安装）
+14) 卸载
 0) 退出
 ```
 
-也可以带参数非交互执行：`l-ui status` / `start` / `stop` / `restart` / `logs` / `urls` / `password` / `update` / `reinstall` / `uninstall --keep|--purge` / `help`。
+也可以带参数非交互执行：`l-ui status` / `start` / `stop` / `restart` / `logs` / `blog` / `admin` / `urls` / `deploy` / `password` / `factory-reset` / `update` / `reinstall` / `uninstall --keep|--purge` / `help`。
 
-- 停止服务、卸载、彻底重装都会先确认；彻底重装需输入 `PURGE`。
+- 停止服务、卸载、彻底重装都会先确认；彻底重装需输入 `PURGE`；`l-ui factory-reset` 需输入 `RESET`（`L_UI_ASSUME_YES=1` 时跳过）。
 - `l-ui` 由安装脚本注册到 `/usr/local/bin/`（指向 `/opt/myblog/scripts/l-ui.sh`），更新（`l-ui update`）后自动刷新，卸载时自动移除。
 - 也可用环境变量 `MYBLOG_HOME` 指向其他安装目录（默认 `/opt/myblog`）。
+
+#### 部署中断后找不到网址？
+
+部署输出消失在手机 SSH 断线里时：
+
+```bash
+l-ui deploy   # 显示部署状态（进行中 / 已完成 / 失败于哪一步）、每步状态、已用时、网址与日志尾部
+l-ui blog     # 只查博客地址（附带 HTTPS 是否就绪）
+l-ui admin    # 只查管理后台地址（附带 HTTPS 是否就绪）
+```
+
+#### 忘记管理员密码？
+
+三种方式任选：
+
+1. **面板内自助**：登录后进入 **设置 →「修改我的密码」**（当前密码 + 新密码，至少 8 位；修改后其他设备自动退出，当前会话保留）
+2. **终端重置**：`l-ui password`（或 `sudo python3 /opt/myblog/scripts/reset_admin_password.py 用户名 新密码`）
+3. **应急恢复默认**：`l-ui factory-reset` —— 把账号恢复为公开默认的 `root` / `12345678`（仅用于登录后立即修改；任何人都知道这个默认密码，请登录后马上到面板「设置 → 修改我的密码」改成强密码）
 
 ### 安装完成后
 
@@ -207,7 +228,7 @@ Bot API `getFile` 下载上限为 20MB。≤ 20MB 的媒体默认落 TG（省磁
 
 **Q：忘记管理员密码？**
 ```bash
-sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码
+sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码   # 忘记时可用：scripts/reset_admin_password.py --factory-reset（恢复 root/12345678）
 ```
 （不带参数进入交互模式。工具会同时解除禁用并清空该账号的所有登录会话。）也可以登录任一仍可用的完整管理员，在「账号管理」里重置。
 
