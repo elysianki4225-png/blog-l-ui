@@ -43,14 +43,35 @@ async function api(path, options = {}) {
       throw new ApiError('请求超时：12 秒没有响应，检查网络后重试', 0);
     }
     if (e instanceof ApiError) throw e;
-    throw new ApiError('网络错误：' + (e && e.message ? e.message : '请求失败'), 0);
+    throw new ApiError('网络好像断了，检查一下连接再重试', 0);
   } finally { clearTimeout(timer); }
 }
+const HTTP_HINT = {
+  400: '填写的内容有点问题，检查一下再保存',
+  401: '登录已过期，请重新登录',
+  403: '当前账号没有这个权限',
+  404: '找不到这个内容，可能已经被删除了',
+  405: '这个操作不支持',
+  409: '这个内容已经存在，换一个再试',
+  413: '文件太大了，换个小一点的',
+  422: '填写的内容格式不对',
+  429: '操作太频繁，等一会儿再试',
+  500: '服务器出了点问题，稍后再试',
+  502: '服务器暂时连不上，稍后再试',
+  503: '服务正在重启，稍等几秒再刷新',
+};
 async function handleApiResponse(res) {
-  if (res.status === 401) { enterLogin('登录已过期，请重新登录'); throw new ApiError('未登录', 401); }
+  if (res.status === 401) { enterLogin('登录已过期，请重新登录'); throw new ApiError('登录已过期，请重新登录', 401); }
   if (!res.ok) {
-    let msg = '请求失败（' + res.status + '）';
-    try { const j = await res.json(); if (j && j.detail) msg = typeof j.detail === 'string' ? j.detail : msg; } catch (e) { /* 忽略 */ }
+    let msg = HTTP_HINT[res.status] || '请求没有成功，稍后再试';
+    try {
+      const j = await res.json();
+      if (j && typeof j.detail === 'string' && j.detail.trim()) msg = j.detail;
+      else if (j && Array.isArray(j.detail) && j.detail.length) {
+        const fields = j.detail.slice(0, 3).map((d) => (d.loc || []).filter((x) => !['body', 'query', 'path'].includes(x)).join('.')).filter(Boolean);
+        msg = fields.length ? `这些字段要检查一下：${fields.join('、')}` : HTTP_HINT[422];
+      }
+    } catch (e) { /* 响应不是 JSON，用上面的通用说法 */ }
     throw new ApiError(msg, res.status);
   }
   const ct = res.headers.get('content-type') || '';
@@ -131,8 +152,7 @@ function enterApp(user) {
   myCaps = new Set(user.caps || (user.role === 'admin' ? ['content', 'ip', 'settings', 'storage', 'site', 'network', 'backup', 'accounts'] : ['content']));
   $('#navRole').textContent = user.role_label || ROLE_LABELS[user.role] || '管理员';
   applyRoleUI();
-  activatePage('dashboard');
-  loadDashboard();
+  activatePage('dashboard');   // 概览数据由 activatePage 统一加载，避免重复请求
   // 若上次浏览器关闭时迁移正在进行，服务器仍在跑——这里恢复进度浮层
   if (!myCaps.has('storage')) return;
   api('/api/admin/storage/migrate/status').then(st => {
@@ -187,6 +207,7 @@ function activatePage(name) {
     $('#pageTitle').textContent = pageTitles[page] || '管理后台';
   }
   closeMobileNav();
+  if (page === 'dashboard') loadDashboard();
   if (page === 'media') loadMedia(1);
   if (page === 'ip') { loadVisits(1); loadBlocks(); }
   if (page === 'accounts') loadAccounts();
@@ -323,7 +344,55 @@ async function loadDashboard() {
     $('#kv48h').textContent = fmtNum(d.visits_48h) + ' 次请求';
     renderChart(d.chart || []);
   } catch (e) { snack(e.message); }
+  loadHealth();
 }
+
+/* ---------- 运行状态与功能冲突提醒 ---------- */
+function renderHealth(h) {
+  const facts = $('#healthFacts');
+  const list = $('#healthList');
+  if (!facts || !list) return;
+  const disk = h.disk || {};
+  const fact = (label, value, hint) =>
+    `<div class="health-fact"><span>${label}</span><b>${value}</b>${hint ? `<small>${hint}</small>` : ''}</div>`;
+  facts.innerHTML = [
+    fact('磁盘剩余', disk.free ? fmtBytes(disk.free) : '未知', disk.total ? `共 ${fmtBytes(disk.total)}，已用 ${disk.used_pct}%` : ''),
+    fact('数据库', fmtBytes(h.db_bytes || 0), `${fmtNum(h.posts)} 篇文章（已发布 ${fmtNum(h.published)}）`),
+    fact('缓存 / 本机媒体', `${fmtBytes(h.cache_bytes || 0)} / ${fmtBytes(h.media_bytes || 0)}`, ''),
+    fact('还能写', h.room_posts ? fmtNum(h.room_posts) + ' 篇' : '未知', '按每篇约 40KB 估算'),
+  ].join('');
+  const items = h.warnings || [];
+  if (!items.length) {
+    list.innerHTML = '<div class="health-ok"><span data-icon="checkCircle" data-icon-class="sm"></span>没有发现功能冲突，磁盘也够用。</div>';
+    if (window.hydrateIcons) hydrateIcons(list);
+    return;
+  }
+  list.innerHTML = items.map((w) => {
+    const level = w.level === 'error' ? 'error' : w.level === 'warn' ? 'warn' : 'info';
+    const label = level === 'error' ? '严重' : level === 'warn' ? '注意' : '提示';
+    return `<div class="health-item ${level}">
+      <span class="health-tag">${label}</span>
+      <div class="health-text"><b>${esc(w.title)}</b><span>${esc(w.detail)}</span></div>
+      ${w.target ? `<button class="btn btn-text btn-sm" type="button" data-goto="${esc(w.target)}">去处理</button>` : ''}
+    </div>`;
+  }).join('');
+  if (window.hydrateIcons) hydrateIcons(list);
+}
+async function loadHealth() {
+  if (!$('#healthList')) return;
+  try {
+    renderHealth(await api('/api/admin/health'));
+  } catch (e) {
+    $('#healthList').innerHTML = `<div class="health-item info"><span class="health-tag">提示</span><div class="health-text"><b>暂时读不到运行状态</b><span>${esc(e.message)}</span></div></div>`;
+  }
+}
+$('#healthList')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-goto]');
+  if (!btn) return;
+  const nav = $(`.nav-item[data-nav="${btn.dataset.goto}"]`);
+  if (nav && !nav.hidden) nav.click();
+  else snack('当前账号没有这个权限');
+});
 function renderChart(chart) {
   const wrap = $('#chartBars');
   if (!chart.length) { wrap.innerHTML = ''; return; }

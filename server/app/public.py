@@ -340,7 +340,8 @@ async def list_posts(page: int = 1, per_page: int = 10, q: str = ""):
         rows, total = db.fts_search(conn, q, only_published=True, status=None, limit=per_page, offset=offset)
     items = []
     for r in rows:
-        reading = max(1, round(len(r["content_md"] or "") / 400))
+        # content_len 由 SQL 的 length() 直接给出，不再把整篇正文读进内存
+        reading = max(1, round((r["content_len"] or 0) / 400))
         items.append({
             "id": r["id"],
             "title": r["title"],

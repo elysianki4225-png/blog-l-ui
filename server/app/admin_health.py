@@ -1,0 +1,140 @@
+"""后台「运行状态与提醒」：磁盘、数据库、功能组合冲突检查。
+
+小 VPS 上最容易出问题的不是代码，而是几件事凑在一起：选了 TG 存储却没绑
+Bot、广告开着但三个广告位都是空的、开了人机验证却没填密钥……这里把能自动
+判断的都算出来，界面直接给出「去处理」的入口。
+"""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from fastapi import APIRouter, Request
+
+from . import common, cors, db, site_config
+from .config import DATA_DIR
+
+router = APIRouter()
+
+CACHE_DIR = DATA_DIR / "proxycache"
+MEDIA_DIR = DATA_DIR / "localmedia"
+BACKUP_DIR = DATA_DIR / "backups"
+
+
+def _dir_size(path: Path, limit_files: int = 20000) -> int:
+    total = 0
+    if not path.exists():
+        return 0
+    try:
+        for i, item in enumerate(path.rglob("*")):
+            if i > limit_files:
+                break
+            if item.is_file():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return total
+
+
+def _db_size() -> int:
+    total = 0
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            total += (Path(str(db.DB_PATH) + suffix)).stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def build_health() -> dict:
+    s = common.get_settings_dict([
+        "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_site_key",
+        "turnstile_secret", "turnstile_api_guard", "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script",
+        "adblock_block", "icp_enabled", "icp_number", "media_storage", "tg_bot_token",
+        "tg_chat_id", "auto_backup", "cors_enabled", "cors_mode", "cors_origins",
+    ])
+    with db.connect() as conn:
+        content_bytes = conn.execute("SELECT COALESCE(SUM(length(content_md)), 0) FROM posts").fetchone()[0]
+        posts = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
+        published = conn.execute("SELECT COUNT(*) FROM posts WHERE status = 'published'").fetchone()[0]
+        media = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
+    try:
+        usage = shutil.disk_usage(DATA_DIR)
+        disk = {"total": usage.total, "free": usage.free,
+                "used_pct": round((usage.used / usage.total) * 100, 1) if usage.total else 0}
+    except OSError:
+        disk = {"total": 0, "free": 0, "used_pct": 0}
+    data_bytes = _db_size() + _dir_size(CACHE_DIR) + _dir_size(MEDIA_DIR) + _dir_size(BACKUP_DIR)
+
+    warnings: list[dict] = []
+
+    def add(level: str, title: str, detail: str, target: str = "") -> None:
+        warnings.append({"level": level, "title": title, "detail": detail, "target": target})
+
+    ts_key = bool(s["turnstile_site_key"] and s["turnstile_secret"])
+    ts_on = s["turnstile_enabled"] == "1"
+    if (ts_on or s["turnstile_login"] == "1" or s["turnstile_blog_gate"] == "1" or s["turnstile_api_guard"] == "1") and not ts_key:
+        add("warn", "人机验证开着但没有密钥", "先在「安全与登录」里填 Site Key 与 Secret Key；没填时验证会被自动跳过。", "security")
+    if s["turnstile_blog_gate"] == "1":
+        add("info", "入口验证与静态托管不兼容",
+            "如果前台导出去放在 Cloudflare Pages，访客无法完成入口验证；这种部署方式建议关掉入口验证。", "security")
+
+    ads_on = s["ads_enabled"] == "1"
+    if ads_on and not (s["ads_slot_top"] or s["ads_slot_post"] or s["ads_script"]):
+        add("warn", "广告开关开着，但广告位是空的", "至少填一个广告位或第三方脚本，否则开关不起作用。", "ads")
+    if s["adblock_block"] == "1" and not ads_on:
+        add("info", "阻止广告拦截器不会生效", "广告总开关是关的，这项设置在广告打开后才有意义。", "ads")
+    if s["icp_enabled"] == "1" and not s["icp_number"]:
+        add("warn", "备案开关开着但没有备案号", "填上备案号后页脚才会显示；没填时前台不会出现备案信息。", "ads")
+
+    tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
+    storage = (s["media_storage"] or "auto").lower()
+    if storage == "telegram" and not tg_ready:
+        add("warn", "选了「始终用 Telegram」，但还没绑 Bot", "现在上传会失败；先绑定 Bot 与存储频道，或把存储位置改回自动 / 磁盘。", "storage")
+    if s["auto_backup"] == "1" and not tg_ready:
+        add("info", "自动备份不会执行", "自动备份需要 Telegram 存储；没绑定时发布文章不会推送备份。", "storage")
+    if s["auto_backup"] == "1" and content_bytes > 8 * 1024 * 1024:
+        add("info", "自动备份会被跳过", "正文总量已超过 8MB，自动备份为保护内存会跳过；需要备份时请手动导出。", "storage")
+
+    cors_cfg = cors.snapshot()
+    if cors_cfg.get("enabled") and cors_cfg.get("mode") == "whitelist" and not cors_cfg.get("origins"):
+        add("warn", "跨域白名单是空的", "白名单为空时，除本站外的来源都会被拒绝；要放行哪个域名就加进去。", "site")
+
+    try:
+        site = site_config.load()
+        if site.cf_proxy and (site.tls_mode or "auto") == "off":
+            add("info", "Cloudflare 到源站是明文", "小黄云开着但 TLS 是「HTTP 明文」，Cloudflare 回源这一段没有加密；建议换成自签 HTTPS 或源站证书。", "site")
+    except Exception:
+        pass
+
+    if db.fts_mode() == "none":
+        add("warn", "全文搜索退化为模糊匹配", "当前 SQLite 不支持 FTS5，搜索会变慢；升级系统自带的 SQLite 后重启即可。", "")
+    if disk["total"] and disk["free"] < 300 * 1024 * 1024:
+        add("error", "磁盘快满了", "剩余不足 300MB，先清理媒体缓存或旧备份，否则写入会失败。", "storage")
+    elif disk["total"] and disk["free"] < 1024 * 1024 * 1024:
+        add("warn", "磁盘剩余不多", "剩余不到 1GB，建议把媒体存到 Telegram，或调小代理缓存上限。", "storage")
+
+    # 还能写多少篇：每篇按 20KB 正文 + FTS 索引估算 40KB
+    room_posts = int(disk["free"] / (40 * 1024)) if disk["free"] else 0
+    return {
+        "disk": disk,
+        "db_bytes": _db_size(),
+        "data_bytes": data_bytes,
+        "cache_bytes": _dir_size(CACHE_DIR),
+        "media_bytes": _dir_size(MEDIA_DIR),
+        "posts": posts,
+        "published": published,
+        "media_count": media,
+        "fts_mode": db.fts_mode(),
+        "room_posts": room_posts,
+        "warnings": warnings,
+    }
+
+
+@router.get("/health")
+async def health(request: Request):
+    common.require_admin(request)
+    return build_health()

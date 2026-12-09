@@ -654,6 +654,13 @@ def _snapshot_db_file() -> str:
     finally:
         dst.close()
         src.close()
+    # 小磁盘 VPS：只保留最近 2 份导入前快照（整库备份文件可能很大）
+    try:
+        snaps = sorted(backup_dir.glob("pre-import-*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in snaps[2:]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
     return name
 
 
@@ -861,7 +868,7 @@ def restore_settings_bundle(raw: bytes) -> dict:
     try:
         doc = json.loads(raw.decode("utf-8"))
     except Exception as e:
-        raise HTTPException(status_code=400, detail="文件不是有效的 JSON：" + str(e)) from e
+        raise HTTPException(status_code=400, detail="这个文件不是有效的 JSON，可能是选错了文件或下载时损坏了") from e
     if not isinstance(doc, dict):
         raise HTTPException(status_code=400, detail="文件内容应该是一个 JSON 对象")
     fmt = doc.get("format")
@@ -919,7 +926,7 @@ async def import_settings(request: Request, confirm: int = 0, file: UploadFile =
         raise HTTPException(status_code=400, detail="请确认导入：会用文件里的设置覆盖当前同名设置")
     raw = await file.read()
     if not raw:
-        raise HTTPException(status_code=400, detail="文件是空的")
+        raise HTTPException(status_code=400, detail="文件是空的，换一个再试")
     if len(raw) > 1024 * 1024:
         raise HTTPException(status_code=400, detail="设置文件太大（上限 1MB）")
     return restore_settings_bundle(raw)
@@ -967,7 +974,7 @@ async def import_backup(request: Request, confirm: int = 0, file: UploadFile = F
         raise HTTPException(status_code=400, detail="请确认导入：这会覆盖当前文章、媒体索引、封禁与统计")
     raw = await file.read()
     if not raw:
-        raise HTTPException(status_code=400, detail="文件是空的")
+        raise HTTPException(status_code=400, detail="文件是空的，换一个再试")
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="备份文件太大（上限 20MB）")
     return restore_from_bundle(raw)

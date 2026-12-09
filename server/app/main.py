@@ -5,16 +5,19 @@ from typing import Optional
 import asyncio
 import html as _html
 import json
+import logging
 import mimetypes
 import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, cors, db, frontend_export, geo, public, security, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, cors, db, frontend_export, geo, public, security, turnstile, xray
 from .config import CONFIG, CONFIG_FILE, DATA_DIR, DEV_MODE
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -112,9 +115,17 @@ class CorsMiddleware:
         if not origin:
             await self.app(scope, receive, send)
             return
-        host = headers.get("host", "")
         cfg = cors.snapshot()
-        if not cfg.get("enabled") or cors.same_origin(origin, host):
+        if not cfg.get("enabled"):
+            await self.app(scope, receive, send)
+            return
+        # 本站永远放行：Host、反代给的 X-Forwarded-Host、后台里配置的博客 / 管理域名都算
+        hosts = [headers.get("host", "")]
+        fwd = headers.get("x-forwarded-host", "")
+        if fwd:
+            hosts.append(fwd.split(",")[0].strip())
+        hosts.extend(cors.site_hosts())
+        if any(cors.same_origin(origin, h) for h in hosts if h):
             await self.app(scope, receive, send)
             return
         if not cors.origin_allowed(origin, cfg):
@@ -521,6 +532,43 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+    # ---------- 统一的「人话」错误 ----------
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException):
+        detail = exc.detail
+        if not isinstance(detail, str) or not detail.strip():
+            detail = {
+                400: "请求的内容不完整",
+                401: "请先登录",
+                403: "没有权限做这件事",
+                404: "找不到这个内容",
+                405: "这个操作不被支持",
+                409: "内容有冲突，刷新后再试",
+                413: "文件太大了",
+                429: "操作太频繁，稍后再试",
+                500: "服务器出了点问题，请稍后再试",
+            }.get(exc.status_code, "请求没有成功，请稍后再试")
+        return JSONResponse({"detail": detail}, status_code=exc.status_code,
+                            headers=getattr(exc, "headers", None))
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        fields: list[str] = []
+        for err in exc.errors()[:3]:
+            loc = [str(x) for x in (err.get("loc") or []) if x not in ("body", "query", "path")]
+            if loc:
+                fields.append(".".join(loc))
+        hint = "填写的内容格式不对"
+        if fields:
+            hint += "：" + "、".join(fields) + " 需要检查一下"
+        return JSONResponse({"detail": hint}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def _unhandled_error(request: Request, exc: Exception):
+        logging.getLogger("myblog").exception("未处理的异常：%s %s", request.method, request.url.path)
+        return JSONResponse({"detail": "服务器出了点问题，请稍后再试；如果一直这样，看一眼服务日志"},
+                            status_code=500)
+
     app.add_middleware(AdminSecurityMiddleware)
     app.add_middleware(VisitGuardMiddleware)
     app.add_middleware(CacheControlMiddleware)
@@ -538,6 +586,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_site.router, prefix="/api/admin")
     app.include_router(admin_net.router, prefix="/api/admin")
     app.include_router(admin_cf.router, prefix="/api/admin")
+    app.include_router(admin_health.router, prefix="/api/admin")
 
     @app.get("/robots.txt")
     async def robots():

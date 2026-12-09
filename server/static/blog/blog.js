@@ -56,8 +56,27 @@ function fmtDate(iso) {
   if (isNaN(d)) return iso.slice(0, 10);
   return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
 }
+const HTTP_HINT = {
+  0: '网络好像断了，检查一下连接再试',
+  400: '请求的内容有点问题，刷新后再试一次',
+  401: '需要登录后才能操作',
+  403: '这个操作没有权限，或者来源被拦截了',
+  404: '找不到这个内容，可能已经被删除了',
+  413: '文件太大了，换个小一点的',
+  422: '填写的内容格式不对',
+  429: '操作太频繁，等一会儿再试',
+  500: '服务器出了点问题，稍后再试',
+  502: '服务器暂时连不上，稍后再试',
+  503: '服务正在重启，稍等几秒再刷新',
+};
 async function api(path, options) {
-  const res = await fetch(apiURL(path), Object.assign({ credentials: API_BASE ? 'omit' : 'same-origin' }, options));
+  let res;
+  try {
+    res = await fetch(apiURL(path), Object.assign({ credentials: API_BASE ? 'omit' : 'same-origin' }, options));
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    throw new Error(HTTP_HINT[0]);
+  }
   let body = null;
   try { body = await res.json(); } catch (e) { body = null; }
   if (!res.ok) {
@@ -66,7 +85,9 @@ async function api(path, options) {
       TurnstileGate.showGate({ siteKey: body.site_key }).then(() => location.reload());
       throw new Error('请先完成人机验证');
     }
-    const msg = (body && typeof body.detail === 'string') ? body.detail : '请求失败（' + res.status + '）';
+    const msg = (body && typeof body.detail === 'string' && body.detail.trim())
+      ? body.detail
+      : (HTTP_HINT[res.status] || '请求没有成功，稍后再试');
     throw new Error(msg);
   }
   return body;
@@ -145,36 +166,62 @@ function postCardHTML(p) {
   </a>`;
 }
 
-async function loadPosts(page) {
-  if (state.loading) return;
-  state.loading = true;
+/* 列表请求：同一时刻只保留最后一个请求（旧的直接中止），
+   并把结果放进小缓存，来回翻页 / 重复搜索时不用再等网络。 */
+const listCache = new Map();
+let postsAbort = null;
+let postsSeq = 0;
+
+function renderList(data) {
+  state.total = data.total;
+  state.pages = Math.max(1, data.pages || 1);
+  if (!data.items.length) {
+    grid.innerHTML = `<div class="empty-state">${icon(state.q ? 'search' : 'inbox', 'lg')}
+      <h3>${state.q ? '没有找到相关文章' : '还没有发布文章'}</h3>
+      <p>${state.q ? '换个关键词试试，标题和正文都能搜' : '管理员还在写第一篇'}</p></div>`;
+  } else {
+    grid.innerHTML = data.items.map(postCardHTML).join('');
+  }
+  pageSub.textContent = state.q
+    ? `找到 ${fmtNum(data.total)} 篇与“${state.q}”相关的文章`
+    : `共 ${fmtNum(data.total)} 篇文章`;
+  renderPager();
+}
+
+async function loadPosts(page, options) {
+  const opts = options || {};
   state.page = Math.max(1, Number(page) || 1);
+  const key = state.page + '|' + state.q;
+  if (!opts.force && listCache.has(key)) {
+    renderList(listCache.get(key));
+    return;
+  }
+  if (postsAbort) postsAbort.abort();
+  const ctrl = new AbortController();
+  postsAbort = ctrl;
+  const seq = ++postsSeq;
   pager.hidden = true;
   listStatus.textContent = '';
   grid.innerHTML = Array.from({ length: 6 }, () => '<div class="skeleton" style="height:150px;border-radius:24px"></div>').join('');
   try {
-    const data = await api(`/api/posts?page=${state.page}&per_page=${state.perPage}&q=${encodeURIComponent(state.q)}`);
-    state.total = data.total;
-    state.pages = Math.max(1, data.pages || 1);
-    if (state.page > state.pages) { state.page = state.pages; state.loading = false; return loadPosts(state.page); }
-    grid.innerHTML = '';
-    if (!data.items.length) {
-      grid.innerHTML = `<div class="empty-state">${icon(state.q ? 'search' : 'inbox', 'lg')}
-        <h3>${state.q ? '没有找到相关文章' : '还没有发布文章'}</h3>
-        <p>${state.q ? '换个关键词试试，支持标题与正文全文搜索' : '管理员正在努力创作中'}</p></div>`;
-    } else {
-      grid.innerHTML = data.items.map(postCardHTML).join('');
+    const data = await api(`/api/posts?page=${state.page}&per_page=${state.perPage}&q=${encodeURIComponent(state.q)}`, { signal: ctrl.signal });
+    if (seq !== postsSeq) return; // 已经有更新的请求，丢弃这次结果
+    if (state.page > Math.max(1, data.pages || 1)) {
+      state.page = Math.max(1, data.pages || 1);
+      return loadPosts(state.page, { force: true });
     }
-    pageSub.textContent = state.q
-      ? `找到 ${fmtNum(data.total)} 篇与“${state.q}”相关的文章`
-      : `共 ${fmtNum(data.total)} 篇文章`;
-    renderPager();
+    if (listCache.size > 24) listCache.clear();
+    listCache.set(key, data);
+    renderList(data);
   } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    if (seq !== postsSeq) return;
     grid.innerHTML = '';
     pageSub.textContent = '加载失败';
-    snack(e.message || '加载失败');
+    listStatus.innerHTML = `<span>${esc(e.message || '加载失败')}</span> <button class="link-btn" type="button" id="retryPosts">重试</button>`;
+    $('#retryPosts')?.addEventListener('click', () => loadPosts(state.page, { force: true }));
   } finally {
-    state.loading = false;
+    if (seq === postsSeq) postsAbort = null;
   }
 }
 

@@ -76,6 +76,27 @@ def snapshot() -> dict:
 def invalidate_cache() -> None:
     _cache["cfg"] = None
     _cache["at"] = 0.0
+    _hosts_cache["at"] = 0.0
+
+
+_hosts_cache: dict = {"at": 0.0, "hosts": []}
+
+
+def site_hosts() -> list[str]:
+    """后台配置的博客 / 管理域名（缓存 10 秒，避免每个跨域请求都读文件）。"""
+    now = time.monotonic()
+    if now - _hosts_cache["at"] < CACHE_TTL:
+        return _hosts_cache["hosts"]
+    hosts: list[str] = []
+    try:
+        from . import site_config
+        cfg = site_config.load()
+        hosts = [h for h in (cfg.blog_host, cfg.admin_host) if h]
+    except Exception:
+        hosts = []
+    _hosts_cache["hosts"] = hosts
+    _hosts_cache["at"] = now
+    return hosts
 
 
 def safe_origin(value: str) -> str:
@@ -86,14 +107,36 @@ def safe_origin(value: str) -> str:
     return raw
 
 
+def _split_host(value: str) -> tuple[str, int | None]:
+    raw = (value or "").strip().lower()
+    if "://" in raw:
+        parts = urlsplit(raw)
+        return parts.hostname or "", parts.port
+    host, _, port = raw.partition(":")
+    try:
+        return host, int(port) if port else None
+    except ValueError:
+        return host, None
+
+
 def same_origin(origin: str, host: str) -> bool:
-    """Origin 和当前请求的 Host 一致（含端口）就算同源，永远放行。"""
+    """Origin 和本站某个 Host 指向同一台机器就算同源，永远放行。
+
+    反向代理可能把 Host 改写成内网地址、或者去掉端口，所以这里不只比字符串：
+    优先比主机名，端口只在两边都明确写了且不同时才算不同源。
+    """
     if not origin or not host:
         return False
     try:
-        return urlsplit(origin).netloc.lower() == host.strip().lower()
+        o_host, o_port = _split_host(origin)
+        h_host, h_port = _split_host(host)
     except ValueError:
         return False
+    if not o_host or o_host != h_host:
+        return False
+    if o_port and h_port and o_port != h_port:
+        return False
+    return True
 
 
 def _match(pattern: str, origin: str) -> bool:

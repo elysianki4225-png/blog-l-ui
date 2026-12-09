@@ -89,6 +89,11 @@ def save(cfg: SiteConfig) -> None:
     cfg.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     STATE_FILE.write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        from . import cors
+        cors.invalidate_cache()   # 域名变了，同源判断要立刻用新域名
+    except Exception:
+        pass
 
 
 # ---------- 校验 ----------

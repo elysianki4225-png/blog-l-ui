@@ -154,6 +154,12 @@
           <div class="card stat-card"><div class="si"><span data-icon="database"></span></div><div class="num" id="stMedia">–</div><div class="lbl">媒体文件数</div></div>
         </div>
 
+        <div class="card panel health-card" id="healthCard">
+          <h2><span data-icon="activity" data-icon-class="sm"></span>运行状态与提醒</h2>
+          <div class="health-facts" id="healthFacts"></div>
+          <div class="health-list" id="healthList"></div>
+        </div>
+
         <div class="dash-grid">
           <div class="card panel">
             <h2><span data-icon="chart" data-icon-class="sm"></span>近 14 天访问量<small>（不含静态资源，按访客页面计）</small></h2>
@@ -825,7 +831,7 @@
             <div class="field" style="margin:0 0 12px">
               <label for="corsOrigins">来源列表</label>
               <div class="field-box"><textarea id="corsOrigins" rows="4" spellcheck="false" placeholder="https://blog.pages.dev&#10;https://*.example.com"></textarea></div>
-              <span class="field-hint">一行一个，支持 https://*.example.com 通配。只对前台接口生效，本站域名（含端口）始终放行。</span>
+              <span class="field-hint">一行一个，支持 https://*.example.com 通配。只影响其它域名对前台接口的访问：博客页面、静态资源、媒体，以及本站自己的请求永远不受影响。</span>
             </div>
             <div class="editor-actions" style="margin-top:0">
               <button class="btn btn-filled" id="corsSaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存跨域设置</button>

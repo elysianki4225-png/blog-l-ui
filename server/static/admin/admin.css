@@ -650,3 +650,43 @@
   color: var(--md-on-surface);
   box-shadow: 0 1px 2px rgba(16, 24, 40, .08), inset 0 0 0 1px color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
 }
+
+/* 运行状态与提醒 */
+.health-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 4px 0 14px; }
+.health-fact {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 12px 14px; border-radius: 14px;
+  background: var(--md-surface-container-low);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 40%, transparent);
+}
+.health-fact > span { font-size: 11.5px; color: var(--md-on-surface-variant); }
+.health-fact > b { font-size: 15px; font-weight: 650; }
+.health-fact > small { font-size: 11px; color: var(--md-on-surface-variant); }
+.health-list { display: flex; flex-direction: column; gap: 8px; }
+.health-item {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px 14px; border-radius: 14px;
+  background: var(--md-surface-container-low);
+  border-left: 3px solid color-mix(in srgb, var(--md-outline-variant) 70%, transparent);
+}
+.health-item.warn { border-left-color: #D97706; }
+.health-item.error { border-left-color: #DC2626; }
+.health-item.info { border-left-color: var(--md-primary); }
+.health-tag {
+  flex: none; font-size: 11px; font-weight: 600; line-height: 1.6;
+  padding: 2px 8px; border-radius: 999px;
+  background: color-mix(in srgb, var(--md-outline-variant) 35%, transparent);
+  color: var(--md-on-surface-variant);
+}
+.health-item.warn .health-tag { background: color-mix(in srgb, #D97706 16%, transparent); color: #B45309; }
+.health-item.error .health-tag { background: color-mix(in srgb, #DC2626 14%, transparent); color: #B91C1C; }
+.health-item.info .health-tag { background: color-mix(in srgb, var(--md-primary) 16%, transparent); color: var(--md-primary); }
+.health-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.health-text > b { font-size: 13px; font-weight: 600; }
+.health-text > span { font-size: 12px; line-height: 1.7; color: var(--md-on-surface-variant); }
+.health-ok {
+  display: flex; align-items: center; gap: 8px;
+  padding: 12px 14px; border-radius: 14px;
+  font-size: 12.5px; color: var(--md-on-surface-variant);
+  background: var(--md-surface-container-low);
+}
