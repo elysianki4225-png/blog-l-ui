@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html as html_lib
+import json
 import time
+from pathlib import Path
 from typing import Optional
 
 import httpx
@@ -25,6 +28,7 @@ from .config import get_secret_key
 router = APIRouter()
 
 VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+GATE_FILE = Path(__file__).resolve().parent.parent / "static" / "blog" / "gate.html"
 COOKIE_PREFIX = "myblog_ts_"
 COOKIE_BLOG = COOKIE_PREFIX + "blog"
 DEFAULT_PASS_MINUTES = 120
@@ -165,6 +169,18 @@ def api_rate_exceeded(ip: str, limit: int, window: float = 60.0) -> bool:
         for k in [k for k, v in _hits.items() if not v or now - v[-1] > window * 5][:1000]:
             _hits.pop(k, None)
     return len(bucket) > limit
+
+
+def render_gate(site_key: str, site_name: str, next_url: str) -> str:
+    """渲染「正在进行安全验证」整页（和 Cloudflare 那样的拦截页体验）。"""
+    template = GATE_FILE.read_text(encoding="utf-8")
+    safe_next = json.dumps(next_url, ensure_ascii=False).replace("</", "<\\/")
+    return (
+        template
+        .replace("__SITE_NAME__", html_lib.escape(site_name or "我的博客"))
+        .replace("__SITE_KEY__", json.dumps(site_key or "", ensure_ascii=False))
+        .replace("__NEXT_URL__", safe_next)
+    )
 
 
 def gate_body(site_key: str = "") -> dict:

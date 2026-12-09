@@ -266,12 +266,15 @@ class RiskGuardMiddleware:
 class TurnstileMiddleware:
     """Turnstile 服务端把关：博客入口验证 + 公开接口高频挑战。
 
-    - 只拦「内容接口」（/api/posts、/api/search），静态资源与页面骨架照常返回，
-      前端才有机会弹出验证框；验证通过后写签名 Cookie，N 分钟内免验。
-    - 后台域名 / /api/admin 完全不拦，避免把管理员自己锁在外面。
+    - 开了「博客入口验证」时，没验证过的浏览器拿到的是整页
+      「正在进行安全验证」（和 Cloudflare 那种拦截页一样），验证通过后自动跳回原地址；
+      直接打接口（/api/posts、/api/search）则返回 403 JSON，前端也能弹验证层。
+    - 「接口高频挑战」只针对公开接口：同 IP 一分钟超过阈值且没验证 → 要求人机验证。
+    - 后台域名、/api/admin 完全不拦，避免把管理员锁在外面。
     """
 
     GATED_PREFIXES = ("/api/posts", "/api/search")
+    SKIP_HTML_PREFIXES = ("/static", "/api", "/media", "/favicon", "/robots", "/healthz")
 
     def __init__(self, app):
         self.app = app
@@ -281,30 +284,58 @@ class TurnstileMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        if not path.startswith(self.GATED_PREFIXES):
-            await self.app(scope, receive, send)
-            return
+        method = scope.get("method", "GET")
         headers = {}
         for k, v in scope.get("headers", []):
             try:
                 headers[k.decode("latin-1").lower()] = v.decode("latin-1")
             except Exception:
                 continue
-        if _host_scope(headers.get("host", "")) == "admin":
+        if _host_scope(headers.get("host", "")) == "admin" or path.startswith("/api/admin"):
             await self.app(scope, receive, send)
             return
+
+        is_api = path.startswith(self.GATED_PREFIXES)
+        wants_html = (
+            method == "GET"
+            and not path.startswith(self.SKIP_HTML_PREFIXES)
+            and "text/html" in headers.get("accept", "")
+        )
+        if not (is_api or wants_html):
+            await self.app(scope, receive, send)
+            return
+
         cfg = turnstile.config()
-        if not cfg["enabled"]:
+        if not cfg["enabled"] or turnstile.has_blog_pass_cookie(headers.get("cookie", "")):
             await self.app(scope, receive, send)
             return
-        cookie = headers.get("cookie", "")
-        if turnstile.has_blog_pass_cookie(cookie):
-            await self.app(scope, receive, send)
-            return
+
         if cfg["blog_gate"]:
-            await _send_json(send, 403, turnstile.gate_body(cfg["site_key"]))
+            if is_api:
+                await _send_json(send, 403, turnstile.gate_body(cfg["site_key"]))
+                return
+            query = scope.get("query_string", b"").decode("latin-1")
+            next_url = path + (("?" + query) if query else "")
+            html = turnstile.render_gate(
+                cfg["site_key"],
+                common.get_setting("site_title", "我的博客"),
+                next_url,
+            )
+            body = html.encode("utf-8")
+            await send({
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [
+                    (b"content-type", b"text/html; charset=utf-8"),
+                    (b"content-length", str(len(body)).encode()),
+                    (b"cache-control", b"no-store"),
+                    (b"x-robots-tag", b"noindex, nofollow"),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body})
             return
-        if cfg["api_guard"]:
+
+        if is_api and cfg["api_guard"]:
             ip = _client_ip(scope, headers)
             if turnstile.api_rate_exceeded(ip, turnstile.DEFAULT_API_PER_MINUTE):
                 await _send_json(send, 403, turnstile.gate_body(cfg["site_key"]))
