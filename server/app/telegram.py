@@ -92,8 +92,8 @@ class TelegramClient:
 
 
 async def upload_to_storage(client: TelegramClient, chat_id: str, filename: str,
-                            content: bytes, mime: str) -> tuple[str, str, str]:
-    """按 MIME 选择最合适的发送方式，返回 (file_id, file_unique_id, kind)。"""
+                            content: bytes, mime: str):
+    """按 MIME 选择最合适的发送方式，返回 (file_id, file_unique_id, kind, message_id)。"""
     caption = f"{filename}"
     if mime.startswith("image/") and len(content) <= MAX_UPLOAD:
         result = await client.send_photo_bytes(chat_id, filename, content, mime, caption=caption)
@@ -101,15 +101,15 @@ async def upload_to_storage(client: TelegramClient, chat_id: str, filename: str,
         if not photos:
             raise TelegramError("Telegram 未返回图片信息")
         largest = photos[-1]
-        return largest["file_id"], largest.get("file_unique_id", ""), "telegram"
+        return largest["file_id"], largest.get("file_unique_id", ""), "telegram", result.get("message_id")
     if mime.startswith("video/") and len(content) <= MAX_UPLOAD:
         result = await client.send_video_bytes(chat_id, filename, content, mime, caption=caption)
         video = result.get("video") or {}
         if not video.get("file_id"):
             raise TelegramError("Telegram 未返回视频信息")
-        return video["file_id"], video.get("file_unique_id", ""), "telegram"
+        return video["file_id"], video.get("file_unique_id", ""), "telegram", result.get("message_id")
     result = await client.send_document_bytes(chat_id, filename, content, mime, caption=caption)
     doc = result.get("document") or {}
     if not doc.get("file_id"):
         raise TelegramError("Telegram 未返回文件信息")
-    return doc["file_id"], doc.get("file_unique_id", ""), "telegram"
+    return doc["file_id"], doc.get("file_unique_id", ""), "telegram", result.get("message_id")

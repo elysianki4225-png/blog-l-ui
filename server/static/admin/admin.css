@@ -210,3 +210,27 @@
   .geo-layout { flex-direction: column; }
   .geo-side { width: 100%; }
 }
+
+/* ---------- 媒体存储位置 ---------- */
+.storage-pref-list { display: flex; flex-direction: column; gap: 10px; }
+.storage-pref-item { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--md-outline-variant); border-radius: 16px; cursor: pointer; background: var(--md-surface-container-low); transition: border-color .2s, background .2s; }
+.storage-pref-item:hover { background: var(--md-surface-container); }
+.storage-pref-item input { margin-top: 4px; accent-color: var(--md-primary); width: 18px; height: 18px; flex: none; }
+.storage-pref-item:has(input:checked) { border-color: var(--md-primary); background: color-mix(in srgb, var(--md-primary) 8%, var(--md-surface-container-low)); }
+.storage-pref-body { display: flex; flex-direction: column; gap: 2px; }
+.storage-pref-body b { font-size: 14px; }
+.storage-pref-body small { font-size: 12px; line-height: 1.7; color: var(--md-on-surface-variant); }
+.storage-usage { display: flex; gap: 8px; flex-wrap: wrap; }
+.link-btn { background: none; border: none; color: var(--md-primary); cursor: pointer; font: inherit; padding: 0; text-decoration: underline; text-underline-offset: 2px; }
+
+/* ---------- 迁移进度对话框 ---------- */
+.migrate-scrim { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px; background: rgba(20, 18, 24, .48); }
+.migrate-scrim[hidden] { display: none; }
+.migrate-card { width: min(480px, 100%); background: var(--md-surface-container-high); color: var(--md-on-surface); border-radius: 28px; padding: 24px; box-shadow: 0 16px 48px rgba(0,0,0,.35); }
+.migrate-card h2 { font-size: 18px; font-weight: 600; margin-bottom: 6px; }
+.migrate-sub { font-size: 12px; line-height: 1.7; color: var(--md-on-surface-variant); min-height: 20px; word-break: break-all; }
+.progress-track { height: 8px; border-radius: 99px; background: var(--md-surface-container-highest); overflow: hidden; margin: 12px 0 8px; }
+.migrate-stats { display: flex; justify-content: space-between; font-size: 12px; color: var(--md-on-surface-variant); font-variant-numeric: tabular-nums; }
+.migrate-note { font-size: 11px; color: var(--md-on-surface-variant); opacity: .8; margin-top: 10px; line-height: 1.7; }
+.migrate-errors { margin-top: 10px; max-height: 140px; overflow: auto; background: var(--md-surface-container-low); border-radius: 12px; padding: 10px 12px; font-size: 11px; line-height: 1.7; color: var(--md-on-error-container, #B3261E); }
+.migrate-errors b { display: block; margin-bottom: 4px; }

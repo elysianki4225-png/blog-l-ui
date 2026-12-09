@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS media (
   storage TEXT NOT NULL DEFAULT 'local' CHECK(storage IN ('telegram','local')),
   tg_file_id TEXT,
   tg_file_unique_id TEXT,
+  tg_message_id INTEGER,
   local_path TEXT,
   created_at TEXT NOT NULL
 );
@@ -118,6 +119,7 @@ CREATE TABLE IF NOT EXISTS media_parts (
   tg_file_id TEXT NOT NULL,
   tg_file_unique_id TEXT,
   size INTEGER NOT NULL DEFAULT 0,
+  message_id INTEGER,
   PRIMARY KEY (media_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_media_parts_media ON media_parts(media_id);
@@ -134,10 +136,22 @@ def fts_mode() -> str:
     return _fts_mode
 
 
+def _migrate_media_message_ids(conn) -> None:
+    """老库升级：media/tg_message_id、media_parts/message_id（用于迁移成功后删除 TG 消息）。"""
+    def cols(table: str) -> set:
+        return {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if "media" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}:
+        if "tg_message_id" not in cols("media"):
+            conn.execute("ALTER TABLE media ADD COLUMN tg_message_id INTEGER")
+        if "message_id" not in cols("media_parts"):
+            conn.execute("ALTER TABLE media_parts ADD COLUMN message_id INTEGER")
+
+
 def init_db() -> None:
     global _fts_mode
     with _lock, connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate_media_message_ids(conn)
         for mode, ddl in (("trigram", FTS_TRIGRAM), ("unicode61", FTS_UNICODE), ("plain", FTS_PLAIN)):
             try:
                 conn.execute(ddl)

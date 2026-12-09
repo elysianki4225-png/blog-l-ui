@@ -211,7 +211,7 @@
 
       <!-- ========== 媒体库 ========== -->
       <section class="admin-page" data-page="media" aria-label="媒体库">
-        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>绑定 Telegram 机器人后，上传的图片/视频会落到你的 TG 存储会话（不占用 VPS 磁盘），访客访问时由本站 VPS 中转，绝不暴露 t.me 链接。超过 20MB 的文件会自动存到服务器磁盘（Telegram Bot API 限制）。</span></div>
+        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>媒体可存到 <b>Telegram</b>（不占 VPS 磁盘）或<b>服务器磁盘</b>，可在「设置 → 媒体存储位置」里选择；也支持已有数据一键互相迁移。未绑定 TG 时媒体保存在服务器磁盘。访客访问时由本站 VPS 中转，绝不暴露 t.me 链接。超过 20MB 的文件必须绑定 TG（切分分片上传），或在设置里改选“始终用服务器磁盘”。 <button class="link-btn" id="mediaManageStorageBtn" type="button">前往设置 →</button></span></div>
         <div class="toolbar">
           <span class="chip" id="mediaCountChip">共 0 个文件</span>
           <div class="spacer"></div>
@@ -384,6 +384,36 @@
             <div class="editor-actions"><button class="btn btn-filled" id="generalSaveBtn"><span data-icon="save"></span>保存</button></div>
           </div>
 
+          <div class="card panel" id="storagePrefCard">
+            <h2><span data-icon="image" data-icon-class="sm"></span>媒体存储位置</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">选择新上传的媒体（图片/视频/文件）存到哪里；也支持把已有媒体<b>一键互相迁移</b>。迁移成功后<b>来源侧数据会被删除</b>（本地文件删除 / TG 消息尽力删除并汇报结果），失败的文件保留在来源侧。</p>
+            <div class="storage-pref-list" role="radiogroup" aria-label="媒体存储位置">
+              <label class="storage-pref-item">
+                <input type="radio" name="mediaStoragePref" value="auto" checked>
+                <span class="storage-pref-body"><b>自动（推荐）</b><small>绑定了 TG 就存 TG，未绑定则存服务器磁盘；TG 上传失败会自动改存磁盘</small></span>
+              </label>
+              <label class="storage-pref-item">
+                <input type="radio" name="mediaStoragePref" value="telegram">
+                <span class="storage-pref-body"><b>始终用 Telegram</b><small>必须已绑定 Bot / 存储频道；上传失败直接报错，不会偷偷落盘</small></span>
+              </label>
+              <label class="storage-pref-item">
+                <input type="radio" name="mediaStoragePref" value="local">
+                <span class="storage-pref-body"><b>始终用服务器磁盘</b><small>>20MB 大文件也可以直接上传；占用你的 VPS 磁盘空间</small></span>
+              </label>
+            </div>
+            <div class="storage-usage" style="margin-top:12px">
+              <span class="chip" id="usageTgChip">TG：–</span>
+              <span class="chip" id="usageLocalChip">磁盘：–</span>
+              <span class="chip outline" id="diskFreeChip">磁盘剩余 –</span>
+            </div>
+            <div class="field-hint" id="storageHint" style="margin:8px 0 0"></div>
+            <div class="editor-actions" style="flex-wrap:wrap">
+              <button class="btn btn-filled" id="storageSaveBtn"><span data-icon="save"></span>保存选择</button>
+              <button class="btn btn-outlined" id="migrateLocalToTgBtn"><span data-icon="upload"></span>全部迁到 Telegram</button>
+              <button class="btn btn-outlined" id="migrateTgToLocalBtn"><span data-icon="download"></span>全部迁到服务器磁盘</button>
+            </div>
+          </div>
+
           <div class="card panel">
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点信息</h2>
             <div class="setting-row">
@@ -427,6 +457,22 @@
       </section>
 
     </main>
+  </div>
+</div>
+
+<!-- 迁移进度对话框 -->
+<div class="migrate-scrim" id="migrateScrim" hidden>
+  <div class="migrate-card" role="dialog" aria-modal="true" aria-labelledby="migrateTitle">
+    <h2 id="migrateTitle">正在迁移媒体…</h2>
+    <p class="migrate-sub" id="migrateSub">准备中…</p>
+    <div class="progress-track" aria-hidden="true"><div class="progress-bar" id="migrateBar" style="width:0%"></div></div>
+    <div class="migrate-stats"><span id="migrateCount">0 / 0</span><span id="migrateBytes">0 MB</span></div>
+    <div class="migrate-note" id="migrateNote">迁移在服务器后台进行，关闭本页不会中断；刷新后可返回本页继续查看进度。</div>
+    <div class="migrate-errors" id="migrateErrors" hidden></div>
+    <div class="dialog-actions">
+      <button class="btn btn-text" id="migrateCancelBtn">取消迁移</button>
+      <button class="btn btn-filled" id="migrateDoneBtn" hidden>完成</button>
+    </div>
   </div>
 </div>
 
