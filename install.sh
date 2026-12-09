@@ -168,12 +168,17 @@ restore_previous_web() {
   local CADDY_DIR="${CADDY_DIR:-/etc/caddy}"
   # 本次运行如果重写过 Caddyfile，则从“本次重写之前生成的最新备份”还原
   if [ "${CADDYFILE_REWRITTEN:-0}" = "1" ]; then
-    local backed_up
-    backed_up=$(ls -1t "$CADDY_DIR"/Caddyfile.bak.* 2>/dev/null | head -1 || true)
+    local backed_up="" bak
+    # 全新安装时 .bak 是包管理器自带的默认配置，不是"旧站"——只认本脚本生成过的备份
+    while IFS= read -r bak; do
+      if grep -q 'install.sh 生成' "$bak" 2>/dev/null; then backed_up="$bak"; break; fi
+    done < <(ls -1t "$CADDY_DIR"/Caddyfile.bak.* 2>/dev/null)
     if [ -n "$backed_up" ]; then
       if cp -f "$backed_up" "$CADDY_DIR/Caddyfile" 2>/dev/null; then
-        log "已还原 Caddyfile（来自 $backed_up）"
+        log "已还原 Caddyfile（来自上一次正常部署的备份 $backed_up）"
       fi
+    else
+      log "没有找到上一次部署的 Caddyfile 备份（全新安装属正常），保留本次生成的配置"
     fi
   fi
   # 腾出 :80：如果进度页还占着，先迁到 8088（与部署成功时的切换流程一致）
@@ -228,6 +233,8 @@ prun() { local t="$1"; shift; if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] %s
 # ---------- 前置检查 ----------
 [ "$DRY_RUN" = "1" ] || [ "${EUID:-$(id -u)}" -eq 0 ] || die "请使用 root 运行（sudo bash install.sh）"
 mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
+RUN_DIR="$(dirname "$LOG_FILE")"
+[ -d "$RUN_DIR" ] || RUN_DIR=/tmp
 touch "$LOG_FILE" 2>/dev/null || LOG_FILE=/tmp/myblog-install.log
 log "安装日志: $LOG_FILE"
 
@@ -1052,14 +1059,27 @@ if [ "$DRY_RUN" != "1" ]; then
   else
     log "正在切换到 Caddy……"
   fi
+  # 换 Caddy 前先让 Caddy 自己解析一遍配置：失败就把原文报错打进日志，而不是直接起不来
+  if command -v caddy >/dev/null 2>&1; then
+    if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >"$RUN_DIR/caddy-validate.log" 2>&1; then
+      warn "Caddy 拒绝了本次生成的配置，caddy validate 原文如下："
+      sed -e 's/^/    caddy: /' "$RUN_DIR/caddy-validate.log" | head -20 >&2 || true
+      log "caddy validate 输出："; cat "$RUN_DIR/caddy-validate.log" >>"$LOG_FILE" 2>/dev/null || true
+    fi
+  fi
   systemctl enable caddy >/dev/null 2>&1 || true
   if ! systemctl reload caddy 2>/dev/null; then
     if ! systemctl restart caddy; then
+      warn "caddy 未能启动——journal 原文如下："
+      journalctl -u caddy -n 40 --no-pager 2>/dev/null | sed -e 's/^/    journal: /' | head -40 >&2 || true
+      journalctl -u caddy -n 40 --no-pager >>"$LOG_FILE" 2>/dev/null || true
       stop_status_server
-      STATUS_PORT="${STATUS_PORT_OLD:-80}"
+      # 失败时绝不把进度页重新占回 :80——那是害死 Caddy 的元凶。迁移到 8088：
+      # :80 留给 Caddy；恢复逻辑（restore_previous_web）或你手动 restart caddy 都能直接活过来
+      STATUS_PORT=8088
       export STATUS_PORT
       start_status_server >/dev/null 2>&1 || true
-      die "Caddy 启动失败，请查看: journalctl -u caddy -n 50 --no-pager"
+      die "Caddy 启动失败——上面是 journal 原文，按其中原因处理后重跑（可安全重跑）"
     fi
   fi
   ok "Caddy 已启动"
