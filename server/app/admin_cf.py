@@ -58,7 +58,7 @@ async def cf_status(request: Request):
 async def cf_token_state(request: Request):
     common.require_full_admin(request)
     token = _token()
-    return {"token_set": bool(token), "token_masked": cloudflare._mask(token)}
+    return {"token_set": bool(token), "token_masked": cloudflare.mask(token)}
 
 
 @router.put("/cf/token")
@@ -80,7 +80,7 @@ async def cf_save_token(payload: TokenPayload, request: Request):
         common.set_setting("cf_api_token", token)
     else:
         common.set_setting("cf_api_token", "")
-    return {"ok": True, "token_set": bool(token), "token_masked": cloudflare._mask(token)}
+    return {"ok": True, "token_set": bool(token), "token_masked": cloudflare.mask(token)}
 
 
 @router.delete("/cf/token")

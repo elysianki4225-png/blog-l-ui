@@ -166,7 +166,7 @@ async def detect_public_ip() -> str:
     return ""
 
 
-def _mask(token: str) -> str:
+def mask(token: str) -> str:
     from .common import mask_token
     return mask_token(token or "")
 
@@ -175,7 +175,7 @@ async def status(hosts: list[str], token: str) -> dict:
     """体检：Token 是否有效、每个域名落在哪个 Zone、现有 DNS 记录、SSL 模式、始终 HTTPS。"""
     out: dict = {
         "token_set": bool(token),
-        "token_masked": _mask(token),
+        "token_masked": mask(token),
         "token_ok": False,
         "token_status": "",
         "api_base": CF_API,
@@ -205,7 +205,8 @@ async def status(hosts: list[str], token: str) -> dict:
             entry["detail"] = "这个域名不在当前账号的任何 Zone 里（可以先在 Cloudflare 添加站点，或换一个有权限的 Token）"
             out["hosts"].append(entry)
             continue
-        entry["zone"] = {"id": zone["id"], "name": zone["name"], "status": zone["status"]}
+        entry["zone"] = {"id": zone["id"], "name": zone["name"], "status": zone["status"],
+                         "paused": zone.get("paused", False)}
         if zone["id"] not in zone_settings:
             try:
                 zone_settings[zone["id"]] = {
@@ -222,7 +223,11 @@ async def status(hosts: list[str], token: str) -> dict:
             out["hosts"].append(entry)
             continue
         usable = [r for r in entry["records"] if r["type"] in ("A", "AAAA", "CNAME")]
-        if not usable:
+        if entry["zone"].get("paused"):
+            entry["detail"] = "Zone 处于「暂停」状态：Cloudflare 不会代理，DNS 只按普通解析走"
+        elif entry["zone"].get("status") not in ("active", ""):
+            entry["detail"] = f"Zone 状态是 {entry['zone'].get('status')}：还没激活，小黄云暂时不生效"
+        elif not usable:
             entry["detail"] = "还没有解开这个子域名的记录"
         else:
             rec = usable[0]
