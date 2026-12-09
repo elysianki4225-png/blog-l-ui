@@ -50,8 +50,8 @@ def iso_now() -> str:
     return utcnow().strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def iso_in(hours: int = 0, days: int = 0) -> str:
-    return (utcnow() + timedelta(hours=hours, days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+def iso_in(hours: int = 0, days: int = 0, minutes: int = 0) -> str:
+    return (utcnow() + timedelta(hours=hours, days=days, minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def today_str() -> str:
