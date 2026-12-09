@@ -1,5 +1,5 @@
 """管理后台 API（二）：文章 CRUD（FTS 秒搜索）、媒体上传（Telegram 落盘）"""
-from typing import Optional
+from typing import List, Optional
 import re
 import time
 import secrets
@@ -42,6 +42,10 @@ JS_FORBIDDEN = (
 )
 
 
+MAX_TAGS = 8
+MAX_TAG_LEN = 20
+
+
 class PostPayload(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     content_md: str = Field(default="", max_length=2_000_000)
@@ -49,6 +53,8 @@ class PostPayload(BaseModel):
     status: Optional[str] = None  # draft | published
     slug: Optional[str] = None
     cover_media_id: Optional[int] = None
+    # 不传 = 不修改（兼容旧客户端）；传 [] = 清空
+    tags: Optional[List[str]] = None
     post_css: str = Field(default="", max_length=MAX_POST_CSS)
     post_js: str = Field(default="", max_length=MAX_POST_JS)
 
@@ -92,6 +98,40 @@ def _clean_cover(media_id):
     if not str(row["mime"] or "").startswith("image/"):
         raise HTTPException(status_code=400, detail="封面必须是图片文件")
     return media_id
+
+
+def _clean_tags(raw) -> list:
+    """标签：去重、去空白、限制数量与长度；大小写不同视为同一个。"""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    out, seen = [], set()
+    for item in raw:
+        tag = re.sub(r"\s+", " ", str(item or "")).strip().lstrip("#").strip()
+        if not tag:
+            continue
+        if any(ch in tag for ch in "/?#\\") or any(ord(ch) < 32 for ch in tag):
+            raise HTTPException(status_code=400, detail="标签里不能带 / ? # 或换行，换一个写法试试")
+        if tag == "全部":
+            raise HTTPException(status_code=400, detail="「全部」是标签栏的保留词，换一个名字")
+        if len(tag) > MAX_TAG_LEN:
+            raise HTTPException(status_code=400, detail=f"单个标签最多 {MAX_TAG_LEN} 个字")
+        key = tag.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(tag)
+    if len(out) > MAX_TAGS:
+        raise HTTPException(status_code=400, detail=f"标签最多 {MAX_TAGS} 个，删掉几个再保存")
+    return out
+
+
+def _clean_title(title: str) -> str:
+    value = (title or "").strip()
+    if not value:
+        raise HTTPException(status_code=400, detail="标题不能为空，写两个字也行")
+    return value
 
 
 def _normalize_excerpt(excerpt: Optional[str], content: str) -> str:
@@ -141,15 +181,23 @@ async def _maybe_auto_backup(request: Request, title: str) -> Optional[str]:
 
 
 @router.get("/posts")
-async def list_posts(request: Request, q: str = "", status: str = "all", page: int = 1, per_page: int = 20):
+async def list_posts(request: Request, q: str = "", status: str = "all", tag: str = "",
+                     page: int = 1, per_page: int = 20):
     common.require_admin(request)
     page = max(1, page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
     st = None if status == "all" else status
+    tag = (tag or "").strip()[:40]
     with db.connect() as conn:
-        rows, total = db.fts_search(conn, q, only_published=False, status=st, limit=per_page, offset=offset)
-    items = [_row_to_post(r) for r in rows]
+        rows, total = db.fts_search(conn, q, only_published=False, status=st,
+                                    limit=per_page, offset=offset, tag=tag or None)
+        tag_map = db.tags_for(conn, [r["id"] for r in rows])
+    items = []
+    for r in rows:
+        item = _row_to_post(r)
+        item["tags"] = tag_map.get(r["id"], [])
+        items.append(item)
     # 搜索相关性：按更新时间稳定返回即可
     return {"items": items, "total": total, "page": page, "pages": (total + per_page - 1) // per_page}
 
@@ -165,12 +213,18 @@ async def get_post(post_id: int, request: Request):
     data["content_md"] = row["content_md"]
     data["post_css"] = row["post_css"] or ""
     data["post_js"] = row["post_js"] or ""
+    with db.connect() as conn:
+        data["tags"] = [t["tag"] for t in conn.execute(
+            "SELECT tag FROM post_tags WHERE post_id = ? ORDER BY tag", (post_id,)
+        ).fetchall()]
     return data
 
 
 @router.post("/posts")
 async def create_post(payload: PostPayload, request: Request):
     user = common.require_cap(request, "content")
+    title = _clean_title(payload.title)
+    tags = _clean_tags(payload.tags or [])
     status = payload.status if payload.status in ("draft", "published") else "draft"
     slug = (payload.slug or "").strip().lower()
     if slug and not _slug_re.match(slug):
@@ -189,10 +243,11 @@ async def create_post(payload: PostPayload, request: Request):
         cur = conn.execute(
             "INSERT INTO posts(title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, created_at, updated_at, published_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (payload.title.strip(), slug, payload.content_md, excerpt, status, cover_id, post_css, post_js, now, now, published_at),
+            (title, slug, payload.content_md, excerpt, status, cover_id, post_css, post_js, now, now, published_at),
         )
         post_id = cur.lastrowid
-        db.fts_sync(conn, post_id, payload.title.strip(), excerpt, payload.content_md)
+        db.set_post_tags(conn, post_id, tags)
+        db.fts_sync(conn, post_id, title, excerpt, payload.content_md)
         conn.commit()
     warning = await _maybe_auto_backup(request, payload.title) if status == "published" else None
     return {"ok": True, "id": post_id, "slug": slug, "warning": warning}
@@ -201,6 +256,8 @@ async def create_post(payload: PostPayload, request: Request):
 @router.put("/posts/{post_id}")
 async def update_post(post_id: int, payload: PostPayload, request: Request):
     user = common.require_cap(request, "content")
+    title = _clean_title(payload.title)
+    tags = _clean_tags(payload.tags) if payload.tags is not None else None
     status = payload.status if payload.status in ("draft", "published") else None
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM posts WHERE id = ?", (post_id,)).fetchone()
@@ -224,12 +281,13 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
         conn.execute(
             "UPDATE posts SET title=?, slug=?, content_md=?, excerpt=?, status=?, cover_media_id=?, "
             "post_css=?, post_js=?, updated_at=?, published_at=? WHERE id=?",
-            (payload.title.strip(), slug, payload.content_md, excerpt, new_status, cover_id,
+            (title, slug, payload.content_md, excerpt, new_status, cover_id,
              post_css, post_js, now, published_at, post_id),
         )
-        db.fts_sync(conn, post_id, payload.title.strip(), excerpt, payload.content_md)
+        if tags is not None:
+            db.set_post_tags(conn, post_id, tags)
+        db.fts_sync(conn, post_id, title, excerpt, payload.content_md)
         conn.commit()
-    title = payload.title.strip()
     warning = await _maybe_auto_backup(request, title) if new_status == "published" else None
     return {"ok": True, "slug": slug, "warning": warning}
 
@@ -263,6 +321,14 @@ async def delete_post(post_id: int, request: Request):
         db.fts_remove(conn, post_id)
         conn.commit()
     return {"ok": True}
+
+
+@router.get("/tags")
+async def list_all_tags(request: Request, limit: int = 100):
+    """后台标签建议：草稿也算，方便复用已有标签。"""
+    common.require_admin(request)
+    with db.connect() as conn:
+        return {"items": db.tag_cloud(conn, only_published=False, limit=min(300, max(1, limit)))}
 
 
 # ---------- 媒体 ----------

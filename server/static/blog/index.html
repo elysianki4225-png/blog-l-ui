@@ -95,9 +95,13 @@
       <div class="search-wrap">
         <div class="search-bar glass" role="search">
           <span class="search-icon" data-icon="search"></span>
-          <input type="search" id="searchInput" placeholder="搜索文章标题或内容…" aria-label="搜索文章" autocomplete="off" spellcheck="false">
+          <input type="search" id="searchInput" placeholder="搜索标题、正文或标签…" aria-label="搜索文章" autocomplete="off" spellcheck="false">
           <button class="icon-btn" id="searchClear" aria-label="清空搜索" style="display:none"><span data-icon="close"></span></button>
         </div>
+      </div>
+
+      <div class="tag-bar" id="tagBar" hidden>
+        <div class="tag-scroll" id="tagScroll" role="group" aria-label="按标签筛选文章"></div>
       </div>
 
       <div class="ad-slot" id="adTopSlot" hidden></div>
@@ -149,6 +153,7 @@
             <span><span data-icon="clock" data-icon-class="sm"></span><span id="readerTime"></span> 分钟阅读</span>
             <span><span data-icon="eye" data-icon-class="sm"></span><span id="readerViews"></span> 次阅读</span>
           </div>
+          <div class="reader-tags" id="readerTags" hidden></div>
           <div class="md-body" id="readerBody"></div>
         </article>
         <div class="ad-slot" id="adPostSlot" hidden></div>

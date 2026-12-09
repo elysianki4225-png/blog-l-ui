@@ -97,6 +97,14 @@ CREATE INDEX IF NOT EXISTS idx_posts_updated ON posts(updated_at DESC);
 -- 列表 / 搜索都按「发布时间（没有就创建时间）」倒序；表达式索引让排序不再全表扫
 CREATE INDEX IF NOT EXISTS idx_posts_order ON posts(COALESCE(published_at, created_at) DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_status_order ON posts(status, COALESCE(published_at, created_at) DESC);
+CREATE TABLE IF NOT EXISTS post_tags (
+  post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL COLLATE NOCASE,
+  PRIMARY KEY (post_id, tag)
+);
+-- 同一个标签在不同文章里大小写不同也只算一个标签
+CREATE UNIQUE INDEX IF NOT EXISTS idx_post_tags_unique ON post_tags(post_id, tag COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_post_tags_tag ON post_tags(tag COLLATE NOCASE, post_id);
 CREATE TABLE IF NOT EXISTS media (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   filename TEXT NOT NULL DEFAULT 'file',
@@ -283,9 +291,50 @@ def fts_remove(conn, post_id: int) -> None:
     conn.execute("DELETE FROM posts_fts WHERE rowid = ?", (post_id,))
 
 
+def set_post_tags(conn, post_id: int, tags) -> None:
+    """整篇覆盖写入标签（先删后插，同一事务内完成）。"""
+    conn.execute("DELETE FROM post_tags WHERE post_id = ?", (post_id,))
+    if tags:
+        conn.executemany(
+            "INSERT OR IGNORE INTO post_tags(post_id, tag) VALUES (?, ?)",
+            [(post_id, t) for t in tags],
+        )
+
+
+def tags_for(conn, post_ids) -> dict:
+    """一次查出多篇文章的标签，避免列表逐篇查询。"""
+    ids = [int(i) for i in post_ids]
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    rows = conn.execute(
+        f"SELECT post_id, tag FROM post_tags WHERE post_id IN ({marks}) ORDER BY tag",
+        ids,
+    ).fetchall()
+    out: dict[int, list[str]] = {}
+    for r in rows:
+        out.setdefault(r["post_id"], []).append(r["tag"])
+    return out
+
+
+def tag_cloud(conn, only_published: bool = True, limit: int = 60):
+    """标签 + 文章数，按文章数倒序；只统计前台可见的文章。"""
+    where = " WHERE p.status = 'published'" if only_published else ""
+    rows = conn.execute(
+        "SELECT t.tag AS name, COUNT(*) AS count FROM post_tags t JOIN posts p ON p.id = t.post_id"
+        f"{where} GROUP BY t.tag COLLATE NOCASE ORDER BY COUNT(*) DESC, MIN(t.tag) COLLATE NOCASE LIMIT ?",
+        (max(1, int(limit)),),
+    ).fetchall()
+    return [{"name": r["name"], "count": r["count"]} for r in rows]
+
+
 def fts_search(conn, query: str, only_published: bool, status: Optional[str],
-               limit: int, offset: int):
-    """返回 (rows, total)。中文用 trigram 子串匹配；短词回退 LIKE。"""
+               limit: int, offset: int, tag: Optional[str] = None, _force_like: bool = False):
+    """返回 (rows, total)。
+
+    q 命中标题、正文、摘要，或者整词命中标签；中文用 trigram 子串匹配，
+    1–2 个字或 FTS 不可用时走转义 LIKE。FTS 查询串带怪符号报错时自动重试 LIKE。
+    """
     q = (query or "").strip()[:100]
     base_from = "FROM posts p"
     where = []
@@ -295,47 +344,38 @@ def fts_search(conn, query: str, only_published: bool, status: Optional[str],
         params.append(status)
     if only_published:
         where.append("p.status = 'published'")
+    if tag:
+        where.append("p.id IN (SELECT post_id FROM post_tags WHERE tag = ? COLLATE NOCASE)")
+        params.append(tag)
 
+    use_fts = False
     if q:
-        use_fts = _fts_mode != "none" and len(q) >= 3
+        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        tag_hit = "p.id IN (SELECT post_id FROM post_tags WHERE tag = ? COLLATE NOCASE)"
+        use_fts = _fts_mode != "none" and len(q) >= 3 and not _force_like
         if use_fts:
             safe = q.replace('"', '""')
-            where.append("p.id IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?)")
-            params.append(f'"{safe}"')
+            where.append(f"({tag_hit} OR p.id IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?))")
+            params.extend([q, f'"{safe}"'])
         else:
-            # 短词（1–2 个字）走 LIKE：把 % 和 _ 转义掉，避免用户输入当成通配符全表扫
-            like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            where.append("(p.title LIKE ? ESCAPE '\\' OR p.content_md LIKE ? ESCAPE '\\' OR p.excerpt LIKE ? ESCAPE '\\')")
-            params.extend([like, like, like])
+            where.append(
+                f"({tag_hit} OR p.title LIKE ? ESCAPE '\\' OR p.content_md LIKE ? ESCAPE '\\' "
+                "OR p.excerpt LIKE ? ESCAPE '\\')"
+            )
+            params.extend([q, like, like, like])
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
-    total = conn.execute(f"SELECT COUNT(*) {base_from}{where_sql}", params).fetchone()[0]
     # 列表只需要摘要字段：正文可能几十 KB，一页拉 20 篇就是上 MB 的无谓内存与 IO
+    select = ("SELECT p.id, p.title, p.slug, p.excerpt, p.status, p.cover_media_id, p.view_count, "
+              "p.created_at, p.updated_at, p.published_at, length(p.content_md) AS content_len ")
+    order = " ORDER BY COALESCE(p.published_at, p.created_at) DESC LIMIT ? OFFSET ?"
     try:
-        rows = conn.execute(
-            "SELECT p.id, p.title, p.slug, p.excerpt, p.status, p.cover_media_id, p.view_count, "
-            "p.created_at, p.updated_at, p.published_at, length(p.content_md) AS content_len "
-            f"{base_from}{where_sql} ORDER BY COALESCE(p.published_at, p.created_at) DESC LIMIT ? OFFSET ?",
-            params + [limit, offset],
-        ).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) {base_from}{where_sql}", params).fetchone()[0]
+        rows = conn.execute(f"{select}{base_from}{where_sql}{order}", params + [limit, offset]).fetchall()
     except sqlite3.OperationalError:
-        # FTS 查询串里带了奇怪符号时，退回安全的 LIKE 查询，不让搜索直接 500
-        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        fallback_where = where_sql
-        fallback_params = params
-        if q and use_fts:
-            fallback_where = (" WHERE " + " AND ".join([w for w in where if "posts_fts" not in w]))
-            fallback_params = params[:-1]
-            glue = " AND " if fallback_where else " WHERE "
-            fallback_where += f"{glue}(p.title LIKE ? ESCAPE '\\' OR p.content_md LIKE ? ESCAPE '\\' OR p.excerpt LIKE ? ESCAPE '\\')"
-            fallback_params = fallback_params + [like, like, like]
-        total = conn.execute(f"SELECT COUNT(*) {base_from}{fallback_where}", fallback_params).fetchone()[0]
-        rows = conn.execute(
-            "SELECT p.id, p.title, p.slug, p.excerpt, p.status, p.cover_media_id, p.view_count, "
-            "p.created_at, p.updated_at, p.published_at, length(p.content_md) AS content_len "
-            f"{base_from}{fallback_where} ORDER BY COALESCE(p.published_at, p.created_at) DESC LIMIT ? OFFSET ?",
-            fallback_params + [limit, offset],
-        ).fetchall()
+        if use_fts:
+            return fts_search(conn, query, only_published, status, limit, offset, tag=tag, _force_like=True)
+        raise
     return rows, total
 
 

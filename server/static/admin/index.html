@@ -219,6 +219,15 @@
             <span class="chip outline" id="editorWordCount">0 字</span>
           </div>
 
+          <div class="tag-field">
+            <span class="tag-field-label"><span data-icon="tag" data-icon-class="sm"></span>标签</span>
+            <div class="tag-editor" id="tagEditor">
+              <div class="tag-chips" id="tagChips"></div>
+              <input type="text" id="tagInput" maxlength="20" placeholder="输入后回车，最多 8 个" autocomplete="off" spellcheck="false" aria-label="添加标签">
+            </div>
+            <div class="tag-suggest" id="tagSuggest" hidden></div>
+          </div>
+
           <div class="cover-row">
             <div class="cover-preview" id="coverPreview" hidden><img id="coverPreviewImg" alt="封面预览"></div>
             <div class="cover-meta">
@@ -235,6 +244,7 @@
             <input type="file" id="editorFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden>
             <button class="btn btn-text btn-sm" id="insertBiliBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>B站</button>
             <button class="btn btn-text btn-sm" id="insertYtBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>YouTube</button>
+            <button class="btn btn-text btn-sm" id="aiHelpBtn" type="button"><span data-icon="fileText" data-icon-class="sm"></span>AI 起草</button>
             <div class="spacer"></div>
             <button class="btn btn-tonal" id="saveDraftBtn"><span data-icon="save"></span>保存草稿</button>
             <button class="btn btn-filled" id="publishBtn"><span data-icon="send"></span>发布</button>
@@ -250,6 +260,40 @@
             <div class="preview-pane md-body" id="editorPreview"></div>
           </div>
         </div>
+
+        <details class="post-custom ai-helper" id="aiHelper">
+          <summary>不会写？让 AI 帮你起草（附提示词）</summary>
+          <div class="post-custom-body">
+            <p class="field-hint">把提示词粘到任意 AI 对话里，让它直接输出 Markdown；拿到后贴回左边的编辑框，发布前自己改一遍。</p>
+            <div class="ai-controls">
+              <label class="ai-field">文章类型
+                <select id="aiKind">
+                  <option value="教程">教程 / 怎么做</option>
+                  <option value="经验分享">经验分享</option>
+                  <option value="评测对比">评测 / 对比</option>
+                  <option value="清单合集">清单 / 合集</option>
+                  <option value="随笔">随笔 / 观点</option>
+                </select>
+              </label>
+              <label class="ai-field">篇幅
+                <select id="aiLength">
+                  <option value="600">短（约 600 字）</option>
+                  <option value="1200" selected>中（约 1200 字）</option>
+                  <option value="2000">长（约 2000 字）</option>
+                </select>
+              </label>
+              <label class="ai-field ai-field-grow">写给谁
+                <input type="text" id="aiAudience" maxlength="60" placeholder="例如：刚买 VPS 的新手" autocomplete="off">
+              </label>
+            </div>
+            <textarea id="aiPrompt" rows="9" readonly spellcheck="false" aria-label="给 AI 的提示词"></textarea>
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-outlined btn-sm" id="aiCopyBtn" type="button"><span data-icon="copy" data-icon-class="sm"></span>复制提示词</button>
+              <button class="btn btn-text btn-sm" id="aiRefreshBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>重新生成</button>
+              <span class="field-hint" id="aiHint">提示词会带上当前标题</span>
+            </div>
+          </div>
+        </details>
 
         <details class="post-custom" id="postCustomPanel">
           <summary>进阶：这一篇的自定义 CSS / JS（可选）</summary>

@@ -126,6 +126,32 @@ body {
 .search-meta { min-height: 20px; margin-top: 6px; padding-left: 6px; font-size: 12px; color: var(--md-on-surface-variant); }
 .search-meta:empty { display: none; }
 
+/* —— 标签栏 —— */
+.tag-bar { margin: -4px 0 18px; }
+.tag-bar[hidden] { display: none; }
+.tag-scroll {
+  display: flex; align-items: center; gap: 8px;
+  overflow-x: auto; overflow-y: hidden;
+  padding: 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+.tag-scroll::-webkit-scrollbar { display: none; }
+.tag-chip {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  height: 34px; padding: 0 14px; border-radius: var(--r-full);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  background: color-mix(in srgb, var(--md-surface) 70%, transparent);
+  color: var(--md-on-surface-variant);
+  font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap;
+  text-decoration: none;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast);
+  -webkit-tap-highlight-color: transparent;
+}
+.tag-chip:hover { color: var(--md-primary); border-color: color-mix(in srgb, var(--md-primary) 45%, transparent); background: color-mix(in srgb, var(--md-primary) 7%, transparent); }
+.tag-chip:active { transform: scale(.96); }
+.tag-chip.active { background: var(--md-primary); border-color: var(--md-primary); color: var(--md-on-primary); }
+.tag-chip.active .tag-count { opacity: .72; }
+.tag-count { font-size: 11px; font-variant-numeric: tabular-nums; opacity: .6; }
+
 /* —— 文章卡片 —— */
 .post-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
 @media (min-width: 1180px) { .post-grid { grid-template-columns: 1fr 1fr; } }
@@ -226,6 +252,24 @@ body {
 .reader-title { font-size: clamp(24px, 4vw, 32px); line-height: 1.35; font-weight: 700; }
 .reader-meta { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 14px; padding-bottom: 18px; border-bottom: 1px solid var(--md-outline-variant); font-size: 12px; color: var(--md-on-surface-variant); }
 .reader-meta span { display: inline-flex; align-items: center; gap: 6px; }
+
+.reader-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.reader-tags .tag-chip {
+  height: 30px; padding: 0 12px; font-size: 12.5px;
+  background: color-mix(in srgb, var(--md-primary-container) 46%, transparent);
+  border-color: transparent; color: var(--md-on-primary-container);
+}
+.reader-tags .tag-chip:hover {
+  background: color-mix(in srgb, var(--md-primary-container) 78%, transparent);
+  border-color: transparent; color: var(--md-on-primary-container);
+}
+.reader-tags + .md-body { margin-top: 16px; }
+.reader-error { text-align: center; padding: 46px 16px; color: var(--md-on-surface-variant); }
+.reader-error .icon { width: 44px; height: 44px; stroke-width: 1.5; opacity: .55; margin-bottom: 10px; }
+.reader-error h3 { font-size: 17px; color: var(--md-on-surface); }
+.reader-error p { margin-top: 8px; font-size: 13.5px; line-height: 1.8; }
+.reader-error-actions { display: flex; justify-content: center; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+.empty-state .empty-reset { margin-top: 14px; }
 
 .md-body { margin-top: 20px; font-size: 16px; line-height: 1.85; word-break: break-word; }
 .md-body h1, .md-body h2, .md-body h3, .md-body h4, .md-body h5, .md-body h6 { line-height: 1.4; margin: 1.4em 0 .6em; font-weight: 600; }
@@ -356,12 +400,15 @@ body {
   .search-bar input { font-size: 15px; }
   .search-meta { padding-left: 2px; margin-top: 4px; font-size: 11px; }
 
+  .tag-bar { margin: -2px -16px 14px; padding: 0 16px; }
+  .tag-scroll { padding: 2px 2px 4px; }
+  .tag-chip { height: 32px; padding: 0 12px; font-size: 12.5px; }
+
   .post-card { padding: 18px; border-radius: 20px; box-shadow: none; }
   .post-card:hover { transform: none; }
   .post-card h2 { font-size: 16.5px; }
   .post-card .excerpt { font-size: 13px; -webkit-line-clamp: 2; }
   .post-card .meta { padding-top: 12px; font-size: 11.5px; gap: 12px; }
-  .post-card .go { display: none; }
   .to-top { bottom: 18px; right: 14px; width: 44px; height: 44px; }
   .site-footer { padding: 28px 16px 30px; }
 }
@@ -370,6 +417,7 @@ body {
   .page-title { font-size: 22px; }
   .main { padding-left: 12px; padding-right: 12px; }
   .search-wrap { margin-left: -12px; margin-right: -12px; padding-left: 12px; padding-right: 12px; }
+  .tag-bar { margin-left: -12px; margin-right: -12px; padding-left: 12px; padding-right: 12px; }
 }
 
 /* ---------- 广告/跟踪器拦截提示 ---------- */
