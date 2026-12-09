@@ -506,7 +506,7 @@ function render(s){
    bigTitle.textContent='部署完成';
    orbIcon.innerHTML='<polyline points="20 6 9 17 4 10"/>';
    banner.className='banner ok';
-   banner.innerHTML='<b>博客已上线</b><br>博客前台：<a href="https://'+esc(s.blog_host)+'/">https://'+esc(s.blog_host)+'/</a><br>管理后台：<a href="https://'+esc(s.admin_host)+'/">https://'+esc(s.admin_host)+'/</a><br>首次进入管理后台会要求设置管理员账号密码。';
+   banner.innerHTML='<b>博客已上线</b><br>博客前台：<a href="https://'+esc(s.blog_host)+'/">https://'+esc(s.blog_host)+'/</a><br>管理后台：<a href="https://'+esc(s.admin_host)+'/">https://'+esc(s.admin_host)+'/</a><br>首次进入管理后台会要求设置管理员账号密码。<br>SSH 里输入 <b>l-ui</b>（大小写均可）打开管理菜单：启动 / 停止 / 重启 / 日志 / 更新 / 重置密码。';
    if(s.blog_host){openBlog.href='https://'+s.blog_host+'/';openBlog.style.display='inline-flex';}
    document.title='我的博客 · 部署完成';
  }else if(s.state==='failed'){
@@ -918,6 +918,14 @@ elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status
 else
   log "未检测到启用的 firewalld/ufw，跳过（请确认云安全组已放行 80/443）"
 fi
+# 注册 l-ui 管理命令（不论大小写都能识别）
+if [ "$DRY_RUN" != "1" ]; then
+  if MYBLOG_HOME="$INSTALL_DIR" bash "$INSTALL_DIR/scripts/l-ui.sh" --install 2>/dev/null; then
+    ok "已注册管理命令：终端输入 l-ui（大小写均可）打开运维菜单"
+  else
+    warn "l-ui 命令注册失败（不影响博客）。可稍后手动执行: bash $INSTALL_DIR/scripts/l-ui.sh --install"
+  fi
+fi
 run "systemctl daemon-reload"
 run "systemctl enable myblog"
 step services done
@@ -981,7 +989,11 @@ ${C_GREEN}${C_BOLD}  部署完成${C_RESET}
 
   首次打开管理后台时，会要求你设置管理员用户名与密码（仅此一次）。
 
+  管理台：终端输入 l-ui 打开（大小写均可），包含 启动/停止/重启/日志/更新/
+          重置密码/卸载/重装 等全部运维操作。
+
   常用命令：
+    l-ui                           # 打开管理菜单
     systemctl status myblog        # 查看后端状态
     journalctl -u myblog -f        # 实时日志
     systemctl reload caddy         # 重载 HTTPS 配置

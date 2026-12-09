@@ -37,5 +37,10 @@ else
   echo "[*] 已删除 $INSTALL_DIR"
 fi
 
+# 移除 l-ui 管理命令（全部大小写变体）
+for n in l-ui L-ui l-Ui l-uI L-Ui L-uI l-UI L-UI; do
+  rm -f "/usr/local/bin/$n"
+done
+echo "[*] l-ui 管理命令已移除（含全部大小写变体）"
 echo "[*] Caddy 与 /etc/caddy/Caddyfile 已保留（如需删除：systemctl stop caddy && rm /etc/caddy/Caddyfile）"
 echo "[*] myblog 用户未删除（如需删除：userdel myblog）"

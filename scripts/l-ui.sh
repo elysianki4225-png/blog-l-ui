@@ -1,0 +1,379 @@
+#!/usr/bin/env bash
+# ============================================================================
+#  l-ui —— 我的博客 · VPS 管理台
+#  安装后在 SSH 终端输入 `l-ui`（不论大小写，如 L-UI / L-ui / l-UI …）即可打开。
+#  功能：查看状态 · 启动 / 停止 / 重启 · 最近日志 · 重置管理员密码
+#        · 更新到最新版 · 重新部署 / 修复 · 彻底重装 · 卸载
+#  也可以直接带参数非交互执行：
+#    l-ui status | start | stop | restart | logs | urls
+#    l-ui update | reinstall | uninstall --keep|--purge
+#    l-ui password | help
+#  环境变量：
+#    MYBLOG_HOME            安装目录（默认 /opt/myblog）
+#    MYBLOG_PORT            后端端口（默认 8080）
+#    L_UI_ASSUME_YES=1      跳过所有确认
+#    L_UI_BIN_DIR           --install 时的目标目录（默认 /usr/local/bin，测试用）
+# ============================================================================
+set -uo pipefail
+
+VERSION="1.1.0"
+MYBLOG_HOME="${MYBLOG_HOME:-/opt/myblog}"
+export MYBLOG_HOME   # 让子脚本（update.sh / uninstall.sh / reset_admin_password.py）看到同一个目录
+APP_PORT="${MYBLOG_PORT:-8080}"
+L_UI_BIN_DIR="${L_UI_BIN_DIR:-/usr/local/bin}"
+RAW_INSTALL_URL="${MYBLOG_RAW_URL:-https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh}"
+
+# ---------- 输出 ----------
+if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
+  C_RESET=$'\033[0m'; C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_BLUE=$'\033[34m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
+else
+  C_RESET=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_BLUE=""; C_BOLD=""; C_DIM=""
+fi
+log()  { printf '%s[*]%s %s\n' "$C_BLUE" "$C_RESET" "$*"; }
+ok()   { printf '%s[+]%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '%s[!]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+die()  { printf '%s[x]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
+
+# root 优先直接执行；否则尝试 sudo
+SUDO=""
+if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+  if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else warn "需要 root 权限（部分操作不可用）"; fi
+fi
+
+have_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
+
+# ---------- 输入 ----------
+ui_read() { # ui_read <var> <prompt> —— EOF 时返回 1
+  local __v="$1" __p="$2" __a=""
+  if [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
+    printf '%s' "$__p" > /dev/tty
+    IFS= read -r __a < /dev/tty
+  else
+    printf '%s' "$__p"
+    IFS= read -r __a
+  fi
+  local rc=$?
+  printf -v "$__v" '%s' "$__a"
+  return $rc
+}
+pause() { ui_read _dummy '按回车返回菜单……' || true; }  # EOF 直接继续（菜单循环会再读一次并退出）
+confirm() { # confirm "问题" [Y|N] —— L_UI_ASSUME_YES=1 直接同意
+  local q="$1" def="${2:-Y}" ans
+  [ "${L_UI_ASSUME_YES:-0}" = "1" ] && return 0
+  ui_read ans "$q" || ans="$def"
+  case "${ans:-$def}" in [Yy]*|"") return 0;; *) return 1;; esac
+}
+
+# ---------- 配置 / 状态 ----------
+cfg_hosts() { # 输出 "blog_host admin_host"
+  python3 - "$MYBLOG_HOME/config.json" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+    print((cfg.get("blog_host") or "").strip(), (cfg.get("admin_host") or "").strip())
+except Exception:
+    print("", "")
+PY
+}
+
+svc_state() { # 输出 active/inactive/failed/unknown
+  if ! have_systemd; then echo "unknown"; return; fi
+  local out
+  out="$(systemctl is-active "$1" 2>/dev/null || true)"
+  [ -n "$out" ] && echo "$out" || echo "unknown"
+}
+
+state_chip() { # 彩色状态点
+  case "$1" in
+    active)   printf '%s● 运行中%s' "$C_GREEN" "$C_RESET";;
+    inactive) printf '%s○ 已停止%s' "$C_YELLOW" "$C_RESET";;
+    failed)   printf '%s✗ 失败%s' "$C_RED" "$C_RESET";;
+    *)        printf '%s? 未知%s' "$C_DIM" "$C_RESET";;
+  esac
+}
+
+summary_line() {
+  local blog_host admin_host; read -r blog_host admin_host <<< "$(cfg_hosts)"
+  printf '  myblog %s   caddy %s\n' "$(state_chip "$(svc_state myblog)")" "$(state_chip "$(svc_state caddy)")"
+  [ -n "$blog_host" ]  && printf '  博客前台  %shttps://%s/%s\n' "$C_BOLD" "$blog_host" "$C_RESET"
+  [ -n "$admin_host" ] && printf '  管理后台  %shttps://%s/%s\n' "$C_BOLD" "$admin_host" "$C_RESET"
+}
+
+print_banner() {
+  cat <<EOF
+${C_BOLD}
+  ╭────────────────────────────────────╮
+  │   我的博客 · l-ui 管理台  v${VERSION}    │
+  │   不论大小写输入 l-ui 都能打开      │
+  ╰────────────────────────────────────╯
+${C_RESET}
+EOF
+  summary_line
+  echo
+}
+
+# ---------- 子命令实现 ----------
+cmd_status() {
+  print_banner
+  echo "  ${C_BOLD}详细状态${C_RESET}"
+  local blog_host admin_host; read -r blog_host admin_host <<< "$(cfg_hosts)"
+  if have_systemd; then
+    for svc in myblog caddy; do
+      printf '  %-8s %s' "$svc" "$(state_chip "$(svc_state "$svc")")"
+      systemctl is-enabled "$svc" >/dev/null 2>&1 && printf '  %s' "${C_DIM}开机自启${C_RESET}"
+      echo
+    done
+  else
+    warn "本机没有 systemd（或当前容器不适用），跳过服务状态"
+  fi
+  echo
+  printf '  后端    '
+  if curl -fsS --max-time 4 "http://127.0.0.1:${APP_PORT}/healthz" >/dev/null 2>&1; then
+    ok "健康检查通过（127.0.0.1:${APP_PORT}）"
+  else
+    printf '%s未响应（127.0.0.1:%s）%s\n' "$C_RED" "$APP_PORT" "$C_RESET"
+  fi
+  echo
+  local code
+  if [ -n "$blog_host" ]; then code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$blog_host/healthz" 2>/dev/null; true); printf '  博客前台  https://%s/  →  HTTP %s\n' "$blog_host" "${code:-000}"; fi
+  if [ -n "$admin_host" ]; then code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$admin_host/" 2>/dev/null; true); printf '  管理后台  https://%s/  →  HTTP %s\n' "$admin_host" "${code:-000}"; fi
+  echo
+  echo "  ${C_DIM}日志：journalctl -u myblog -f   ·   配置：${MYBLOG_HOME}/config.json${C_RESET}"
+}
+
+need_systemd() { have_systemd || die "本机没有 systemd，无法执行服务操作"; }
+
+cmd_start() {
+  need_systemd
+  log "启动服务……"
+  $SUDO systemctl start myblog  || die "myblog 启动失败：journalctl -u myblog -n 50 --no-pager"
+  $SUDO systemctl start caddy 2>/dev/null || warn "caddy 启动失败（不影响后端，但 HTTPS 不可用）"
+  sleep 1; ok "myblog $(state_chip "$(svc_state myblog)")  caddy $(state_chip "$(svc_state caddy)")"
+}
+
+cmd_stop() {
+  need_systemd
+  confirm "停止后博客将无法访问，继续？[y/N] " "N" || { echo "已取消"; return 0; }
+  log "停止服务……"
+  $SUDO systemctl stop myblog 2>/dev/null || true
+  $SUDO systemctl stop caddy 2>/dev/null || true
+  ok "已停止 myblog 与 caddy"
+}
+
+cmd_restart() {
+  need_systemd
+  log "重启 myblog（以及 caddy，如在运行）……"
+  $SUDO systemctl restart myblog || die "myblog 重启失败：journalctl -u myblog -n 50 --no-pager"
+  # caddy 若未运行（例如上次部署失败保留了进度页），先拉起
+  if ! $SUDO systemctl reload caddy 2>/dev/null; then
+    $SUDO systemctl restart caddy 2>/dev/null || warn "caddy 拉起失败：journalctl -u caddy -n 50 --no-pager"
+  fi
+  sleep 1
+  curl -fsS --max-time 4 "http://127.0.0.1:${APP_PORT}/healthz" >/dev/null 2>&1 \
+    && ok "重启完成，后端健康检查通过" || warn "后端看起来还没起来：journalctl -u myblog -n 50 --no-pager"
+}
+
+cmd_logs() {
+  if have_systemd; then
+    echo "  ${C_BOLD}— myblog 最近 60 行（实时跟踪：journalctl -u myblog -f）—${C_RESET}"
+    $SUDO journalctl -u myblog -n 60 --no-pager 2>/dev/null || journalctl -u myblog -n 60 --no-pager 2>/dev/null || warn "无法读取 journalctl 日志"
+    echo
+    echo "  ${C_BOLD}— caddy 最近 15 行 —${C_RESET}"
+    $SUDO journalctl -u caddy -n 15 --no-pager 2>/dev/null || true
+  else
+    tail -n 80 /var/log/myblog-install.log 2>/dev/null || warn "没有可查看的日志"
+  fi
+}
+
+cmd_urls() {
+  print_banner
+  echo "  ${C_DIM}（以上就是你的访问地址，分享前台链接给访客即可）${C_RESET}"
+}
+
+run_script() { # run_script <path> [args...] —— 找不到文件时给提示
+  local script="$1"; shift
+  if [ -f "$script" ]; then
+    bash "$script" "$@"
+  else
+    die "找不到 $script（该安装方式可能不包含 scripts/ 目录，可改用 curl 方式重装）"
+  fi
+}
+
+cmd_update() {
+  confirm "更新到最新版（保留数据，会重启服务）？[Y/n] " "Y" || { echo "已取消"; return 0; }
+  run_script "$MYBLOG_HOME/scripts/update.sh"
+}
+
+cmd_password() {
+  log "重置管理员密码（接下来按提示输入用户名与新密码）……"
+  run_script "$MYBLOG_HOME/scripts/reset_admin_password.py"
+}
+
+reinstall_target() {
+  if [ -f "$MYBLOG_HOME/install.sh" ]; then echo "$MYBLOG_HOME/install.sh"; return 0; fi
+  local tmp; tmp="$(mktemp /tmp/myblog-install-latest.XXXXXX.sh)" || return 1
+  if curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp" "$RAW_INSTALL_URL"; then
+    chmod 700 "$tmp"; echo "$tmp"; return 0
+  fi
+  rm -f "$tmp"; return 1
+}
+
+cmd_repair() { # 重新部署/修复：保留数据
+  confirm "重新运行安装脚本（幂等，保留现有数据与配置）？[Y/n] " "Y" || { echo "已取消"; return 0; }
+  local target
+  if ! target="$(reinstall_target)"; then die "无法获取 install.sh（可手动 curl $RAW_INSTALL_URL | sudo bash）"; fi
+  log "运行 $target ……"
+  export MYBLOG_HOME
+  bash "$target"
+}
+
+cmd_purge_reinstall() { # 彻底重装：清空数据
+  warn "警告：将删除 ${MYBLOG_HOME} 下的全部数据（文章 / 媒体缓存 / 配置 / 数据库），不可恢复！"
+  warn "建议先备份：cp -a $MYBLOG_HOME/data ${MYBLOG_HOME}.data.bak"
+  ui_read ans '请输入 PURGE 确认彻底重装（其他任意键取消）: ' || ans=""
+  [ "$ans" = "PURGE" ] || { echo "已取消"; return 0; }
+  run_script "$MYBLOG_HOME/scripts/uninstall.sh" --purge --yes
+  local target
+  if ! target="$(reinstall_target)"; then die "已卸载，但获取 install.sh 失败。请手动重新安装。"; fi
+  bash "$target"
+}
+
+cmd_uninstall() {
+  echo "  1) 卸载（保留数据：${MYBLOG_HOME}/data 与 config.json）"
+  echo "  2) 彻底卸载（删除全部数据，不可恢复）"
+  echo "  0) 返回"
+  ui_read ans '请选择卸载方式 [1/2/0]: ' || ans="0"
+  case "$ans" in
+    1) run_script "$MYBLOG_HOME/scripts/uninstall.sh" --yes;;
+    2)
+      warn "将删除全部数据（文章 / 数据库 / 媒体缓存 / 配置）！"
+      ui_read ans2 '请输入 PURGE 确认（其他任意键取消）: ' || ans2=""
+      [ "$ans2" = "PURGE" ] || { echo "已取消"; return 0; }
+      run_script "$MYBLOG_HOME/scripts/uninstall.sh" --purge --yes;;
+    *) echo "已取消";;
+  esac
+}
+
+# ---------- 帮助 / 参数 ----------
+usage() {
+  cat <<EOF
+${C_BOLD}l-ui${C_RESET} v${VERSION} —— 我的博客 · VPS 管理台
+
+用法：
+  l-ui                  打开交互式管理菜单
+  l-ui status           查看服务 / 健康检查 / HTTPS 状态
+  l-ui start|stop|restart   启动 / 停止 / 重启（myblog + caddy）
+  l-ui logs             查看最近日志
+  l-ui urls             显示访问地址
+  l-ui password         重置管理员密码
+  l-ui update           更新到最新版（保留数据）
+  l-ui reinstall        重新部署 / 修复（保留数据）
+  l-ui uninstall --keep|--purge   卸载（默认保留数据需显式指定）
+  l-ui help             显示本帮助
+
+提示：SSH 里不论大小写输入 l-ui（L-UI / l-Ui / L-Ui …）都能识别。
+数据目录：${MYBLOG_HOME}/data   ·   配置文件：${MYBLOG_HOME}/config.json
+EOF
+}
+
+dispatch() {
+  case "${1:-}" in
+    status)    cmd_status;;
+    start)     cmd_start;;
+    stop)      cmd_stop;;
+    restart)   cmd_restart;;
+    logs)      cmd_logs;;
+    urls)      cmd_urls;;
+    update)    cmd_update;;
+    password|reset-password) cmd_password;;
+    reinstall|repair) cmd_repair;;
+    uninstall)
+      case "${2:-}" in
+        --purge) run_script "$MYBLOG_HOME/scripts/uninstall.sh" --purge --yes;;
+        --keep)  run_script "$MYBLOG_HOME/scripts/uninstall.sh" --yes;;
+        *)       echo "用法: l-ui uninstall --keep|--purge" >&2; exit 2;;
+      esac;;
+    help|-h|--help) usage;;
+    --version|-V) echo "l-ui v${VERSION}";;
+    *) echo "未知参数: $1" >&2; usage; exit 2;;
+  esac
+}
+
+# ---------- --install：注册 l-ui 及其全部大小写组合 ----------
+case_names() { printf 'l-ui\nL-ui\nl-Ui\nl-uI\nL-Ui\nL-uI\nl-UI\nL-UI\n'; }
+
+cmd_install() {
+  local target="$MYBLOG_HOME/scripts/l-ui.sh"
+  [ -f "$target" ] || target="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/l-ui.sh"
+  [ -f "$target" ] || die "找不到 l-ui.sh 本体，无法注册"
+  chmod 755 "$target" 2>/dev/null || true
+  local name dest
+  while IFS= read -r name; do
+    dest="$L_UI_BIN_DIR/$name"
+    # 若目标已存在且不是我们的软链接，先备份
+    if [ -e "$dest" ] && [ ! -L "$dest" ]; then
+      mv "$dest" "$dest.bak.$(date +%Y%m%d%H%M%S)"
+    fi
+    ln -sfn "$target" "$dest"
+  done < <(case_names)
+  ok "已注册管理命令：${L_UI_BIN_DIR}/l-ui（大小写变体全部可用）"
+}
+
+cmd_uninstall_links() {
+  local name
+  while IFS= read -r name; do rm -f "$L_UI_BIN_DIR/$name"; done < <(case_names)
+  ok "已移除 l-ui 管理命令（含全部大小写变体）"
+}
+
+# ---------- 主入口 ----------
+case "${1:-}" in
+  --install)          cmd_install; exit $?;;
+  --uninstall-links)  cmd_uninstall_links; exit $?;;
+esac
+
+if [ "${1:-}" != "" ]; then
+  dispatch "$@"
+  exit $?
+fi
+
+# ---------- 交互式菜单 ----------
+while true; do
+  print_banner
+  cat <<'EOF'
+  1) 查看详细状态（服务 / HTTPS / 健康检查）
+  2) 启动服务
+  3) 停止服务
+  4) 重启服务
+  5) 查看最近日志
+  6) 重置管理员密码
+  7) 更新到最新版（保留数据）
+  8) 重新部署 / 修复（保留数据）
+  9) 彻底重装（清空数据后重新安装）
+ 10) 卸载
+ 11) 显示访问地址
+  0) 退出
+EOF
+  echo
+  if ! ui_read choice '  请选择 [0-11]: '; then
+    echo
+    ok "输入结束，退出 l-ui"
+    exit 0
+  fi
+  echo
+  case "$choice" in
+    1)  cmd_status;;
+    2)  cmd_start;;
+    3)  cmd_stop;;
+    4)  cmd_restart;;
+    5)  cmd_logs;;
+    6)  cmd_password;;
+    7)  cmd_update;;
+    8)  cmd_repair;;
+    9)  cmd_purge_reinstall;;
+    10) cmd_uninstall;;
+    11) cmd_urls;;
+    0|q|Q) ok "再见 —— 有问题就再敲 l-ui"; exit 0;;
+    *)  warn "无效选择：$choice";;
+  esac
+  pause
+done

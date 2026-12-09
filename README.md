@@ -103,6 +103,39 @@ curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin
 - 手机 SSH 断线后想确认部署是否还在：直接用手机浏览器打开上面的地址刷新即可，或 `cat /var/log/myblog-install.log`。
 - 说明：进度页无需登录，知道 IP 即可打开；部署完成后即失效，不会长期暴露。如果你非常在意，也可以用 `MYBLOG_STATUS_PORT=0 sudo bash install.sh` 关闭它。
 
+### 管理命令：l-ui
+
+部署完成后，在 SSH 终端直接输入 `l-ui` 即可打开交互式管理台（**不论大小写都能识别**：`l-ui` / `L-ui` / `l-Ui` / `l-uI` / `L-Ui` / `L-uI` / `l-UI` / `L-UI`）：
+
+```
+╭────────────────────────────────────╮
+│   我的博客 · l-ui 管理台  v1.1.0      │
+│   不论大小写输入 l-ui 都能打开        │
+╰────────────────────────────────────╯
+myblog ● 运行中   caddy ● 运行中
+博客前台  https://blog-xxxx.1.2.3.4.nip.io/
+管理后台  https://admin-xxxx.1.2.3.4.nip.io/
+
+1) 查看详细状态（服务 / HTTPS / 健康检查）
+2) 启动服务
+3) 停止服务
+4) 重启服务
+5) 查看最近日志
+6) 重置管理员密码
+7) 更新到最新版（保留数据）
+8) 重新部署 / 修复（保留数据）
+9) 彻底重装（清空数据后重新安装）
+10) 卸载
+11) 显示访问地址
+0) 退出
+```
+
+也可以带参数非交互执行：`l-ui status` / `start` / `stop` / `restart` / `logs` / `urls` / `password` / `update` / `reinstall` / `uninstall --keep|--purge` / `help`。
+
+- 停止服务、卸载、彻底重装都会先确认；彻底重装需输入 `PURGE`。
+- `l-ui` 由安装脚本注册到 `/usr/local/bin/`（指向 `/opt/myblog/scripts/l-ui.sh`），更新（`l-ui update`）后自动刷新，卸载时自动移除。
+- 也可用环境变量 `MYBLOG_HOME` 指向其他安装目录（默认 `/opt/myblog`）。
+
 ### 安装完成后
 
 ```
@@ -189,6 +222,7 @@ sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码
 install.sh            # 一键部署脚本（支持 apt / dnf 系）
 scripts/uninstall.sh  # 卸载（默认保留数据）
 scripts/update.sh     # 保留数据原地更新
+scripts/l-ui.sh       # l-ui 管理命令（安装后可在 SSH 里直接输入 l-ui）
 server/
   app/                # FastAPI 后端（public / admin_core / admin_posts / admin_sec）
   static/
