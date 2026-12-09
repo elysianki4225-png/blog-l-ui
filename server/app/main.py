@@ -42,6 +42,37 @@ h1{font-size:22px;margin:0 0 12px}p{margin:0;color:#cac4d0;line-height:1.7;font-
 </head><body><div class="card"><h1>访问被拒绝</h1><p>该地址已被加入本站的访问限制列表。如果您认为这是误封，请联系站长。</p></div></body></html>"""
 
 
+class CacheControlMiddleware:
+    """统一缓存策略：/api 与 /media（用户数据）一律 no-store；
+    静态资源 no-cache（仍可走 ETag 304 快路径）——杜绝浏览器/中间代理
+    （如部分手机省流代理、企业网络代理）把 API 或旧版 JS/CSS 缓存住。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path.startswith("/api") or path.startswith("/media"):
+            value = b"no-store"
+        elif path.startswith("/static") or path.startswith("/favicon"):
+            value = b"no-cache"
+        else:
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"cache-control"]
+                headers.append((b"cache-control", value))
+                message = dict(message, headers=headers)
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
 class VisitGuardMiddleware:
     """纯 ASGI 中间件：IP 封禁拦截 + 访客日志（仅博客域名），含恶意评分与 48h 留存。
     不依赖 BaseHTTPMiddleware，内存占用低、无响应体缓冲。"""
@@ -151,6 +182,7 @@ def create_app() -> FastAPI:
         openapi_url=None,
     )
     app.add_middleware(VisitGuardMiddleware)
+    app.add_middleware(CacheControlMiddleware)
 
     app.include_router(public.router)
     app.include_router(admin_core.router, prefix="/api/admin")
