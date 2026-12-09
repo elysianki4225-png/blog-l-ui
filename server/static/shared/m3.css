@@ -292,3 +292,48 @@ table.data tbody tr:hover { background: color-mix(in srgb, var(--md-on-surface) 
 /* ============ 页脚 ============ */
 .site-footer { text-align: center; color: var(--md-on-surface-variant); font-size: 12px; padding: 40px 20px 32px; line-height: 2; }
 .site-footer b { color: var(--md-on-surface); font-weight: 600; }
+
+/* ============================================================
+   主题切换：从右上角圆形扩散（View Transitions）
+   ============================================================ */
+html.theme-transition::view-transition-old(root),
+html.theme-transition::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+html.theme-transition::view-transition-new(root) { z-index: 2; }
+html.theme-transition::view-transition-old(root) { z-index: 1; }
+/* 扩散过程中的“旧页面”保持静态，避免文字重排闪烁 */
+html.theme-transition::view-transition-old(root) { will-change: clip-path; }
+
+/* 不支持 View Transitions 时的降级遮罩（同一起点、同样的圆形扩散） */
+.theme-ripple { position: fixed; inset: 0; z-index: 9999; pointer-events: none; will-change: clip-path, opacity; }
+
+/* ============================================================
+   主题三选一菜单（亮色 / 暗色 / 跟随设备）
+   ============================================================ */
+.theme-menu {
+  position: fixed; z-index: 120; min-width: 236px; padding: 8px;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border-radius: 22px; border: 1px solid color-mix(in srgb, var(--md-outline-variant) 60%, transparent);
+  box-shadow: var(--md-shadow-lg);
+  animation: theme-menu-in 160ms var(--ease) both;
+  transform-origin: top right;
+}
+@keyframes theme-menu-in { from { opacity: 0; transform: scale(.94) translateY(-6px); } to { opacity: 1; transform: none; } }
+.theme-menu-item {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 10px 12px; border: none; border-radius: 16px;
+  background: transparent; color: var(--md-on-surface); text-align: left;
+  transition: background var(--dur-fast) var(--ease);
+}
+.theme-menu-item:hover, .theme-menu-item:focus-visible { background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); }
+.theme-menu-item.active { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.theme-menu-ic { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; flex: none; background: color-mix(in srgb, var(--md-on-surface) 7%, transparent); }
+.theme-menu-item.active .theme-menu-ic { background: color-mix(in srgb, var(--md-primary) 22%, transparent); color: var(--md-primary); }
+.theme-menu-ic .icon { width: 19px; height: 19px; }
+.theme-menu-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.theme-menu-text b { font-size: 13.5px; font-weight: 600; }
+.theme-menu-text small { font-size: 11px; color: var(--md-on-surface-variant); line-height: 1.5; }
+.theme-menu-check { width: 18px; height: 18px; flex: none; display: grid; place-items: center; opacity: 0; color: var(--md-primary); }
+.theme-menu-check .icon { width: 18px; height: 18px; }
+.theme-menu-item.active .theme-menu-check { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .theme-menu { animation: none; } }

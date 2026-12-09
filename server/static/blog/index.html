@@ -7,6 +7,17 @@
 <meta name="theme-color" content="#6750A4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
 <title>我的博客</title>
+<script>
+/* 首帧前先定主题（避免亮暗闪烁）：light / dark / system */
+(function () {
+  try {
+    var m = localStorage.getItem('myblog-theme-mode') || localStorage.getItem('myblog-theme') || 'system';
+    var dark = m === 'dark' || (m === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme-mode', m);
+  } catch (e) { /* ignore */ }
+})();
+</script>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 <link rel="stylesheet" href="/static/shared/m3.css">
 <link rel="stylesheet" href="/static/blog/blog.css">
@@ -16,17 +27,17 @@
 <header class="top-bar blog-top">
   <a class="brand" href="#/" aria-label="我的博客首页">
     <span class="logo" data-icon="edit" data-icon-class=""></span>
-    <span class="brand-name">我的博客</span>
+    <span class="brand-name" id="brandName">我的博客</span>
   </a>
   <div class="spacer"></div>
-  <button class="icon-btn" id="themeToggle" aria-label="切换亮色/暗色主题"><span data-icon="moon" id="themeIcon"></span></button>
+  <button class="icon-btn" id="themeToggle" data-theme-toggle aria-haspopup="menu" aria-expanded="false" aria-label="主题：跟随设备（点击切换）"><span id="themeIcon" data-theme-icon></span></button>
 </header>
 
 <main>
   <!-- ============ 首页视图 ============ -->
   <section id="viewHome">
     <div class="hero anim-fade-up">
-      <h1>我的博客</h1>
+      <h1 id="heroTitle">我的博客</h1>
       <p class="hero-sub">记录值得记录的事</p>
       <div class="search-bar card" role="search">
         <span class="search-icon" data-icon="search"></span>
@@ -45,19 +56,32 @@
         </div>
       </div>
       <aside class="home-aside" aria-label="站点侧边栏">
-        <div class="card side-card">
-          <h2 class="side-title"><span data-icon="grid" data-icon-class="sm"></span>站点统计</h2>
+        <section class="card author-card" aria-label="站长资料">
+          <div class="author-cover" aria-hidden="true"><span class="author-glow"></span></div>
+          <div class="author-main">
+            <img class="author-avatar" id="authorAvatar" src="/static/shared/avatar-placeholder.jpg" alt="站长头像" width="96" height="96" loading="lazy" decoding="async">
+            <div class="author-text">
+              <h2 class="author-name" id="authorName">站长</h2>
+              <p class="author-bio" id="authorBio">记录值得记录的事，也记录不想忘记的人。</p>
+            </div>
+          </div>
+        </section>
+
+        <div class="card side-card side-stats-card">
+          <h2 class="side-title"><span data-icon="chart" data-icon-class="sm"></span>站点统计</h2>
           <div class="side-stats">
             <div class="side-stat"><b id="statTotal">–</b><span>总访问量</span></div>
             <div class="side-stat"><b id="statToday">–</b><span>今日访问</span></div>
             <div class="side-stat"><b id="statPosts">–</b><span>文章总数</span></div>
           </div>
         </div>
-        <div class="card side-card">
+
+        <div class="card side-card side-about">
           <h2 class="side-title"><span data-icon="edit" data-icon-class="sm"></span>关于本站</h2>
           <p class="side-text">自部署的个人博客：Markdown 写作并自动渲染，自动 HTTPS 签发；图片/视频经 Telegram Bot 存储、由本站中转分发，不暴露第三方链接。</p>
         </div>
-        <div class="card side-card">
+
+        <div class="card side-card side-tip">
           <h2 class="side-title"><span data-icon="search" data-icon-class="sm"></span>搜索提示</h2>
           <p class="side-text">支持<strong>中文全文搜索</strong>：3 个字及以上关键词走 FTS5 trigram 毫秒级返回，短词自动回退模糊匹配。</p>
         </div>
@@ -83,13 +107,14 @@
 </main>
 
 <footer class="site-footer">
-  <div><b>我的博客</b> · 简单纯粹的个人博客</div>
+  <div><b id="footSiteName">我的博客</b> · 简单纯粹的个人博客</div>
   <div class="foot-note">自部署 · Markdown · 全文搜索 · 自动 HTTPS</div>
 </footer>
 
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
 
 <script src="/static/shared/icons.js"></script>
+<script src="/static/shared/theme.js"></script>
 <script src="/static/shared/md.js"></script>
 <script src="/static/blog/blog.js"></script>
 <script src="/static/blog/blocker-notice.js"></script>

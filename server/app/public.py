@@ -210,6 +210,30 @@ async def media_proxy(media_id: int, request: Request):
     return _range_response(cache_file, mime, request)
 
 
+DEFAULT_AUTHOR_NAME = "站长"
+DEFAULT_AUTHOR_BIO = "记录值得记录的事，也记录不想忘记的人。"
+DEFAULT_AUTHOR_AVATAR = "/static/shared/avatar-placeholder.jpg"
+
+
+def _safe_avatar_url(url: str) -> bool:
+    return url.startswith("/media/") or url.startswith("/static/") or url.startswith("http://") or url.startswith("https://")
+
+
+def get_author_profile() -> dict:
+    """站长资料：管理员在面板里设置；留空时回退到内置占位头像与默认文案。"""
+    cfg = common.get_settings_dict(["author_name", "author_bio", "author_avatar"])
+    name = (cfg["author_name"] or "").strip()
+    bio = (cfg["author_bio"] or "").strip()
+    avatar = (cfg["author_avatar"] or "").strip()
+    if avatar and not _safe_avatar_url(avatar):
+        avatar = ""
+    return {
+        "name": name or DEFAULT_AUTHOR_NAME,
+        "bio": bio or DEFAULT_AUTHOR_BIO,
+        "avatar": avatar or DEFAULT_AUTHOR_AVATAR,
+    }
+
+
 @router.get("/api/stats")
 async def public_stats():
     with db.connect() as conn:
@@ -221,6 +245,7 @@ async def public_stats():
         "today_visits": int(today["visits"]) if today else 0,
         "total_posts": posts["c"] if posts else 0,
         "site_title": get_site_title(),
+        "author": get_author_profile(),
     }
 
 

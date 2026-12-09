@@ -251,3 +251,88 @@
 .passkey-item-body b { font-size: 13px; display: block; }
 .passkey-item-body small { font-size: 11px; color: var(--md-on-surface-variant); line-height: 1.6; }
 .passkey-empty { font-size: 13px; color: var(--md-on-surface-variant); line-height: 1.8; padding: 12px; border: 1px dashed var(--md-outline-variant); border-radius: 14px; }
+
+/* ============================================================
+   站长个人信息卡片（设置页）
+   ============================================================ */
+.profile-editor { display: grid; grid-template-columns: 164px minmax(0, 1fr); gap: 22px; align-items: start; }
+.profile-avatar-col { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.profile-avatar-wrap { position: relative; width: 112px; height: 112px; }
+.profile-avatar-wrap img { width: 112px; height: 112px; border-radius: 30px; object-fit: cover; display: block; background: var(--md-surface-container-high); border: 1px solid var(--md-outline-variant); }
+.profile-avatar-badge { position: absolute; right: -6px; bottom: -6px; width: 30px; height: 30px; border-radius: 50%; background: var(--md-primary); color: var(--md-on-primary); display: grid; place-items: center; border: 3px solid var(--md-surface-container-low); }
+.profile-avatar-actions { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.profile-avatar-actions .btn { width: 100%; justify-content: center; }
+.profile-avatar-actions label.btn { cursor: pointer; }
+.profile-fields { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.profile-fields textarea { resize: vertical; min-height: 82px; line-height: 1.6; }
+
+@media (max-width: 720px) {
+  .profile-editor { grid-template-columns: 1fr; gap: 16px; }
+  .profile-avatar-col { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 14px; }
+  .profile-avatar-wrap, .profile-avatar-wrap img { width: 84px; height: 84px; border-radius: 24px; }
+  .profile-avatar-actions { width: auto; flex-direction: row; }
+  .profile-avatar-actions .btn { width: auto; }
+  .profile-avatar-col .field-hint { flex-basis: 100%; text-align: left !important; }
+}
+
+/* ============================================================
+   后台 · 电脑端布局打磨
+   ============================================================ */
+@media (min-width: 1081px) {
+  .sidenav {
+    width: 272px;
+    background: linear-gradient(180deg, var(--md-surface-container-low) 0%, color-mix(in srgb, var(--md-surface) 90%, var(--md-primary) 10%) 100%);
+    border-right: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  }
+  .admin-main { margin-left: 272px; }
+  .admin-content { max-width: 1280px; padding: 26px clamp(20px, 3vw, 40px) 56px; }
+  .admin-top { height: 68px; padding: 0 20px; }
+  .admin-top .page-title { font-size: 18px; letter-spacing: .2px; }
+  .sidenav .nav-item { transition: background var(--dur-fast), color var(--dur-fast), padding-left var(--dur) var(--ease); }
+  .sidenav .nav-item:hover { padding-left: 20px; }
+  .sidenav .nav-item.active::after { content: ""; position: absolute; right: 16px; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .7; }
+  .sidenav-brand { padding-bottom: 20px; }
+  .nav-user { background: color-mix(in srgb, var(--md-surface-container) 88%, transparent); }
+}
+
+/* 概览卡片：桌面端更松弛的留白与右上角柔光 */
+@media (min-width: 1081px) {
+  .stat-card { padding: 20px 22px; }
+  .stat-card::after { content: ""; position: absolute; right: -30px; top: -46px; width: 120px; height: 120px; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--md-primary) 16%, transparent), transparent 70%); pointer-events: none; }
+  .panel { padding: 22px 24px; }
+  .settings-grid { gap: 16px; }
+}
+
+/* ============================================================
+   后台 · 手机端：侧边栏抽屉（不挤出屏幕、可开关）
+   ============================================================ */
+@media (max-width: 1080px) {
+  .sidenav {
+    width: min(84vw, 300px);
+    height: 100vh;
+    height: 100dvh;
+    padding: 14px 10px calc(16px + env(safe-area-inset-bottom));
+    border-right: none;
+    border-radius: 0 24px 24px 0;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    visibility: hidden;
+    transition: transform var(--dur-slow) var(--ease), visibility 0s linear var(--dur-slow);
+  }
+  .sidenav.open { visibility: visible; box-shadow: var(--md-shadow-lg); transition: transform var(--dur-slow) var(--ease), visibility 0s; }
+  .sidenav .nav-item { height: 50px; }
+  .nav-scrim { display: block; }
+  body.nav-open { overflow: hidden; }
+  .admin-main { margin-left: 0; }
+  .admin-top { height: 58px; padding: 0 8px; }
+  .admin-top .page-title { font-size: 16px; }
+  .admin-content { padding: 14px 12px calc(40px + env(safe-area-inset-bottom)); }
+  .stat-grid { gap: 10px; }
+  .stat-card { padding: 15px 16px; }
+  .stat-card .num { font-size: 22px; }
+  .settings-grid { gap: 12px; grid-template-columns: 1fr; }
+}
+@media (max-width: 420px) {
+  .sidenav { width: min(88vw, 300px); }
+  .admin-content { padding-left: 10px; padding-right: 10px; }
+}

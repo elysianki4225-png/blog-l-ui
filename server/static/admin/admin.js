@@ -20,20 +20,8 @@ const fmtDateTime = (iso) => {
 };
 const fmtDayShort = (isoDay) => { const [, m, d] = String(isoDay).split('-'); return `${Number(m)}/${Number(d)}`; };
 
-/* ---------- 主题 ---------- */
-const theme = (() => {
-  const saved = localStorage.getItem('myblog-admin-theme');
-  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  let current = saved || (prefersDark ? 'dark' : 'light');
-  const apply = (t) => {
-    current = t;
-    document.documentElement.setAttribute('data-theme', t);
-    const ic = $('#themeIcon');
-    if (ic) { ic.innerHTML = icon(t === 'dark' ? 'sun' : 'moon'); ic.removeAttribute('data-icon'); }
-    localStorage.setItem('myblog-admin-theme', t);
-  };
-  return { apply, toggle: () => apply(current === 'dark' ? 'light' : 'dark'), get: () => current };
-})();
+/* ---------- 主题（亮 / 暗 / 跟随设备，见 shared/theme.js） ---------- */
+const theme = window.ThemeEngine;
 
 /* ---------- API ---------- */
 class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
@@ -175,9 +163,30 @@ function activatePage(name) {
 $$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', () => activatePage(btn.dataset.nav)));
 $('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('settings'));
 
-function closeMobileNav() { $('#sidenav').classList.remove('open'); $('#navScrim').classList.remove('open'); }
-$('#hamburger').addEventListener('click', () => { $('#sidenav').classList.add('open'); $('#navScrim').classList.add('open'); });
+const MOBILE_NAV_QUERY = window.matchMedia ? window.matchMedia('(max-width: 1080px)') : null;
+function mobileNavOpen() { return $('#sidenav').classList.contains('open'); }
+function setMobileNav(open) {
+  const nav = $('#sidenav');
+  const scrim = $('#navScrim');
+  nav.classList.toggle('open', !!open);
+  scrim.classList.toggle('open', !!open);
+  $('#hamburger').setAttribute('aria-expanded', open ? 'true' : 'false');
+  nav.setAttribute('aria-hidden', open || !isMobileNav() ? 'false' : 'true');
+  // 抽屉打开时锁住背景滚动，避免手指滑动带动页面（也不会撑宽屏幕）
+  document.body.classList.toggle('nav-open', !!open);
+}
+function isMobileNav() { return !!(MOBILE_NAV_QUERY && MOBILE_NAV_QUERY.matches); }
+function closeMobileNav() { setMobileNav(false); }
+$('#hamburger').addEventListener('click', () => setMobileNav(!mobileNavOpen()));
 $('#navScrim').addEventListener('click', closeMobileNav);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mobileNavOpen()) { closeMobileNav(); $('#hamburger').focus(); } });
+if (MOBILE_NAV_QUERY) {
+  const onNavViewport = () => { if (!isMobileNav()) closeMobileNav(); };
+  if (MOBILE_NAV_QUERY.addEventListener) MOBILE_NAV_QUERY.addEventListener('change', onNavViewport);
+  else if (MOBILE_NAV_QUERY.addListener) MOBILE_NAV_QUERY.addListener(onNavViewport);
+}
+// 手机端初始：抽屉关闭并标记 aria-hidden，避免读屏软件读到屏幕外的导航
+if (isMobileNav()) setMobileNav(false);
 
 /* ---------- 首次设置 ---------- */
 $('#setupForm').addEventListener('submit', async (e) => {
@@ -214,7 +223,6 @@ $('#logoutBtn').addEventListener('click', async () => {
   try { await api('/api/admin/logout', { method: 'POST' }); } catch (e) { /* 忽略 */ }
   enterLogin();
 });
-$('#themeToggle').addEventListener('click', () => theme.toggle());
 
 /* ---------- 概览仪表盘 ---------- */
 async function loadDashboard() {
@@ -739,6 +747,7 @@ async function loadSettings() {
     $('#autoBackupSwitch').checked = !!s.auto_backup;
     $('#autoBlockSwitch').checked = !!s.auto_block;
     $('#siteTitle').value = s.site_title || '我的博客';
+    applyProfileForm(s);
     $('#infoBlogHost').textContent = s.blog_host || '（当前由安装脚本写入的域名生效）';
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
     $('#infoVersion').textContent = 'v' + '1.0.0';
@@ -980,6 +989,76 @@ $('#generalSaveBtn').addEventListener('click', async () => {
     snack('已保存');
   } catch (e) { snack(e.message); }
 });
+/* ---------- 站长个人信息（博客侧边栏展示） ---------- */
+const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
+let profileAvatarUrl = '';
+function applyProfileForm(s) {
+  profileAvatarUrl = (s && s.author_avatar) || '';
+  $('#profileName').value = (s && s.author_name) || '';
+  $('#profileBio').value = (s && s.author_bio) || '';
+  const img = $('#profileAvatarPreview');
+  img.onerror = () => { img.onerror = null; img.src = DEFAULT_AVATAR; };
+  img.src = profileAvatarUrl || DEFAULT_AVATAR;
+  $('#profileAvatarBadge').hidden = !profileAvatarUrl;
+  updateBioCount();
+}
+function updateBioCount() {
+  const n = ($('#profileBio').value || '').length;
+  $('#profileBioCount').textContent = `${n} / 300`;
+}
+$('#profileBio').addEventListener('input', updateBioCount);
+$('#profileAvatarFile').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  if (!/^image\//.test(file.type || '')) { snack('请选择图片文件'); return; }
+  if (file.size > 8 * 1024 * 1024) { snack('图片不要超过 8MB'); return; }
+  const label = document.querySelector('label[for="profileAvatarFile"]');
+  const oldHTML = label.innerHTML;
+  label.innerHTML = icon('refresh', 'sm') + '上传中…';
+  label.style.pointerEvents = 'none';
+  try {
+    const fd = new FormData();
+    fd.append('file', file, file.name || 'avatar.png');
+    const up = await api('/api/admin/media', { method: 'POST', body: fd, timeout: 60000 });
+    await api('/api/admin/settings', { method: 'PUT', body: { author_avatar: up.url } });
+    profileAvatarUrl = up.url;
+    const img = $('#profileAvatarPreview');
+    img.onerror = () => { img.onerror = null; img.src = DEFAULT_AVATAR; };
+    img.src = up.url + '?v=' + Date.now();
+    $('#profileAvatarBadge').hidden = false;
+    snack(up.warning ? `头像已保存（${up.warning}）` : '头像已更新，刷新博客即可看到');
+  } catch (err) {
+    snack(err.message || '上传失败');
+  } finally {
+    label.innerHTML = oldHTML;
+    label.style.pointerEvents = '';
+    hydrateIcons(label);
+  }
+});
+$('#profileAvatarReset').addEventListener('click', async () => {
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: { author_avatar: '' } });
+    applyProfileForm({ author_avatar: '', author_name: $('#profileName').value, author_bio: $('#profileBio').value });
+    snack('已恢复内置占位头像');
+  } catch (e) { snack(e.message); }
+});
+$('#profileSaveBtn').addEventListener('click', async () => {
+  const btn = $('#profileSaveBtn');
+  btn.disabled = true;
+  try {
+    await api('/api/admin/settings', {
+      method: 'PUT',
+      body: {
+        author_name: $('#profileName').value.trim(),
+        author_bio: $('#profileBio').value.trim(),
+      },
+    });
+    snack('个人信息已保存');
+  } catch (e) { snack(e.message); }
+  btn.disabled = false;
+});
+
 /* ---------- 修改我的密码 ---------- */
 $('#changePassBtn').addEventListener('click', async () => {
   const cur = $('#curPass').value;
@@ -1003,8 +1082,7 @@ $('#backupTgBtn').addEventListener('click', async () => {
 
 /* ---------- 启动：状态机 ---------- */
 hydrateIcons(document);
-theme.apply(theme.get());
-hydrateIcons(document);
+if (theme && theme.init) theme.init();
 /* ---------- 加载卡片：进度条 / 阶段 / 排查日志 ---------- */
 const bootT0 = Date.now();
 const bootTimerEl = $('#bootElapsed');
