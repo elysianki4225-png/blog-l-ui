@@ -227,6 +227,7 @@
         <div class="tabs" role="tablist">
           <button class="tab active" role="tab" data-ip-tab="visits">访客日志 · 48h</button>
           <button class="tab" role="tab" data-ip-tab="blocks">IP 封禁管理</button>
+          <button class="tab" role="tab" data-ip-tab="geo">国家地图</button>
         </div>
 
         <div id="ipTabVisits" style="margin-top:14px">
@@ -246,6 +247,35 @@
             <button class="icon-btn small" id="visitsPrev" aria-label="上一页"><span data-icon="chevronLeft"></span></button>
             <span id="visitsPageInfo">第 1 页</span>
             <button class="icon-btn small" id="visitsNext" aria-label="下一页"><span data-icon="chevronRight"></span></button>
+          </div>
+        </div>
+
+        <div id="ipTabGeo" style="margin-top:14px" hidden>
+          <div class="toolbar">
+            <span class="chip primary"><span data-icon="globe" data-icon-class="sm"></span>国家地图 · 全站累计</span>
+            <span class="chip" id="geoTotalCountries">0 个国家/地区</span>
+            <span class="chip" id="geoTotalRequests">0 次请求</span>
+            <span class="chip" id="geoTotalMalicious">0 次恶意</span>
+            <div class="spacer"></div>
+            <button class="icon-btn small" id="geoRefreshBtn" aria-label="刷新"><span data-icon="refresh"></span></button>
+          </div>
+          <div class="geo-layout">
+            <div class="card panel geo-map-card">
+              <div id="geoMapBox" role="img" aria-label="各国家/地区访问分布世界地图"></div>
+              <div class="geo-legend">
+                <span>访问少</span>
+                <div class="geo-legend-bar"></div>
+                <span>访问多</span>
+                <span class="geo-uncolored"></span><span class="geo-uncolored-label">暂无访问</span>
+              </div>
+              <div class="geo-tooltip" id="geoTooltip" hidden></div>
+              <div class="geo-attr">地图数据 © <a href="https://simplemaps.com" target="_blank" rel="noopener noreferrer">Simplemaps</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>，集成自 npm 包 @svg-maps/world；国家识别由 ipapi.co 提供（失败退回 ip-api.com），结果缓存在本机数据库。</div>
+            </div>
+            <aside class="card panel geo-side">
+              <h2><span data-icon="chart" data-icon-class="sm"></span>访问最多的国家 / 地区</h2>
+              <div id="geoRank"></div>
+              <p class="geo-note">口径：全站累计请求（不含后台自身、不含静态资源；随日志 48h 保留期独立存储，不会被清掉）。同一 IP 只出境识别一次。</p>
+            </aside>
           </div>
         </div>
 
@@ -408,6 +438,7 @@
 
 <script src="/static/shared/icons.js"></script>
 <script src="/static/shared/md.js"></script>
+<script src="/static/shared/geo-names.js"></script>
 <script src="/static/admin/admin.js"></script>
 </body>
 </html>

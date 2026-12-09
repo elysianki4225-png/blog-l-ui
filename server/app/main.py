@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from . import admin_core, admin_posts, admin_sec, common, db, public, security
+from . import admin_core, admin_posts, admin_sec, common, db, geo, public, security
 from .config import CONFIG, DATA_DIR, DEV_MODE
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -141,6 +141,10 @@ class VisitGuardMiddleware:
                 )
                 if is_page_view:
                     db.bump_daily_counter(conn, day, 1)
+                try:
+                    geo.bump_for_logged_visit(conn, day, ip, bool(malicious))
+                except Exception:
+                    pass
                 conn.commit()
             # 3) 高危且开关开启 → 自动封禁
             if malicious and score >= 6 and common.get_setting("auto_block", "0") == "1":
@@ -207,6 +211,7 @@ def create_app() -> FastAPI:
     @app.on_event("startup")
     async def _startup() -> None:
         asyncio.create_task(_prune_loop())
+        asyncio.create_task(_geo_loop())
 
     @app.get("/{full_path:path}")
     async def spa(full_path: str, request: Request):
@@ -225,6 +230,17 @@ def _seed_from_config() -> None:
         common.set_setting("tg_chat_id", chat)
     if not common.get_setting("site_title"):
         common.set_setting("site_title", "我的博客")
+
+
+async def _geo_loop() -> None:
+    """每 2 分钟识别一批未出境查询过的 IP（结果缓存，同一 IP 只查一次）。"""
+    await asyncio.sleep(5)
+    while True:
+        try:
+            await asyncio.to_thread(geo.resolve_pending, 15)
+        except Exception:
+            pass
+        await asyncio.sleep(120)
 
 
 async def _prune_loop() -> None:

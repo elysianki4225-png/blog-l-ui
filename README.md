@@ -248,6 +248,7 @@ server/
   app/                # FastAPI 后端（public / admin_core / admin_posts / admin_sec）
   static/
     shared/           # M3 设计系统 CSS · 内联 SVG 图标库 · 安全 Markdown 渲染器
+                    # world.svg（Simplemaps CC BY 4.0，世界地图）· geo-names.js（国家/地区中文名与国旗 emoji）
     blog/             # 博客前台（UI + 逻辑）
     admin/            # 管理后台（UI + 逻辑）
 ```
