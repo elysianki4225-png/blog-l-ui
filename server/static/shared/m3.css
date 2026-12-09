@@ -280,6 +280,11 @@ table.data tbody tr:hover { background: color-mix(in srgb, var(--md-on-surface) 
 .stagger > *:nth-child(3) { animation-delay: .11s; } .stagger > *:nth-child(4) { animation-delay: .15s; }
 .stagger > *:nth-child(5) { animation-delay: .19s; } .stagger > *:nth-child(6) { animation-delay: .23s; }
 
+/* 全局：任何带 hidden 的元素必须真正隐藏。
+   否则像 .center-view{display:grid} 这样的类会盖过 UA 的 [hidden]{display:none}，
+   导致切视图时旧视图永远不消失（“后台一直卡在加载页”的真正根因）。 */
+[hidden] { display: none !important; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
