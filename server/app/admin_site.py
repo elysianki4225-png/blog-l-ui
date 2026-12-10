@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import socket
 import ssl
 import time
@@ -242,9 +243,41 @@ async def _check_through_caddy(host: str, domain: site_config.DomainConfig) -> d
         return {"name": "Caddy 路由", "ok": False, "detail": f"经 127.0.0.1:{port} 访问失败：{e}"}
 
 
+_CF_NETS = tuple(ipaddress.ip_network(n) for n in site_config.CF_IPV4 + site_config.CF_IPV6)
+
+
+async def _dns_uses_cloudflare(host: str) -> Optional[bool]:
+    """主机名当前解析结果是否落在 Cloudflare 的出口网段。None 表示解析失败。"""
+    if host in ("localhost",):
+        return False
+    try:
+        infos = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(None, socket.getaddrinfo, host, None),
+            timeout=6,
+        )
+    except Exception:
+        return None
+    found = False
+    for info in infos:
+        addr = str(info[4][0]).split("%")[0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        found = True
+        if any(ip in net for net in _CF_NETS):
+            return True
+    return False if found else None
+
+
 async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
     hint = ""
-    if domain.cf_proxy:
+    dns_cf = await _dns_uses_cloudflare(host)
+    # 公网测试要按「DNS 实际怎么走」选地址，不能只看面板里的灰云/橙云开关：
+    # 用户可能忘了打开小黄云开关，但 DNS 已经是橙云，这时去连 host:6666
+    # 实际连的是 Cloudflare 边缘的 6666（CF 不开放），必然失败。
+    proxied = bool(domain.cf_proxy or dns_cf)
+    if proxied:
         url = f"https://{host}/healthz"
         origin_port = domain.http_port if domain.tls_mode == "off" else domain.https_port
         default_port = 80 if domain.tls_mode == "off" else 443
@@ -267,11 +300,17 @@ async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
             detail += f"；Cloudflare 已代理（cf-ray {cf_ray or '有'}）"
         elif domain.cf_proxy:
             detail += "；⚠️ 没看到 Cloudflare 头，可能小黄云没开或 DNS 还没生效"
+        if dns_cf and not domain.cf_proxy:
+            detail += "；DNS 实际已指向 Cloudflare，但本站配置里小黄云开关是关的：测试已按 CF 公网地址访问，建议打开「套了小黄云」并保存"
+        elif dns_cf is False and domain.cf_proxy:
+            detail += "；⚠️ 面板勾了小黄云，但 DNS 现在没解析到 Cloudflare，先确认 DNS 是橙云"
         if r.status_code != 200:
             detail += hint
-        return {"name": "公网访问", "ok": r.status_code == 200, "detail": detail, "_via_cf": via_cf}
+        return {"name": "公网访问", "ok": r.status_code == 200, "detail": detail,
+                "_via_cf": via_cf, "_dns_cf": dns_cf, "_proxied": proxied}
     except Exception as e:
-        return {"name": "公网访问", "ok": False, "detail": f"{url} 打不开：{e}{hint}", "_via_cf": None}
+        return {"name": "公网访问", "ok": False, "detail": f"{url} 打不开：{e}{hint}",
+                "_via_cf": None, "_dns_cf": dns_cf, "_proxied": proxied}
 
 
 @router.post("/site/test")
@@ -341,13 +380,17 @@ async def test_site(payload: SitePayload, request: Request, only: Optional[str] 
     ])
     for (_key, label, domain), res in zip(domains, public_results):
         via_cf = res.pop("_via_cf", None)
+        dns_cf = res.pop("_dns_cf", None)
+        proxied = res.pop("_proxied", False)
         res["name"] = f"{label} 公网访问"
         checks.append(res)
-        if domain.cf_proxy:
+        if domain.cf_proxy or proxied:
             if via_cf:
-                checks.append({"name": f"{label} 小黄云代理", "ok": True,
-                               "detail": "响应里有 cf-ray，确认走 Cloudflare CDN；Caddy 已按 CF 段还原访客真实 IP"})
-            else:
+                detail = "响应里有 cf-ray，确认走 Cloudflare CDN；Caddy 已按 CF 段还原访客真实 IP"
+                if dns_cf and not domain.cf_proxy:
+                    detail += "；DNS 是橙云，但本站配置的小黄云开关是关的，建议打开后保存"
+                checks.append({"name": f"{label} 小黄云代理", "ok": True, "detail": detail})
+            elif domain.cf_proxy:
                 checks.append({"name": f"{label} 小黄云代理", "ok": False,
                                "detail": "没看到 cf-ray：确认 DNS 记录是橙云、Zone 没暂停、代理状态为 Proxied，并等几十秒 DNS 生效"})
 
