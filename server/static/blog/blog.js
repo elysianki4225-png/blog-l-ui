@@ -717,6 +717,7 @@ if (pageJump) {
   pageJump.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); jump(); } });
 }
 $('#backBtn').addEventListener('click', () => { location.hash = '#/'; });
+$('#backBtnBottom').addEventListener('click', () => { location.hash = '#/'; });
 window.addEventListener('hashchange', route);
 
 /* ---------- 启动 ---------- */
