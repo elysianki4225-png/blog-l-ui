@@ -574,8 +574,17 @@ function applyPreviewCss() {
   el.textContent = css ? '#editorPreview {\n' + css + '\n}' : '';
 }
 
+const PREVIEW_MAX_CHARS = 200000;
 function renderPreview() {
-  editorPreview.innerHTML = MyBlogMarkdown.renderMarkdown(editorBody.value || '');
+  const src = editorBody.value || '';
+  // 超大正文每次输入都全量重渲染会把编辑器卡住；超过阈值只显示提示，
+  // 保存后前台仍然完整渲染（阅读页另外做了屏幕外节点优化）。
+  if (src.length > PREVIEW_MAX_CHARS) {
+    editorPreview.innerHTML = `<div class="empty-state"><p>正文超过 ${fmtNum(PREVIEW_MAX_CHARS)} 字符，实时预览已暂停，避免编辑器卡顿。</p><p style="font-size:12px;margin-top:6px">保存后博客阅读页会完整显示。</p></div>`;
+    applyPreviewCss();
+    return;
+  }
+  editorPreview.innerHTML = MyBlogMarkdown.renderMarkdown(src);
   applyPreviewCss();
   if (MyBlogMarkdown.bindEmbeds) MyBlogMarkdown.bindEmbeds();
 }

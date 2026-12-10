@@ -123,6 +123,9 @@ function showView(view) { views.forEach((v) => { v.hidden = v !== view; }); }
 function animateReaderBody() {
   const body = $('#readerBody');
   if (!body) return;
+  // 超长文章直接跳过整块入场动画：几万个节点的 opacity / transform 动画
+  // 会把主线程和合成器一起拖慢，首屏反而不如直接显示。
+  if (body.childElementCount > 1200) return;
   body.classList.remove('reader-body-enter');
   void body.offsetWidth;
   body.classList.add('reader-body-enter');
