@@ -209,9 +209,23 @@ async def media_proxy(media_id: int, request: Request):
     return _range_response(cache_file, mime, request)
 
 
-DEFAULT_AUTHOR_NAME = "管理员"
-DEFAULT_AUTHOR_BIO = "写点东西，也拍点照片。"
+DEFAULT_AUTHOR_NAME = "晚风写信"
+DEFAULT_AUTHOR_BIO = "把日子写成一封长信，等风来替你翻页。"
 DEFAULT_AUTHOR_AVATAR = "/static/shared/avatar-placeholder.jpg"
+
+# 性别只用于博客上的可选展示；secret（保密）时不向前台返回任何标签。
+GENDER_LABELS = {
+    "secret": "保密",
+    "female": "女",
+    "male": "男",
+    "nonbinary": "非二元",
+    "other": "其他",
+}
+
+
+def normalize_gender(raw: str) -> str:
+    value = (raw or "").strip().lower()
+    return value if value in GENDER_LABELS else "secret"
 
 
 def _safe_avatar_url(url: str) -> bool:
@@ -250,13 +264,15 @@ def _safe_frame_css(raw: str) -> str:
 def get_author_profile() -> dict:
     """管理员资料：管理员在面板里设置；留空时回退到内置占位头像与默认文案。"""
     cfg = common.get_settings_dict([
-        "author_name", "author_bio", "author_avatar", "author_frame", "author_frame_css",
+        "author_name", "author_bio", "author_avatar", "author_gender",
+        "author_frame", "author_frame_css",
     ])
     name = (cfg["author_name"] or "").strip()
     bio = (cfg["author_bio"] or "").strip()
     avatar = (cfg["author_avatar"] or "").strip()
     if avatar and not _safe_avatar_url(avatar):
         avatar = ""
+    gender = normalize_gender(cfg["author_gender"])
     frame = _safe_frame_id(cfg["author_frame"])
     frame_css = _safe_frame_css(cfg["author_frame_css"])
     if frame == "custom" and not frame_css:
@@ -265,8 +281,18 @@ def get_author_profile() -> dict:
         "name": name or DEFAULT_AUTHOR_NAME,
         "bio": bio or DEFAULT_AUTHOR_BIO,
         "avatar": avatar or DEFAULT_AUTHOR_AVATAR,
+        "gender": "" if gender == "secret" else gender,
+        "gender_label": "" if gender == "secret" else GENDER_LABELS[gender],
         "frame": {"id": frame, "css": frame_css},
     }
+
+
+def get_announcement() -> dict:
+    """首页公告：只有开关打开且内容非空时才公开。"""
+    s = common.get_settings_dict(["announcement_enabled", "announcement_text"])
+    text = (s["announcement_text"] or "").strip()
+    enabled = s["announcement_enabled"] == "1" and bool(text)
+    return {"enabled": enabled, "text": text if enabled else ""}
 
 
 @router.get("/api/stats")
@@ -281,6 +307,7 @@ async def public_stats():
         "total_posts": posts["c"] if posts else 0,
         "site_title": get_site_title(),
         "author": get_author_profile(),
+        "announcement": get_announcement(),
     }
 
 
@@ -345,6 +372,7 @@ async def site_meta():
         "icp": get_icp(),
         "ads": get_ads(),
         "author": get_author_profile(),
+        "announcement": get_announcement(),
     }
 
 

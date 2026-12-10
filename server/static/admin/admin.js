@@ -348,7 +348,7 @@ const pageSubtitles = {
 };
 const paneSubtitles = {
   appearance: '头像、站点名称与主题外观',
-  site: '域名、端口与 TLS 证书',
+  site: '域名、公告、端口与 TLS 证书',
   ads: '广告位与 ICP 备案信息',
   security: '登录验证、会话与审计日志',
   storage: 'Telegram 媒体存储、备份与迁移',
@@ -1644,6 +1644,9 @@ async function loadSettings() {
     if ($('#archiveIntervalHours')) $('#archiveIntervalHours').value = s.archive_interval_hours || 24;
     if ($('#maintenanceEnabled')) $('#maintenanceEnabled').checked = !!s.maintenance_enabled;
     if ($('#maintenanceMessage')) $('#maintenanceMessage').value = s.maintenance_message || '';
+    if ($('#announcementEnabled')) $('#announcementEnabled').checked = !!s.announcement_enabled;
+    if ($('#announcementText')) $('#announcementText').value = s.announcement_text || '';
+    updateAnnouncementCount();
     maintenanceState.enabled = !!s.maintenance_enabled;
     visitsRetentionHours = Number(s.log_retention_hours) || 48;
     applyRetentionLabels(visitsRetentionHours);
@@ -1994,6 +1997,10 @@ let profileAvatarUrl = '';
 function applyProfileForm(s) {
   profileAvatarUrl = (s && s.author_avatar) || '';
   $('#profileName').value = (s && s.author_name) || '';
+  if ($('#profileGender')) {
+    const g = (s && s.author_gender) || 'secret';
+    $('#profileGender').value = ['secret', 'female', 'male', 'nonbinary', 'other'].includes(g) ? g : 'secret';
+  }
   $('#profileBio').value = (s && s.author_bio) || '';
   profileFrame = (s && s.author_frame) || 'none';
   profileFrameCss = (s && s.author_frame_css) || '';
@@ -2149,6 +2156,7 @@ $('#profileAvatarReset').addEventListener('click', async () => {
     await api('/api/admin/settings', { method: 'PUT', body: { author_avatar: '' } });
     applyProfileForm({
       author_avatar: '', author_name: $('#profileName').value, author_bio: $('#profileBio').value,
+      author_gender: $('#profileGender')?.value || 'secret',
       author_frame: profileFrame, author_frame_css: profileFrameCss,
     });
     snack('已恢复内置占位头像');
@@ -2167,6 +2175,7 @@ $('#profileSaveBtn').addEventListener('click', async () => {
       body: {
         author_name: $('#profileName').value.trim(),
         author_bio: $('#profileBio').value.trim(),
+        author_gender: $('#profileGender')?.value || 'secret',
         author_frame: profileFrame,
         author_frame_css: css,
       },
@@ -2846,6 +2855,44 @@ async function saveMaintenance() {
   if (btn) btn.disabled = false;
 }
 $('#maintenanceSaveBtn')?.addEventListener('click', saveMaintenance);
+
+function updateAnnouncementCount() {
+  const el = $('#announcementCount');
+  const ta = $('#announcementText');
+  if (el && ta) el.textContent = `${(ta.value || '').length} / 200`;
+}
+if ($('#announcementText')) $('#announcementText').addEventListener('input', updateAnnouncementCount);
+
+async function saveAnnouncement() {
+  const btn = $('#announcementSaveBtn');
+  const hint = $('#announcementHint');
+  const enabledEl = $('#announcementEnabled');
+  const textEl = $('#announcementText');
+  if (!btn || !enabledEl || !textEl) return;
+  const enabled = !!enabledEl.checked;
+  const text = (textEl.value || '').trim();
+  const done = setButtonBusy(btn, '保存中…');
+  try {
+    if (enabled && !text) {
+      snack('先写一句公告内容，再打开公开开关');
+      textEl.focus();
+      return;
+    }
+    await api('/api/admin/settings', {
+      method: 'PUT',
+      body: { verify: false, announcement_enabled: enabled, announcement_text: text },
+    });
+    if (hint) {
+      hint.textContent = enabled ? '已公开，访客刷新首页即可看到' : '已关闭，访客首页不再显示';
+      hint.style.color = '';
+    }
+    snack(enabled ? '公告已公开' : '公告已关闭');
+  } catch (e) {
+    if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+    snack(e.message);
+  } finally { done(); }
+}
+$('#announcementSaveBtn')?.addEventListener('click', saveAnnouncement);
 
 async function saveIcp() {
   const btn = $('#icpSaveBtn');

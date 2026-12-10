@@ -19,10 +19,13 @@ const state = {
   searchTimer: null,
   currentSlug: null,
   siteTitle: '我的博客',
-  authorName: '管理员',
+  authorName: '晚风写信',
 };
 
-const DEFAULT_BIO = '写点东西，也拍点照片。';
+const DEFAULT_NAME = '晚风写信';
+const DEFAULT_BIO = '把日子写成一封长信，等风来替你翻页。';
+let announcementDismissed = false;
+let announcementSeen = '';
 const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
 
 /* 前台部署到 Cloudflare Pages 等静态托管时，index.html 会用
@@ -145,12 +148,19 @@ function applySiteInfo(s) {
     setAllText('[data-site-name]', s.site_title);
   }
   const author = s.author || {};
-  state.authorName = (author.name || '管理员').trim() || '管理员';
+  state.authorName = (author.name || DEFAULT_NAME).trim() || DEFAULT_NAME;
   const bio = (author.bio || '').trim() || DEFAULT_BIO;
   setText('authorName', state.authorName);
   setText('authorBio', bio);
   setText('aboutName', state.authorName);
   setText('aboutBio', bio);
+  const gender = (author.gender_label || '').trim();
+  ['authorGender', 'aboutGender'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = gender;
+    el.hidden = !gender;
+  });
   const avatarRaw = (author.avatar || '').trim() || DEFAULT_AVATAR;
   // 静态托管（Cloudflare Pages）时，头像在后端 /media，必须换成 API 地址
   const mediaMatch = avatarRaw.match(/^\/media\/(\d+)(?:[?#].*)?$/);
@@ -164,6 +174,67 @@ function applySiteInfo(s) {
       img.src = avatar;
     }
   });
+  applyAnnouncement(s.announcement);
+}
+
+/* 首页公告：管理员在后台开关；关闭时不往页面里放任何节点。
+   SSR 开启时服务端已经渲染好公告条，这里复用并补上关闭事件；
+   静态托管（没有 SSR）时按接口返回值现建。 */
+let announcementBox = null;
+
+function ensureAnnouncementBox() {
+  if (!announcementBox || !document.documentElement.contains(announcementBox)) {
+    announcementBox = $('#announcement');
+  }
+  if (!announcementBox) {
+    const home = $('#viewHome');
+    if (!home) return null;
+    const box = document.createElement('div');
+    box.className = 'announcement glass';
+    box.id = 'announcement';
+    box.setAttribute('role', 'status');
+    box.setAttribute('aria-label', '站点公告');
+    box.innerHTML = `
+      <span class="announcement-icon" data-icon="megaphone"></span>
+      <div class="announcement-body">
+        <b class="announcement-label">公告</b>
+        <p class="announcement-text" id="announcementText"></p>
+      </div>
+      <button type="button" class="icon-btn small announcement-close" id="announcementClose" aria-label="关闭公告"><span data-icon="close" data-icon-class="sm"></span></button>`;
+    const search = home.querySelector('.search-wrap');
+    home.insertBefore(box, search || home.firstElementChild);
+    announcementBox = box;
+    if (window.hydrateIcons) hydrateIcons(box);
+  }
+  const close = announcementBox.querySelector('#announcementClose');
+  if (close && close.dataset.bound !== '1') {
+    close.dataset.bound = '1';
+    close.addEventListener('click', () => {
+      announcementDismissed = true;
+      if (announcementBox) announcementBox.hidden = true;
+    });
+  }
+  return { box: announcementBox, textEl: $('#announcementText') };
+}
+
+function applyAnnouncement(a) {
+  const text = a && a.enabled ? String(a.text || '').trim() : '';
+  if (!text) {
+    if (announcementBox) { announcementBox.remove(); announcementBox = null; }
+    const leftover = $('#announcement');
+    if (leftover) leftover.remove();
+    announcementSeen = '';
+    announcementDismissed = false;
+    return;
+  }
+  if (text !== announcementSeen) {
+    announcementSeen = text;
+    announcementDismissed = false;
+  }
+  const parts = ensureAnnouncementBox();
+  if (!parts || !parts.textEl) return;
+  parts.textEl.textContent = text;
+  parts.box.hidden = announcementDismissed;
 }
 let statsAt = 0;
 let statsPending = null;
@@ -218,7 +289,7 @@ function renderList(data) {
   if (!data.items.length) {
     const filtered = state.q || state.tag;
     const title = state.q ? '没有找到相关文章' : state.tag ? `「${esc(state.tag)}」下还没有文章` : '还没有发布文章';
-    const desc = state.q ? '换个关键词试试，标题、正文和标签都能搜' : state.tag ? '换一个标签，或者看看全部文章' : '管理员还在写第一篇';
+    const desc = state.q ? '换个关键词试试，标题、正文和标签都能搜' : state.tag ? '换一个标签，或者看看全部文章' : '第一篇文章还在路上';
     grid.innerHTML = `<div class="empty-state">${icon(state.q ? 'search' : state.tag ? 'tag' : 'inbox', 'lg')}
       <h3>${title}</h3>
       <p>${desc}</p>
@@ -778,13 +849,8 @@ document.addEventListener('visibilitychange', () => {
 /* ---------- 备案信息 / 广告 / 广告拦截检测 ---------- */
 const siteBoot = window.__SITE_BOOT__ || null;
 if (siteBoot) {
-  // 服务端已经把资料渲染进 HTML；这里只同步状态，避免二次请求前的空档
-  if (siteBoot.site_title) state.siteTitle = siteBoot.site_title;
-  if (siteBoot.author) {
-    const a = siteBoot.author;
-    if (a.name) state.authorName = a.name;
-    if (window.AvatarFrame) AvatarFrame.applyAll(document, a.frame || 'none');
-  }
+  // 服务端已经把资料渲染进 HTML；这里同步状态并立刻显示公告，避免首屏空档
+  applySiteInfo(siteBoot);
 }
 
 let adsScriptLoaded = false;
@@ -1013,6 +1079,7 @@ async function loadSiteMeta() {
     if (!meta) return;
     if (meta.icp) applyIcp(meta.icp);
     if (meta.ads) applyAds(meta.ads);
+    if (meta.author || meta.announcement) applySiteInfo(meta);
   } catch (e) { /* 拿不到配置不影响阅读 */ }
 }
 

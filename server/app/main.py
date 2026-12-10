@@ -901,17 +901,45 @@ def render_blog_index() -> HTMLResponse:
     profile = public.get_author_profile()
     icp = public.get_icp()
     title = public.get_site_title()
-    name = _html.escape((profile.get("name") or "管理员").strip() or "管理员")
+    name_plain = (profile.get("name") or public.DEFAULT_AUTHOR_NAME).strip() or public.DEFAULT_AUTHOR_NAME
+    name = _html.escape(name_plain)
     bio = _html.escape(profile.get("bio") or "")
-    avatar = _html.escape(profile.get("avatar") or "/static/shared/avatar-placeholder.jpg")
+    avatar = _html.escape(profile.get("avatar") or public.DEFAULT_AUTHOR_AVATAR)
+    gender_label = _html.escape((profile.get("gender_label") or "").strip())
+    announcement = public.get_announcement()
+    announcement_text = _html.escape(announcement["text"]) if announcement["enabled"] else ""
     frame = profile.get("frame") or {}
     frame_id = _html.escape(str(frame.get("id") or "none"))
     frame_css = frame.get("css") or ""
     page = tpl
     page = page.replace("<title>我的博客</title>", f"<title>{_html.escape(title)}</title>", 1)
     page = page.replace("data-site-name>我的博客<", f"data-site-name>{_html.escape(title)}<")
-    page = page.replace('id="authorName">管理员<', f'id="authorName">{name}<')
-    page = page.replace('id="aboutName">管理员<', f'id="aboutName">{name}<')
+    page = re.sub(r'(id="authorName">)[^<]*(<)', lambda m, b=name: m.group(1) + b + m.group(2), page, count=1)
+    page = re.sub(r'(id="aboutName">)[^<]*(<)', lambda m, b=name: m.group(1) + b + m.group(2), page, count=1)
+    # 性别与公告也直接渲染进首屏：JS 只负责后续刷新，不会先藏后显示
+    gender_attr = " hidden" if not gender_label else ""
+    page = page.replace(
+        '<span class="profile-gender" id="authorGender" hidden></span>',
+        f'<span class="profile-gender" id="authorGender"{gender_attr}>{gender_label}</span>',
+    )
+    page = page.replace(
+        '<span class="profile-gender about-gender" id="aboutGender" hidden></span>',
+        f'<span class="profile-gender about-gender" id="aboutGender"{gender_attr}>{gender_label}</span>',
+    )
+    if announcement["enabled"]:
+        announcement_html = (
+            '<div class="announcement glass" id="announcement" role="status" aria-label="站点公告">'
+            '<span class="announcement-icon" data-icon="megaphone"></span>'
+            '<div class="announcement-body"><b class="announcement-label">公告</b>'
+            f'<p class="announcement-text" id="announcementText">{announcement_text}</p></div>'
+            '<button type="button" class="icon-btn small announcement-close" id="announcementClose" aria-label="关闭公告">'
+            '<span data-icon="close" data-icon-class="sm"></span></button></div>'
+        )
+        page = page.replace(
+            '      <div class="search-wrap">',
+            '      ' + announcement_html + '\n\n      <div class="search-wrap">',
+            1,
+        )
     # 简介不再写死文案比较（改一次模板就失效），按 id 直接替换标签里的内容
     for el_id in ("authorBio", "aboutBio"):
         page = re.sub(rf'(id="{el_id}">)[^<]*(<)', lambda m, b=bio: m.group(1) + b + m.group(2), page, count=1)
@@ -924,6 +952,7 @@ def render_blog_index() -> HTMLResponse:
         "site_title": title,
         "author": profile,
         "icp": icp,
+        "announcement": announcement,
     }
     boot_json = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
     extra += f'<script>window.__SITE_BOOT__ = {boot_json};</script>'

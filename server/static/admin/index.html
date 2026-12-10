@@ -607,8 +607,8 @@
           </div>
 
           <div class="card panel" data-pane="appearance" id="profileCard">
-            <h2><span data-icon="user" data-icon-class="sm"></span>管理员信息</h2>
-            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">显示在博客首页侧边栏（手机端顶部）。不填头像时自动使用内置的插画占位头像。</p>
+            <h2><span data-icon="user" data-icon-class="sm"></span>个人资料</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">显示在博客首页侧边栏（手机端顶部）。不填头像时使用灰白默认头像；不填名字和简介时使用默认昵称与那句关于博客的话。</p>
             <div class="profile-editor">
               <div class="profile-avatar-col">
                 <div class="profile-avatar-wrap avatar-frame-host" id="profileAvatarWrap" data-avatar-frame="none">
@@ -625,11 +625,24 @@
               <div class="profile-fields">
                 <div class="field">
                   <label for="profileName">名字 / 昵称</label>
-                  <div class="field-box"><input id="profileName" type="text" maxlength="40" placeholder="管理员" autocomplete="nickname"></div>
+                  <div class="field-box"><input id="profileName" type="text" maxlength="40" placeholder="晚风写信" autocomplete="nickname"></div>
+                </div>
+                <div class="field">
+                  <label for="profileGender">性别</label>
+                  <div class="field-box">
+                    <select id="profileGender">
+                      <option value="secret">保密（博客不显示）</option>
+                      <option value="female">女</option>
+                      <option value="male">男</option>
+                      <option value="nonbinary">非二元</option>
+                      <option value="other">其他</option>
+                    </select>
+                  </div>
+                  <span class="field-hint">选「保密」时，博客侧边栏和关于页都不会显示性别；随时可以改。</span>
                 </div>
                 <div class="field">
                   <label for="profileBio">个人简介</label>
-                  <div class="field-box"><textarea id="profileBio" rows="3" maxlength="300" placeholder="一句话介绍自己，会显示在博客侧边栏…"></textarea></div>
+                  <div class="field-box"><textarea id="profileBio" rows="3" maxlength="300" placeholder="把日子写成一封长信，等风来替你翻页。"></textarea></div>
                   <span class="field-hint" id="profileBioCount">0 / 300</span>
                 </div>
                 <div class="editor-actions" style="margin-top:0">
@@ -1086,6 +1099,26 @@
             </div>
           </div>
 
+          <div class="card panel" data-pane="site" id="announcementCard">
+            <h2><span data-icon="megaphone" data-icon-class="sm"></span>站点公告</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
+              打开后，公告会显示在博客首页的文章列表上方；关闭后访客看不到，但公告内容会保留，下次打开不用重写。
+            </p>
+            <div class="setting-row">
+              <div class="lbl"><b>公开显示公告</b><span>只影响博客前台，不会弹窗，也不打扰阅读</span></div>
+              <label class="switch"><input type="checkbox" id="announcementEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="field" style="margin-top:12px">
+              <label for="announcementText">公告内容</label>
+              <div class="field-box"><textarea id="announcementText" rows="3" maxlength="200" placeholder="想对来访的人说点什么…"></textarea></div>
+              <span class="field-hint" id="announcementCount">0 / 200</span>
+            </div>
+            <div class="editor-actions" style="margin-top:12px">
+              <button class="btn btn-filled" id="announcementSaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存公告</button>
+              <span class="field-hint" id="announcementHint" style="margin:0"></span>
+            </div>
+          </div>
+
           <div class="card panel" data-pane="security" id="tsCard">
             <h2><span data-icon="shield" data-icon-class="sm"></span>人机验证与风控</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:14px">
@@ -1229,7 +1262,7 @@
             <div class="reset-options" role="radiogroup" aria-label="恢复范围">
               <label class="reset-option">
                 <input type="radio" name="resetScope" value="appearance" checked>
-                <span class="reset-option-body"><b>外观与资料</b><small>站点名 / 管理员资料 / 头像框</small></span>
+                <span class="reset-option-body"><b>外观与资料</b><small>站点名 / 公告 / 个人资料 / 头像框</small></span>
               </label>
               <label class="reset-option">
                 <input type="radio" name="resetScope" value="security">

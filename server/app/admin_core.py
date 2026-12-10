@@ -8,7 +8,7 @@ from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFil
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import ads, archive_sync, common, cors, db, security, site_guard, turnstile
+from . import ads, archive_sync, common, cors, db, public, security, site_guard, turnstile
 from .config import CONFIG
 from .telegram import TelegramClient, TelegramError
 
@@ -335,6 +335,7 @@ class SettingsPayload(BaseModel):
     author_name: Optional[str] = None
     author_bio: Optional[str] = None
     author_avatar: Optional[str] = None
+    author_gender: Optional[str] = None
     author_frame: Optional[str] = None
     author_frame_css: Optional[str] = None
     turnstile_enabled: Optional[bool] = None
@@ -352,6 +353,9 @@ class SettingsPayload(BaseModel):
     # ---- 备案信息（中国大陆部署时显示在页脚） ----
     icp_enabled: Optional[bool] = None
     icp_number: Optional[str] = None
+    # ---- 首页公告 ----
+    announcement_enabled: Optional[bool] = None
+    announcement_text: Optional[str] = None
     # ---- 博客广告 ----
     ads_enabled: Optional[bool] = None
     ads_slot_top: Optional[str] = None     # 首页列表顶部（自定义 HTML / 第三方广告位代码）
@@ -381,13 +385,14 @@ async def get_settings(request: Request):
     s = common.get_settings_dict([
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
         "site_title", "setup_done", "media_storage",
-        "author_name", "author_bio", "author_avatar",
+        "author_name", "author_bio", "author_avatar", "author_gender",
         "author_frame", "author_frame_css",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_secret", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
         "tg_backup_file_id", "tg_backup_at", "tg_backup_name",
         "icp_enabled", "icp_number",
+        "announcement_enabled", "announcement_text",
         "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
         "ads_home", "ads_post", "ads_rotate_seconds",
         "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
@@ -406,6 +411,7 @@ async def get_settings(request: Request):
         "author_name": s["author_name"] or "",
         "author_bio": s["author_bio"] or "",
         "author_avatar": s["author_avatar"] or "",
+        "author_gender": public.normalize_gender(s["author_gender"]),
         "author_frame": s["author_frame"] or "none",
         "author_frame_css": s["author_frame_css"] or "",
         "turnstile_enabled": s["turnstile_enabled"] == "1",
@@ -425,6 +431,8 @@ async def get_settings(request: Request):
         "media_storage": s["media_storage"] or "auto",
         "icp_enabled": s["icp_enabled"] == "1",
         "icp_number": s["icp_number"] or "",
+        "announcement_enabled": s["announcement_enabled"] == "1",
+        "announcement_text": s["announcement_text"] or "",
         "ads_enabled": s["ads_enabled"] == "1",
         "ads_slot_top": s["ads_slot_top"] or "",
         "ads_slot_post": s["ads_slot_post"] or "",
@@ -483,6 +491,11 @@ async def put_settings(payload: SettingsPayload, request: Request):
         common.set_setting("author_name", payload.author_name.strip()[:40])
     if payload.author_bio is not None:
         common.set_setting("author_bio", payload.author_bio.strip()[:300])
+    if payload.author_gender is not None:
+        gender = payload.author_gender.strip().lower()
+        if gender not in public.GENDER_LABELS:
+            raise HTTPException(status_code=400, detail="性别选项无效")
+        common.set_setting("author_gender", gender)
     if payload.author_avatar is not None:
         url = payload.author_avatar.strip()[:500]
         if url and not _safe_avatar_url(url):
@@ -544,6 +557,18 @@ async def put_settings(payload: SettingsPayload, request: Request):
         common.set_setting("icp_number", number)
     if payload.icp_enabled is not None:
         common.set_setting("icp_enabled", "1" if payload.icp_enabled else "0")
+    # ---- 首页公告 ----
+    announcement_text = None
+    if payload.announcement_text is not None:
+        announcement_text = payload.announcement_text.strip()[:200]
+    if payload.announcement_enabled:
+        current_text = announcement_text if announcement_text is not None else common.get_setting("announcement_text", "")
+        if not (current_text or "").strip():
+            raise HTTPException(status_code=400, detail="请先填写公告内容，再打开公开开关")
+    if announcement_text is not None:
+        common.set_setting("announcement_text", announcement_text)
+    if payload.announcement_enabled is not None:
+        common.set_setting("announcement_enabled", "1" if payload.announcement_enabled else "0")
     # ---- 博客广告 ----
     # 先全部校验，再一起写入：避免首页存成功、文章页报错留下半套配置。
     # 图片存在性在同一个连接里查，最多 16 次查询，不反复开关数据库。
@@ -666,7 +691,9 @@ async def test_telegram(request: Request):
 def build_backup_payload() -> bytes:
     """导出全站数据（文章 / 媒体索引 / 站点设置 / 统计 / 封禁），不含任何密码与 Token。"""
     safe_settings = [
-        "site_title", "author_name", "author_bio", "author_avatar", "author_frame", "author_frame_css",
+        "site_title", "author_name", "author_bio", "author_avatar", "author_gender",
+        "author_frame", "author_frame_css",
+        "announcement_enabled", "announcement_text",
         "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_login_threshold", "turnstile_pass_minutes",
@@ -880,7 +907,9 @@ def restore_from_bundle(raw: bytes) -> dict:
 # 刻意不含：管理员密码、Telegram Token / Chat ID、Turnstile Secret、代理地址（里面可能带密码）、
 # 以及博客域名 / 端口（每台机器不同，改了会打不开站点）。
 SETTINGS_EXPORT_KEYS = [
-    "site_title", "author_name", "author_bio", "author_avatar", "author_frame", "author_frame_css",
+    "site_title", "author_name", "author_bio", "author_avatar", "author_gender",
+    "author_frame", "author_frame_css",
+    "announcement_enabled", "announcement_text",
     "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
     "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
     "turnstile_site_key", "turnstile_login_threshold", "turnstile_pass_minutes",
@@ -897,7 +926,7 @@ _SETTINGS_SWITCHES = {
     "auto_backup", "auto_block", "turnstile_enabled", "turnstile_login",
     "turnstile_blog_gate", "turnstile_api_guard", "risk_scan_block", "risk_preview_block",
     "xray_autostart", "icp_enabled", "ads_enabled", "adblock_block", "cors_enabled",
-    "antiscrape_enabled", "archive_enabled", "maintenance_enabled",
+    "antiscrape_enabled", "archive_enabled", "maintenance_enabled", "announcement_enabled",
 }
 
 
@@ -988,6 +1017,11 @@ def _sanitize_setting(key: str, value) -> str:
         raw = raw[:40]
     elif key == "author_bio":
         raw = raw[:300]
+    elif key == "author_gender":
+        if raw not in public.GENDER_LABELS:
+            raise ValueError("性别选项无效")
+    elif key == "announcement_text":
+        raw = raw[:200]
     return raw
 
 
@@ -1137,7 +1171,8 @@ async def import_from_telegram(request: Request, confirm: int = 0):
 # ---------- 恢复默认设置 ----------
 RESET_GROUPS = {
     "appearance": [
-        "site_title", "author_name", "author_bio", "author_avatar", "author_frame", "author_frame_css",
+        "site_title", "author_name", "author_bio", "author_avatar", "author_gender",
+        "author_frame", "author_frame_css", "announcement_enabled", "announcement_text",
     ],
     "security": [
         "turnstile_enabled", "turnstile_site_key", "turnstile_secret", "turnstile_login",
