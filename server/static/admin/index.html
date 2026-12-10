@@ -1384,6 +1384,16 @@
 </div>
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
 
+<!-- 上传进度（头像 / 封面 / 文章图片视频 / 媒体库共用） -->
+<div class="upload-progress" id="uploadProgress" role="status" aria-live="polite" hidden>
+  <div class="upload-progress-head">
+    <span class="upload-progress-name" id="uploadProgressName">正在上传…</span>
+    <b class="upload-progress-pct" id="uploadProgressPct">0%</b>
+  </div>
+  <div class="upload-progress-track"><div class="upload-progress-bar" id="uploadProgressBar" style="width:0%"></div></div>
+  <div class="upload-progress-hint" id="uploadProgressHint"></div>
+</div>
+
 <!-- 封面选择器 -->
 <div class="picker-scrim" id="coverPicker" hidden>
   <div class="picker-card" role="dialog" aria-modal="true" aria-label="选择图片">
