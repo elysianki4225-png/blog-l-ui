@@ -275,27 +275,39 @@ async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
 
 
 @router.post("/site/test")
-async def test_site(payload: SitePayload, request: Request):
-    """按当前表单（未保存也可以）分别检查两个域名的 DNS、TLS、Caddy 路由和公网访问。"""
+async def test_site(payload: SitePayload, request: Request, only: Optional[str] = None):
+    """按当前表单（未保存也可以）检查 DNS、TLS、Caddy 路由和公网访问。
+
+    only=blog / admin 时只测指定入口；不传就两个都测。两个域名的故障、代理状态
+    可以分开看，避免一个域名没配好把另一个的测试也拖成红色。
+    """
     common.require_cap(request, "site")
     cfg = _from_payload(payload)
     errors = site_config.validate(cfg)
     if errors:
         return {"ok": False, "checks": [{"name": "配置校验", "ok": False, "detail": "；".join(errors)}], "summary": "配置有问题，先改好再测"}
 
+    all_domains = cfg.domains()
+    if only:
+        if only not in {key for key, _label, _domain in all_domains}:
+            raise HTTPException(status_code=400, detail="只能测试 blog 或 admin 其中一个入口")
+        domains = [(key, label, domain) for key, label, domain in all_domains if key == only]
+    else:
+        domains = all_domains
+
     checks: list[dict] = []
     loop = asyncio.get_running_loop()
 
-    # DNS 两个域名并行查，避免一个慢把总时间拖到 30 秒以上
-    dns_results = await asyncio.gather(*[_check_dns(domain.host) for _key, _label, domain in cfg.domains()])
-    for (_key, label, _domain), res in zip(cfg.domains(), dns_results):
+    # DNS 并行查，避免一个慢把总时间拖到 30 秒以上
+    dns_results = await asyncio.gather(*[_check_dns(domain.host) for _key, _label, domain in domains])
+    for (_key, label, _domain), res in zip(domains, dns_results):
         res["name"] = f"{label} DNS"
         checks.append(res)
 
     checks.append(await _check_origin(cfg.app_port))
 
     tls_jobs = []
-    for _key, label, domain in cfg.domains():
+    for _key, label, domain in domains:
         if domain.tls_mode == "off":
             checks.append({"name": f"{label} TLS 证书", "ok": True, "detail": "当前是 HTTP 模式（配合 Cloudflare Flexible），不需要源站证书"})
         else:
@@ -307,7 +319,7 @@ async def test_site(payload: SitePayload, request: Request):
         res["name"] = f"{label} TLS 证书"
         checks.append(res)
 
-    if any(domain.tls_mode == "origin" for _key, _label, domain in cfg.domains()):
+    if any(domain.tls_mode == "origin" for _key, _label, domain in domains):
         info = site_config.origin_cert_info()
         checks.append({
             "name": "源站证书",
@@ -318,16 +330,16 @@ async def test_site(payload: SitePayload, request: Request):
         })
 
     caddy_results = await asyncio.gather(*[
-        _check_through_caddy(domain.host, domain) for _key, _label, domain in cfg.domains()
+        _check_through_caddy(domain.host, domain) for _key, _label, domain in domains
     ])
-    for (_key, label, _domain), res in zip(cfg.domains(), caddy_results):
+    for (_key, label, _domain), res in zip(domains, caddy_results):
         res["name"] = f"{label} Caddy 路由"
         checks.append(res)
 
     public_results = await asyncio.gather(*[
-        _check_public(domain.host, domain) for _key, _label, domain in cfg.domains()
+        _check_public(domain.host, domain) for _key, _label, domain in domains
     ])
-    for (_key, label, domain), res in zip(cfg.domains(), public_results):
+    for (_key, label, domain), res in zip(domains, public_results):
         via_cf = res.pop("_via_cf", None)
         res["name"] = f"{label} 公网访问"
         checks.append(res)
@@ -341,7 +353,10 @@ async def test_site(payload: SitePayload, request: Request):
 
     failed = [c for c in checks if not c["ok"]]
     summary = "全部通过" if not failed else f"{len(failed)} 项没通过：" + "、".join(c["name"] for c in failed)
-    return {"ok": not failed, "checks": checks, "summary": summary, "tested_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    return {"ok": not failed, "checks": checks, "summary": summary,
+            "keys": [key for key, _label, _domain in domains],
+            "tested_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+
 
 @router.get("/site/frontend/info")
 async def frontend_info(request: Request):

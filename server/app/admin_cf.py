@@ -44,11 +44,6 @@ def _token() -> str:
     return (common.get_setting("cf_api_token", "") or "").strip()
 
 
-def _hosts() -> list[str]:
-    cfg = site_config.load()
-    return [domain.host for _key, _label, domain in cfg.domains()]
-
-
 def _configured_hosts(cfg: site_config.SiteConfig) -> dict[str, str]:
     return {domain.host: key for key, _label, domain in cfg.domains() if domain.host}
 
@@ -119,14 +114,23 @@ def _bind_specs(payload: BindPayload, cfg: site_config.SiteConfig) -> list[dict]
 
 
 @router.get("/cf/status")
-async def cf_status(request: Request):
+async def cf_status(request: Request, key: Optional[str] = None):
+    """Cloudflare 状态；key=blog / admin 时只探测指定入口，避免一个域名慢把另一个拖住。"""
     common.require_cap(request, "site")
     cfg = site_config.load()
+    all_domains = list(cfg.domains())
+    if key:
+        if key not in {item[0] for item in all_domains}:
+            raise HTTPException(status_code=400, detail="只能检测 blog 或 admin 其中一个入口")
+        probe_domains = [item for item in all_domains if item[0] == key]
+    else:
+        probe_domains = all_domains
     token = _token()
-    data = await cloudflare.status(_hosts(), token)
+    data = await cloudflare.status([domain.host for _key, _label, domain in probe_domains if domain.host], token)
+    data["scope"] = [item[0] for item in probe_domains]
     data["domains"] = [
         {
-            "key": key,
+            "key": k,
             "label": label,
             "host": domain.host,
             "cf_proxy": domain.cf_proxy,
@@ -134,7 +138,7 @@ async def cf_status(request: Request):
             "cf_ssl_mode": domain.cf_ssl_mode,
             "cf_always_https": domain.cf_always_https,
         }
-        for key, label, domain in cfg.domains()
+        for k, label, domain in cfg.domains()
     ]
     data["conflicts"] = _zone_conflicts(cfg, data.get("hosts") or [])
     data["site"] = {

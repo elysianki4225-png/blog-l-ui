@@ -144,6 +144,34 @@ function showInfoDialog(title, bodyHTML = '') {
 dialogScrim.addEventListener('click', (e) => { if (e.target === dialogScrim) closeDialog(null); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && dialogScrim.classList.contains('open')) closeDialog(null); });
 
+/* 站内单选弹层：不用浏览器原生 select / option 列表，手机和桌面都是同一套 UI */
+function optionPickerDialog({ title, options, value, onPick, note = '' }) {
+  const items = (options || []).map((o) => {
+    const selected = String(o.value) === String(value);
+    return `<button class="option-picker-item" type="button" role="option" aria-selected="${selected}" data-value="${esc(o.value)}">
+      <span class="option-picker-main"><b>${esc(o.label)}</b>${o.hint ? `<small>${esc(o.hint)}</small>` : ''}</span>
+      <span class="option-radio" aria-hidden="true"></span>
+    </button>`;
+  }).join('');
+  const box = openDialog(`
+    <h2>${esc(title)}</h2>
+    ${note ? `<p class="option-picker-note">${esc(note)}</p>` : ''}
+    <div class="option-picker" role="listbox" aria-label="${esc(title)}">${items}</div>
+    <div class="dialog-actions">
+      <button class="btn btn-text" data-dialog-cancel>取消</button>
+    </div>`);
+  box.querySelectorAll('.option-picker-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const picked = btn.dataset.value;
+      closeDialog(picked);
+      if (onPick) onPick(picked);
+    });
+  });
+  box.querySelector('[data-dialog-cancel]').addEventListener('click', () => closeDialog(null));
+  const focusTarget = box.querySelector('.option-picker-item[aria-selected="true"]') || box.querySelector('.option-picker-item');
+  if (focusTarget) focusTarget.focus();
+}
+
 function showPasswordsDialog(title, entries) {
   // entries: [{username, password}] —— 仅展示一次
   const lines = entries.map(e => `${e.username}  →  ${e.password}`).join('\n');
@@ -665,6 +693,43 @@ if (tagSuggest) {
 }
 
 /* ---------- 给 AI 的提示词 ---------- */
+const AI_KIND_OPTIONS = [
+  { value: '教程', label: '教程 / 怎么做' },
+  { value: '经验分享', label: '经验分享' },
+  { value: '评测对比', label: '评测 / 对比' },
+  { value: '清单合集', label: '清单 / 合集' },
+  { value: '随笔', label: '随笔 / 观点' },
+];
+const AI_LENGTH_OPTIONS = [
+  { value: '600', label: '短（约 600 字）' },
+  { value: '1200', label: '中（约 1200 字）' },
+  { value: '2000', label: '长（约 2000 字）' },
+];
+
+function bindAiPicker(buttonId, inputId, valueId, title, options) {
+  const btn = $('#' + buttonId);
+  const input = $('#' + inputId);
+  const valueEl = $('#' + valueId);
+  if (!btn || !input || !valueEl) return;
+  const sync = () => {
+    const hit = options.find((o) => String(o.value) === String(input.value));
+    valueEl.textContent = hit ? hit.label : (options[0] ? options[0].label : '');
+  };
+  sync();
+  btn.addEventListener('click', () => {
+    optionPickerDialog({
+      title,
+      options,
+      value: input.value,
+      onPick: (picked) => {
+        input.value = picked;
+        sync();
+        refreshAiPrompt();
+      },
+    });
+  });
+}
+
 function buildAiPrompt() {
   const title = (editorTitle.value || '').trim();
   const kind = $('#aiKind') ? $('#aiKind').value : '教程';
@@ -704,10 +769,10 @@ if ($('#aiPrompt')) {
     refreshAiPrompt();
     $('#aiHelper')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
-  ['aiKind', 'aiLength', 'aiAudience'].forEach((id) => {
-    const el = $('#' + id);
-    if (el) el.addEventListener('input', refreshAiPrompt);
-  });
+  bindAiPicker('aiKindBtn', 'aiKind', 'aiKindValue', '选择文章类型', AI_KIND_OPTIONS);
+  bindAiPicker('aiLengthBtn', 'aiLength', 'aiLengthValue', '选择篇幅', AI_LENGTH_OPTIONS);
+  const audienceEl = $('#aiAudience');
+  if (audienceEl) audienceEl.addEventListener('input', refreshAiPrompt);
   editorTitle.addEventListener('input', refreshAiPrompt);
   $('#aiRefreshBtn').addEventListener('click', () => { refreshAiPrompt(); snack('已按当前标题重新生成'); });
   $('#aiCopyBtn').addEventListener('click', async () => {
@@ -2012,33 +2077,47 @@ async function loadSite() {
   } catch (e) { /* 忽略：设置页其它卡片照常可用 */ }
 }
 
-function renderSiteTests(result) {
+const SITE_TEST_LABELS = { blog: '访客入口', admin: '管理员入口' };
+
+function renderSiteTests(result, only) {
   const box = $('#siteTestResult');
   if (!box) return;
   box.hidden = false;
+  const prefix = only && SITE_TEST_LABELS[only] ? SITE_TEST_LABELS[only] + '：' : '';
   const rows = (result.checks || []).map((c) =>
     `<div class="site-check ${c.ok ? 'ok' : 'bad'}"><b>${c.ok ? '✓' : '✕'} ${esc(c.name)}</b><span>${esc(c.detail)}</span></div>`
   ).join('');
-  box.innerHTML = `<div class="site-test-head ${result.ok ? 'ok' : 'bad'}">${esc(result.summary || '')}</div>` + rows;
+  box.innerHTML = `<div class="site-test-head ${result.ok ? 'ok' : 'bad'}">${esc(prefix + (result.summary || ''))}</div>` + rows;
+}
+
+async function runSiteTest(only, btn) {
+  const targetBtn = btn || $('#siteTestBtn');
+  if (targetBtn) targetBtn.disabled = true;
+  const box = $('#siteTestResult');
+  const label = only && SITE_TEST_LABELS[only] ? SITE_TEST_LABELS[only] : '两个域名';
+  if (box) {
+    box.hidden = false;
+    box.innerHTML = `<div class="site-test-head">正在测试${esc(label)}…（最多 30 秒）</div>`;
+    if (typeof box.scrollIntoView === 'function') box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  try {
+    const url = '/api/admin/site/test' + (only ? `?only=${encodeURIComponent(only)}` : '');
+    const r = await api(url, { method: 'POST', body: sitePayload(), timeout: 40000 });
+    renderSiteTests(r, only);
+    snack(r.ok ? `${label}测试全部通过` : r.summary);
+  } catch (e) {
+    if (box) box.innerHTML = `<div class="site-test-head bad">${esc(e.message)}</div>`;
+    snack(e.message);
+  }
+  if (targetBtn) targetBtn.disabled = false;
 }
 
 if ($('#siteTestBtn')) {
-  $('#siteTestBtn').addEventListener('click', async () => {
-    const btn = $('#siteTestBtn');
-    btn.disabled = true;
-    const box = $('#siteTestResult');
-    if (box) { box.hidden = false; box.innerHTML = '<div class="site-test-head">正在测试…（最多 30 秒）</div>'; }
-    try {
-      const r = await api('/api/admin/site/test', { method: 'POST', body: sitePayload(), timeout: 40000 });
-      renderSiteTests(r);
-      snack(r.ok ? '测试全部通过' : r.summary);
-    } catch (e) {
-      if (box) box.innerHTML = `<div class="site-test-head bad">${esc(e.message)}</div>`;
-      snack(e.message);
-    }
-    btn.disabled = false;
-  });
+  $('#siteTestBtn').addEventListener('click', () => runSiteTest('', $('#siteTestBtn')));
 }
+$$('[data-site-test]').forEach((btn) => {
+  btn.addEventListener('click', () => runSiteTest(btn.dataset.siteTest, btn));
+});
 
 let siteTimers = [];
 if ($('#siteSaveBtn')) {
@@ -2735,7 +2814,9 @@ function renderCfStatus(data) {
   const conflicts = (data.conflicts || []).map((c) =>
     `<div class="site-check bad"><b>⚠️ Zone ${esc(c.zone)}：${esc(c.field)} 冲突</b><span>${esc(c.detail)}</span></div>`
   ).join('');
-  box.innerHTML = `<div class="site-test-head ${data.token_ok ? 'ok' : 'bad'}">${data.token_ok ? 'Cloudflare 连接正常' : esc(data.error || 'Token 不可用')}</div>` + rows + conflicts;
+  const scopeLabels = (data.scope || []).map((k) => ((data.domains || []).find((d) => d.key === k) || {}).label).filter(Boolean);
+  const scopeNote = data.token_ok && scopeLabels.length === 1 ? `（只检测${scopeLabels[0]}）` : '';
+  box.innerHTML = `<div class="site-test-head ${data.token_ok ? 'ok' : 'bad'}">${data.token_ok ? 'Cloudflare 连接正常' + scopeNote : esc(data.error || 'Token 不可用')}</div>` + rows + conflicts;
 }
 
 async function loadCfTokenState() {
@@ -2783,11 +2864,13 @@ if ($('#cfTokenClearBtn')) {
   });
 }
 
-async function loadCfStatus(force) {
+async function loadCfStatus(force, keys) {
   const box = $('#cfStatusBox');
   if (box && !force) { box.hidden = false; box.innerHTML = '<div class="site-test-head">正在读取 Cloudflare…</div>'; }
+  const key = keys && keys.length === 1 ? keys[0] : '';
+  const url = '/api/admin/cf/status' + (key ? `?key=${encodeURIComponent(key)}` : '');
   try {
-    const r = await api('/api/admin/cf/status', { timeout: 45000 });
+    const r = await api(url, { timeout: 45000 });
     renderCfStatus(r);
     return r;
   } catch (e) {
@@ -2893,7 +2976,8 @@ function cfOriginPortFor(host, zone) {
 }
 
 function cfDetectPlan(data) {
-  return SITE_DOMAINS.map(({ key, prefix, label }) => {
+  const scope = Array.isArray(data.scope) ? data.scope.filter(Boolean) : [];
+  return SITE_DOMAINS.filter(({ key }) => !scope.length || scope.includes(key)).map(({ key, prefix, label }) => {
     const saved = (data.domains || []).find((d) => d.key === key) || {};
     const host = (saved.host || '').trim();
     const formHost = (siteDomainFromForm(prefix).host || '').trim();
@@ -2975,11 +3059,13 @@ function applyCfPlan(plan) {
   if (changed) snack('已套用到面板；检查后点「保存并应用」');
 }
 
-async function detectCfSettingsAndAsk() {
-  const btn = $('#cfAdoptBtn');
+async function detectCfSettingsAndAsk(keys = [], trigger = null) {
+  const btn = trigger || $('#cfAdoptBtn');
   if (btn) btn.disabled = true;
   try {
-    const data = await api('/api/admin/cf/status', { timeout: 45000 });
+    const key = keys && keys.length === 1 ? keys[0] : '';
+    const url = '/api/admin/cf/status' + (key ? `?key=${encodeURIComponent(key)}` : '');
+    const data = await api(url, { timeout: 45000 });
     renderCfStatus(data);
     if (!data.token_ok) {
       snack(data.error || 'Cloudflare Token 不可用，先在上面保存并验证 Token');
@@ -2987,10 +3073,14 @@ async function detectCfSettingsAndAsk() {
     }
     const plan = cfDetectPlan(data);
     if (!plan.some((p) => p.host)) {
-      snack('先在「站点与访问」里填好两个域名并保存，再来检测');
+      snack(key ? '这个入口还没保存域名，先在卡片里填好并保存再来检测'
+        : '先在「站点与访问」里填好两个域名并保存，再来检测');
       return;
     }
     const rows = plan.map(cfDetectRow).join('');
+    const scopeLabel = key
+      ? (((data.domains || []).find((d) => d.key === key) || {}).label || '')
+      : '';
     const changes = plan.reduce((n, p) => n + cfPlanChanges(p).length, 0);
     const hasMismatch = plan.some((p) => p.mismatch);
     const usable = plan.some((p) => p.host && !p.mismatch &&
@@ -3009,7 +3099,7 @@ async function detectCfSettingsAndAsk() {
       return;
     }
     const ok = await confirmDialog({
-      title: '检测到 Cloudflare 设置',
+      title: scopeLabel ? `检测到${scopeLabel}的 Cloudflare 设置` : '检测到 Cloudflare 设置',
       bodyHTML: body,
       confirmLabel: '套用到面板',
     });
@@ -3021,9 +3111,26 @@ async function detectCfSettingsAndAsk() {
   }
 }
 
-if ($('#cfAdoptBtn')) {
-  $('#cfAdoptBtn').addEventListener('click', detectCfSettingsAndAsk);
+function askCfDetectScope() {
+  optionPickerDialog({
+    title: '检测哪里的 Cloudflare 设置？',
+    note: '两个入口可以分别套小黄云。只检测一个入口时，另一个域名的慢请求 / 错误不会影响结果。',
+    value: '',
+    options: [
+      { value: '', label: '两个入口都检测', hint: '一次读取访客入口和管理员入口的橙云 / SSL / Origin Rules' },
+      { value: 'blog', label: '只检测访客入口', hint: '博客前台域名，适合只给访客页套小黄云的情况' },
+      { value: 'admin', label: '只检测管理员入口', hint: '后台域名，和访客入口互不影响' },
+    ],
+    onPick: (picked) => detectCfSettingsAndAsk(picked ? [picked] : []),
+  });
 }
+
+if ($('#cfAdoptBtn')) {
+  $('#cfAdoptBtn').addEventListener('click', askCfDetectScope);
+}
+$$('[data-cf-detect]').forEach((btn) => {
+  btn.addEventListener('click', () => detectCfSettingsAndAsk([btn.dataset.cfDetect], btn));
+});
 
 loadCfTokenState();
 

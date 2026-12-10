@@ -270,22 +270,22 @@
           <div class="post-custom-body">
             <p class="field-hint">把提示词粘到任意 AI 对话里，让它直接输出 Markdown；拿到后贴回左边的编辑框，发布前自己改一遍。</p>
             <div class="ai-controls">
-              <label class="ai-field">文章类型
-                <select id="aiKind">
-                  <option value="教程">教程 / 怎么做</option>
-                  <option value="经验分享">经验分享</option>
-                  <option value="评测对比">评测 / 对比</option>
-                  <option value="清单合集">清单 / 合集</option>
-                  <option value="随笔">随笔 / 观点</option>
-                </select>
-              </label>
-              <label class="ai-field">篇幅
-                <select id="aiLength">
-                  <option value="600">短（约 600 字）</option>
-                  <option value="1200" selected>中（约 1200 字）</option>
-                  <option value="2000">长（约 2000 字）</option>
-                </select>
-              </label>
+              <div class="ai-field">
+                <span class="ai-field-label" id="aiKindLabelText">文章类型</span>
+                <button class="ai-picker-btn" id="aiKindBtn" type="button" aria-haspopup="dialog" aria-labelledby="aiKindLabelText aiKindValue">
+                  <span class="ai-picker-value" id="aiKindValue">教程 / 怎么做</span>
+                  <span data-icon="chevronDown" data-icon-class="sm"></span>
+                </button>
+                <input type="hidden" id="aiKind" value="教程">
+              </div>
+              <div class="ai-field">
+                <span class="ai-field-label" id="aiLengthLabelText">篇幅</span>
+                <button class="ai-picker-btn" id="aiLengthBtn" type="button" aria-haspopup="dialog" aria-labelledby="aiLengthLabelText aiLengthValue">
+                  <span class="ai-picker-value" id="aiLengthValue">中（约 1200 字）</span>
+                  <span data-icon="chevronDown" data-icon-class="sm"></span>
+                </button>
+                <input type="hidden" id="aiLength" value="1200">
+              </div>
               <label class="ai-field ai-field-grow">写给谁
                 <input type="text" id="aiAudience" maxlength="60" placeholder="例如：刚买 VPS 的新手" autocomplete="off">
               </label>
@@ -737,6 +737,10 @@
                   </div>
                 </div>
                 <p class="domain-help">只影响首页、文章、RSS 和媒体链接。改这里不会动后台登录地址。</p>
+                <div class="domain-card-actions">
+                  <button class="btn btn-text" type="button" data-site-test="blog"><span data-icon="activity" data-icon-class="sm"></span>测试此域名</button>
+                  <button class="btn btn-text" type="button" data-cf-detect="blog"><span data-icon="globe" data-icon-class="sm"></span>检测此域名的 CF</button>
+                </div>
               </div>
 
               <div class="domain-card domain-card-admin">
@@ -794,6 +798,10 @@
                   </div>
                 </div>
                 <p class="domain-help">只影响登录页和管理接口；配好后博客域名下的 <code>/admin</code> 会自动跳到这里。</p>
+                <div class="domain-card-actions">
+                  <button class="btn btn-text" type="button" data-site-test="admin"><span data-icon="activity" data-icon-class="sm"></span>测试此域名</button>
+                  <button class="btn btn-text" type="button" data-cf-detect="admin"><span data-icon="globe" data-icon-class="sm"></span>检测此域名的 CF</button>
+                </div>
               </div>
             </div>
 
@@ -864,7 +872,7 @@
 
             <p class="domain-save-note">保存后由服务器上的 root 助手校验并热重载 Caddy；失败会自动回滚，不会把站点改挂。</p>
             <div class="editor-actions" style="margin-top:0">
-              <button class="btn btn-outlined" id="siteTestBtn" type="button"><span data-icon="activity" data-icon-class="sm"></span>测试是否可用</button>
+              <button class="btn btn-outlined" id="siteTestBtn" type="button"><span data-icon="activity" data-icon-class="sm"></span>测试两个域名</button>
               <button class="btn btn-filled" id="siteSaveBtn" type="button"><span data-icon="globe" data-icon-class="sm"></span>保存并应用</button>
             </div>
             <p class="field-hint" id="siteStatusHint">正在读取当前配置…</p>
@@ -896,7 +904,7 @@
               <button class="btn btn-outlined" id="cfTokenSaveBtn" type="button">保存并验证 Token</button>
               <button class="btn btn-text" id="cfTokenClearBtn" type="button">清除 Token</button>
               <button class="btn btn-text" id="cfStatusBtn" type="button">读取 Cloudflare 状态</button>
-              <button class="btn btn-tonal" id="cfAdoptBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>检测 CF 当前设置并套用</button>
+              <button class="btn btn-tonal" id="cfAdoptBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>检测 CF 设置（可选入口）</button>
             </div>
             <p class="field-hint" id="cfTokenHint">还没有保存 Token。</p>
 
