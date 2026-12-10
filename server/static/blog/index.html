@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" data-palette="autumn">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="个人博客 · 文章全文搜索">
-<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#202124" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FFFCF9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#181825" media="(prefers-color-scheme: dark)">
 <title>我的博客</title>
 <script>
 /* 首帧前先定主题（避免亮暗闪烁）：light / dark / system */
@@ -15,15 +15,21 @@
     var dark = m === 'dark' || (m === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
     document.documentElement.setAttribute('data-theme-mode', m);
+    /* 前台默认秋叶信笺；用户选过其它配色时沿用 */
+    var p = localStorage.getItem('myblog-palette') || 'autumn';
+    document.documentElement.setAttribute('data-palette', p);
   } catch (e) { /* ignore */ }
 })();
 </script>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
+<link rel="preload" href="/static/shared/fonts/lxgw-wenkai-lite-regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/shared/m3.css">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css">
 <link rel="stylesheet" href="/static/blog/blog.css">
 </head>
 <body class="blog-body">
+
+<a class="skip-link" href="#mainContent">跳到正文</a>
 
 <!-- 手机端顶栏 -->
 <header class="m-topbar">
@@ -85,7 +91,7 @@
   </aside>
 
   <!-- ============ 主内容 ============ -->
-  <main class="main">
+  <main class="main" id="mainContent" tabindex="-1">
     <!-- 首页 -->
     <section id="viewHome">
       <div class="page-head">

@@ -27,7 +27,8 @@ from . import site_config
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
 BLOG_DIR = APP_DIR / "blog"
 
-# 前台页面用到的文件都在这里，别把没用的（比如 1MB 的世界地图）塞进包里
+# 前台页面用到的文件都在这里，别把没用的（比如 1MB 的世界地图）塞进包里；
+# 正文字体是子集化 WOFF2，必须随包走，否则导出后字体回退。
 SHARED_FILES = [
     "m3.css",
     "avatar-frame.css",
@@ -38,6 +39,8 @@ SHARED_FILES = [
     "turnstile.js",
     "icon.svg",
     "avatar-placeholder.jpg",
+    "fonts/lxgw-wenkai-lite-regular.woff2",
+    "fonts/OFL.txt",
 ]
 BLOG_FILES = ["blog.css", "blog.js", "blocker-notice.js"]
 

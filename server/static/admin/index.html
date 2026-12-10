@@ -15,6 +15,7 @@
     var dark = m === 'dark' || (m === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
     document.documentElement.setAttribute('data-theme-mode', m);
+    document.documentElement.setAttribute('data-palette', localStorage.getItem('myblog-palette') || 'ocean');
   } catch (e) { /* ignore */ }
 })();
 </script>
@@ -645,8 +646,8 @@
                   <div class="field-box"><input id="profileGenderCustom" type="text" maxlength="24" placeholder="TA / 她/他 / 🌈 都可以，留空也行" autocomplete="off"></div>
                   <span class="field-hint">只在选择「非二元」时出现；不填就显示「非二元」。支持 emoji 和符号。</span>
                   <div class="gender-quote" aria-label="写给每一种爱">
-                    <p>爱从来不止一种形状：同性、无性、跨性别，都是心在世上安静开花的方式。愿你不必被谁的规则命名，也能被温柔地爱着。</p>
-                    <small>写给 LGBTQ+ 的每一种爱 · 仅后台可见，不会显示在博客</small>
+                    <p>爱就是爱，你就是你。</p>
+                    <small>写给每一种爱 · 仅后台可见</small>
                   </div>
                 </div>
                 <div class="field">

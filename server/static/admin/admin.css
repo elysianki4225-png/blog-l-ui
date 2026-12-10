@@ -1665,31 +1665,41 @@ table.data tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--md-pr
 /* 「希望被称呼」只在非二元时出现；.field 自带 display:flex，必须显式压掉 */
 #profileGenderCustomField[hidden] { display: none !important; }
 
-/* 非二元时出现的一句私密话：只在后台，不进公开资料 */
+/* 非二元时出现的一句私密话：只在后台，不进公开资料。
+   短句做成一张小笺：居中、留白、底部一条低调的彩虹线。 */
 #profileGenderCustomField .gender-quote {
-  position: relative; margin-top: 10px; padding: 14px 16px 16px;
-  border: 1px solid var(--md-outline-variant); border-radius: 14px;
-  background: var(--md-surface-container); overflow: hidden;
+  position: relative; margin-top: 10px; padding: 18px 18px 16px;
+  border: 1px solid color-mix(in srgb, var(--md-primary) 24%, var(--md-outline-variant));
+  border-radius: 12px;
+  background:
+    linear-gradient(135deg,
+      color-mix(in srgb, var(--md-primary-container) 46%, var(--md-surface)) 0%,
+      var(--md-surface-container-low) 100%);
+  overflow: hidden; text-align: center;
 }
 #profileGenderCustomField .gender-quote::before {
-  content: "“"; position: absolute; top: 4px; left: 11px;
-  font-family: Georgia, "Times New Roman", serif; font-size: 34px; line-height: 1;
-  color: var(--md-primary); opacity: .32;
+  content: "“"; position: absolute; top: 1px; left: 13px;
+  font-family: Georgia, "Times New Roman", serif; font-size: 40px; line-height: 1;
+  color: var(--md-primary); opacity: .24;
 }
 #profileGenderCustomField .gender-quote::after {
-  content: ""; position: absolute; left: 16px; right: 16px; bottom: 0; height: 2px;
+  content: ""; position: absolute; left: 18px; right: 18px; bottom: 0; height: 2px;
   background: linear-gradient(90deg, #E40303, #FF8C00, #FFED00, #008026, #004DFF, #750787);
-  opacity: .4;
+  opacity: .36;
 }
 #profileGenderCustomField .gender-quote p {
-  position: relative; margin: 0; padding-left: 19px;
-  font-size: 12.5px; line-height: 1.9; color: var(--md-on-surface);
+  position: relative; margin: 0; padding-left: 0;
+  font-family: Georgia, "Songti SC", "Noto Serif SC", "Source Han Serif SC", serif;
+  font-size: 15px; line-height: 1.7; font-weight: 600; letter-spacing: 1.4px;
+  color: var(--md-on-surface);
 }
 #profileGenderCustomField .gender-quote small {
-  display: block; margin-top: 8px; padding-left: 19px;
-  font-size: 11px; line-height: 1.6; color: var(--md-on-surface-variant);
+  display: block; margin-top: 9px; padding-left: 0;
+  font-size: 10.5px; line-height: 1.6; letter-spacing: .6px;
+  color: var(--md-on-surface-variant);
 }
 @media (max-width: 640px) {
-  #profileGenderCustomField .gender-quote { padding: 13px 14px 15px; border-radius: 12px; }
-  #profileGenderCustomField .gender-quote p { font-size: 12px; }
+  #profileGenderCustomField .gender-quote { padding: 16px 14px 15px; border-radius: 10px; }
+  #profileGenderCustomField .gender-quote p { font-size: 14px; letter-spacing: 1.2px; }
+  #profileGenderCustomField .gender-quote small { font-size: 10px; }
 }

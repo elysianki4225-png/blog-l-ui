@@ -420,7 +420,7 @@ html.theme-transition::view-transition-old(root) { will-change: clip-path; }
 @media (prefers-reduced-motion: reduce) { .theme-toast, .theme-toast.out { animation: none; } }
 
 /* ============================================================
-   配色方案（Monet 风格）：默认「深海蔚蓝」= :root 里的浅蓝
+   配色方案（Monet 风格）：根默认「深海蔚蓝」；博客前台默认「秋叶信笺」
    ============================================================ */
 html[data-palette="purple"] {
   --md-primary: #7B3FE4; --md-on-primary: #FFFFFF;
@@ -481,6 +481,18 @@ html[data-theme="dark"][data-palette="teal"] {
   --md-primary-container: #005048; --md-on-primary-container: #C8F0EB;
   --md-secondary: #B1CCC7; --md-secondary-container: #324B47; --md-on-secondary-container: #E0F2F1;
   --md-tertiary: #7FCFFF; --md-tertiary-container: #004A77; --md-on-tertiary-container: #C2E7FF;
+}
+html[data-palette="autumn"] {
+  --md-primary: #C2604F; --md-on-primary: #FFFFFF;
+  --md-primary-container: #FADFD8; --md-on-primary-container: #4A1C16;
+  --md-secondary: #8A6A4A; --md-secondary-container: #F7E7DA; --md-on-secondary-container: #5A3A1E;
+  --md-tertiary: #A8754F; --md-tertiary-container: #FCE3D6; --md-on-tertiary-container: #3A1A0E;
+}
+html[data-theme="dark"][data-palette="autumn"] {
+  --md-primary: #FFAD9B; --md-on-primary: #5C1A12;
+  --md-primary-container: #7A2F24; --md-on-primary-container: #FFDAD2;
+  --md-secondary: #E0C4A8; --md-secondary-container: #54402D; --md-on-secondary-container: #FFF1DC;
+  --md-tertiary: #E5B58F; --md-tertiary-container: #5C3A24; --md-on-tertiary-container: #FFE0C8;
 }
 
 /* ============================================================
