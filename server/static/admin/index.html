@@ -945,9 +945,12 @@
 
           <div class="card panel" data-pane="site">
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点信息</h2>
-            <div class="setting-row setting-row-input">
+            <div class="setting-row setting-row-input" data-needs-cap="settings">
               <div class="lbl"><b>博客名称</b><span>显示在首页、页脚与浏览器标题</span></div>
-              <input type="text" id="siteTitle" maxlength="80" style="width:180px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
+              <input type="text" id="siteTitle" maxlength="80" autocomplete="off" style="width:180px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
+            </div>
+            <div class="editor-actions" data-needs-cap="settings">
+              <button class="btn btn-filled" id="siteTitleSaveBtn" type="button"><span data-icon="save"></span>保存博客名称</button>
             </div>
             <div class="kv-list" style="margin-top:10px">
               <div class="kv-row"><span>博客前台地址</span><b class="mono" id="infoBlogHost">–</b></div>
