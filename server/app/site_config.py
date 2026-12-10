@@ -65,7 +65,10 @@ CF_IPV6 = (
     "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
     "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
 )
-CF_PORTS = {80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096}
+# Cloudflare 边缘直接接受的「访客端口」白名单，HTTP 和 HTTPS 分开。
+# 回源端口不受这张表限制：Origin Rules 可以把回源端口改成 1–65535 的任意端口。
+CF_HTTP_PORTS = {80, 8080, 8880, 2052, 2082, 2086, 2095}
+CF_HTTPS_PORTS = {443, 8443, 2053, 2083, 2087, 2096}
 # Cloudflare 的 Zone SSL 档位与源站 TLS 的兼容关系：Flexible 只能回源 http；
 # Full 接受自签；Full (strict) 必须是浏览器 / 系统信任的证书（Origin CA 或 LE）。
 CF_SSL_TLS = {
@@ -345,12 +348,8 @@ def validate(cfg: SiteConfig) -> list[str]:
         if domain.cf_ssl_mode and domain.cf_ssl_mode not in CF_SSL_MODES:
             errors.append(f"{label}：Cloudflare SSL 档位只能是 off / flexible / full / strict（或留空）")
         if domain.cf_proxy:
-            origin_port = domain.http_port if domain.tls_mode == "off" else domain.https_port
-            if origin_port not in CF_PORTS:
-                errors.append(
-                    f"{label}：套了小黄云时，回源端口 {origin_port} 不在 Cloudflare 支持的白名单端口里"
-                    f"（{', '.join(map(str, sorted(CF_PORTS)))}）"
-                )
+            # 回源端口可以任意：Cloudflare 的 Origin Rules 能把边缘 443 / 80
+            # 改写到自定义回源端口；不在白名单只是需要手动配规则，不拦保存。
             if domain.cf_ssl_mode:
                 allowed = CF_SSL_TLS.get(domain.cf_ssl_mode, set())
                 if domain.tls_mode not in allowed:
@@ -416,12 +415,18 @@ def warnings(cfg: SiteConfig) -> list[str]:
             out.append(prefix + "小黄云 + 源站证书：Cloudflare 后台把 SSL 设为「Full (strict)」，源站证书就不用再管了（Origin CA 证书有效期通常 15 年）。")
         if domain.cf_proxy and domain.tls_mode == "off":
             out.append(prefix + "小黄云 + HTTP：对应 Cloudflare 的「Flexible」，Cloudflare 到源站这一段是明文，安全性较差；有条件建议换成「④ 源站证书 + Full (strict)」。")
-        # Cloudflare 的「支持端口」只是允许访客从这些端口进来；回源默认仍是 443 / 80。
-        # 源站换端口必须在 CF 的 Origin Rules 里单独指定，否则边缘会连默认端口。
+        # Cloudflare 的「支持端口」是访客端口白名单；回源端口可以在 Origin Rules
+        # 里改成任意端口。白名单端口可以直接带端口访问，非白名单只能靠回源改写。
         if domain.cf_proxy and domain.tls_mode != "off" and domain.https_port != 443:
-            out.append(prefix + f"HTTPS 源站端口是 {domain.https_port}：访客要访问 https://域名:{domain.https_port}，或者在 CF 的 Origin Rules 里把「回源端口」改成 {domain.https_port}（否则访客走标准 443 时 Cloudflare 仍会连源站 443）。")
+            if domain.https_port in CF_HTTPS_PORTS:
+                out.append(prefix + f"HTTPS 源站端口是 {domain.https_port}：访客可以访问 https://域名:{domain.https_port}（CF 支持这个端口），也可以在 Origin Rules 里把回源端口改成 {domain.https_port}，让访客走标准 443；两种方式都要在服务器防火墙 / 云安全组放行 {domain.https_port}。")
+            else:
+                out.append(prefix + f"HTTPS 源站端口是 {domain.https_port}：Cloudflare 边缘不允许访客直接访问 :{domain.https_port}，但 Origin Rules 支持自定义回源端口。请在 CF 的 Origin Rules 把回源端口改成 {domain.https_port}，访客仍访问 https://域名（443），并在服务器防火墙 / 云安全组放行 {domain.https_port}；否则会连不上。")
         if domain.cf_proxy and domain.tls_mode == "off" and domain.http_port != 80:
-            out.append(prefix + f"HTTP 源站端口是 {domain.http_port}：访客要访问 http://域名:{domain.http_port}，或者在 CF 的 Origin Rules 里把「回源端口」改成 {domain.http_port}（否则访客走标准 80 时 Cloudflare 仍会连源站 80）。")
+            if domain.http_port in CF_HTTP_PORTS:
+                out.append(prefix + f"HTTP 源站端口是 {domain.http_port}：访客可以访问 http://域名:{domain.http_port}（CF 支持这个端口），也可以在 Origin Rules 里把回源端口改成 {domain.http_port}，让访客走标准 80；两种方式都要在服务器防火墙 / 云安全组放行 {domain.http_port}。")
+            else:
+                out.append(prefix + f"HTTP 源站端口是 {domain.http_port}：Cloudflare 边缘不允许访客直接访问 :{domain.http_port}，但 Origin Rules 支持自定义回源端口。请在 CF 的 Origin Rules 把回源端口改成 {domain.http_port}，访客仍访问 http://域名（80），并在服务器防火墙 / 云安全组放行 {domain.http_port}；否则会连不上。")
         if domain.cf_proxy and domain.cf_always_https is False and domain.cf_ssl_mode != "off":
             out.append(prefix + "Cloudflare 的 Always Use HTTPS 是关的：访客走 http 时不会自动跳 https，建议打开。")
         if not domain.cf_proxy and domain.tls_mode == "off":

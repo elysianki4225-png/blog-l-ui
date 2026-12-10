@@ -514,6 +514,8 @@ table.data tbody tr:nth-child(4) { animation-delay: 60ms; }
 .domain-help { margin: 0; font-size: 11.5px; line-height: 1.7; color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
 .domain-save-note { margin: 0 0 10px; font-size: 11px; line-height: 1.7; color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
 .domain-help code { font-size: 11px; }
+.domain-port-hint { margin-top: -2px; font-size: 11px; line-height: 1.65; }
+.domain-port-hint.is-warn { color: var(--md-error, #b3261e); }
 .domain-callout {
   display: flex; align-items: flex-start; gap: 8px;
   margin: 0 0 14px; padding: 10px 12px; border-radius: 14px;

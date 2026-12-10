@@ -243,8 +243,15 @@ async def _check_through_caddy(host: str, domain: site_config.DomainConfig) -> d
 
 
 async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
+    hint = ""
     if domain.cf_proxy:
         url = f"https://{host}/healthz"
+        origin_port = domain.http_port if domain.tls_mode == "off" else domain.https_port
+        default_port = 80 if domain.tls_mode == "off" else 443
+        if origin_port != default_port:
+            scheme = "HTTP" if domain.tls_mode == "off" else "HTTPS"
+            hint = (f"；源站 {scheme} 端口是 {origin_port}：确认 Cloudflare Origin Rules 已把回源端口改到 "
+                    f"{origin_port}，并在服务器防火墙 / 云安全组放行")
     elif domain.tls_mode == "off":
         url = f"http://{host}" + ("" if domain.http_port == 80 else f":{domain.http_port}") + "/healthz"
     else:
@@ -260,9 +267,11 @@ async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
             detail += f"；Cloudflare 已代理（cf-ray {cf_ray or '有'}）"
         elif domain.cf_proxy:
             detail += "；⚠️ 没看到 Cloudflare 头，可能小黄云没开或 DNS 还没生效"
+        if r.status_code != 200:
+            detail += hint
         return {"name": "公网访问", "ok": r.status_code == 200, "detail": detail, "_via_cf": via_cf}
     except Exception as e:
-        return {"name": "公网访问", "ok": False, "detail": f"{url} 打不开：{e}", "_via_cf": None}
+        return {"name": "公网访问", "ok": False, "detail": f"{url} 打不开：{e}{hint}", "_via_cf": None}
 
 
 @router.post("/site/test")

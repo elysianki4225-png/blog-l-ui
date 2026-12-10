@@ -1881,6 +1881,38 @@ function fillDomainForm(prefix, d) {
   $(`#${prefix}CfSsl`).value = d.cf_ssl_mode || '';
   const always = d.cf_always_https;
   $(`#${prefix}CfHttps`).value = always === true ? 'on' : always === false ? 'off' : '';
+  updatePortHint(prefix);
+}
+
+// Cloudflare 边缘直接接受的访客端口（和 backend 的 CF_HTTP_PORTS / CF_HTTPS_PORTS 保持一致）。
+const CF_HTTP_PORTS = new Set([80, 8080, 8880, 2052, 2082, 2086, 2095]);
+const CF_HTTPS_PORTS = new Set([443, 8443, 2053, 2083, 2087, 2096]);
+
+function updatePortHint(prefix) {
+  const el = $(`#${prefix}PortHint`);
+  if (!el) return;
+  const cf = !!($(`#${prefix}CfProxy`) || {}).checked;
+  const tls = ($(`#${prefix}TlsMode`) || {}).value || 'auto';
+  const isHttp = tls === 'off';
+  const input = $(`#${prefix}${isHttp ? 'HttpPort' : 'HttpsPort'}`);
+  const port = Number(input && input.value);
+  el.classList.remove('is-warn');
+  if (!cf || !Number.isInteger(port) || port < 1 || port > 65535) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  el.hidden = false;
+  const scheme = isHttp ? 'http' : 'https';
+  const edge = isHttp ? 80 : 443;
+  if (port === edge) {
+    el.textContent = `橙云默认回源 ${edge}，不需要额外回源规则。`;
+  } else if ((isHttp ? CF_HTTP_PORTS : CF_HTTPS_PORTS).has(port)) {
+    el.textContent = `CF 支持这个访客端口：可直接访问 ${scheme}://域名:${port}；如果想让访客走标准 ${edge}，在 Origin Rules 里把回源端口改成 ${port}。两种方式都要在服务器防火墙 / 云安全组放行 ${port}。`;
+  } else {
+    el.classList.add('is-warn');
+    el.textContent = `CF 边缘不接受 :${port} 作为访客端口，但 Origin Rules 支持自定义回源：请在 CF 把回源端口改成 ${port}，访客仍走 ${scheme}://域名（${edge}），并在服务器防火墙 / 云安全组放行 ${port}。`;
+  }
 }
 
 function syncDomainCfControls(prefix) {
@@ -1894,6 +1926,7 @@ function syncDomainCfControls(prefix) {
     const field = el.closest('.field');
     if (field) field.classList.toggle('is-disabled', !on);
   });
+  updatePortHint(prefix);
 }
 
 function cfBindSummary() {
@@ -2568,7 +2601,16 @@ function renderOriginCert(info) {
 }
 
 ['siteBlogTlsMode', 'siteAdminTlsMode'].forEach((id) => {
-  if ($(`#${id}`)) $(`#${id}`).addEventListener('change', () => renderOriginCert(lastOriginCert));
+  if ($(`#${id}`)) $(`#${id}`).addEventListener('change', () => {
+    renderOriginCert(lastOriginCert);
+    updatePortHint(id.startsWith('siteBlog') ? 'siteBlog' : 'siteAdmin');
+  });
+});
+
+['siteBlogHttpPort', 'siteBlogHttpsPort', 'siteAdminHttpPort', 'siteAdminHttpsPort'].forEach((id) => {
+  const el = $(`#${id}`);
+  if (!el) return;
+  el.addEventListener('input', () => updatePortHint(id.startsWith('siteBlog') ? 'siteBlog' : 'siteAdmin'));
 });
 
 // 站点输入变化时同步 Cloudflare 卡片的绑定摘要；不用只靠用户切到那张卡片才发现值过期
