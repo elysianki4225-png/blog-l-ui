@@ -21,6 +21,7 @@ def load_config() -> dict:
     cfg = {
         "blog_host": "",
         "admin_host": "",
+        "app_port": 8080,
         "https": True,
         "telegram_bot_token": "",
         "telegram_chat_id": "",
@@ -34,9 +35,14 @@ def load_config() -> dict:
         pass
     # 环境变量可覆盖
     for key, env in (("blog_host", "MYBLOG_BLOG_HOST"), ("admin_host", "MYBLOG_ADMIN_HOST"),
+                     ("app_port", "MYBLOG_APP_PORT"),
                      ("telegram_bot_token", "MYBLOG_TG_TOKEN"), ("telegram_chat_id", "MYBLOG_TG_CHAT_ID")):
         if os.environ.get(env):
             cfg[key] = os.environ[env]
+    try:
+        cfg["app_port"] = int(cfg.get("app_port") or 8080)
+    except (TypeError, ValueError):
+        cfg["app_port"] = 8080
     if os.environ.get("MYBLOG_HTTPS") == "0":
         cfg["https"] = False
     return cfg

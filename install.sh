@@ -934,16 +934,16 @@ run "chmod 700 '$INSTALL_DIR/data'"
 
 log "写入站点配置……"
 if [ "$DRY_RUN" != "1" ]; then
-  python3 - "$INSTALL_DIR/config.json" "$BLOG_HOST" "$ADMIN_HOST" "$TG_BOT_TOKEN" "$TG_CHAT_ID" <<'PY'
+  python3 - "$INSTALL_DIR/config.json" "$BLOG_HOST" "$ADMIN_HOST" "$TG_BOT_TOKEN" "$TG_CHAT_ID" "$APP_PORT" <<'PY'
 import json, sys
-path, blog, admin, tg_token, tg_chat = sys.argv[1:6]
+path, blog, admin, tg_token, tg_chat, app_port = sys.argv[1:7]
 cfg = {}
 try:
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
 except Exception:
     cfg = {}
-cfg.update({"blog_host": blog, "admin_host": admin, "https": True})
+cfg.update({"blog_host": blog, "admin_host": admin, "app_port": int(app_port), "https": True})
 if tg_token:
     cfg["telegram_bot_token"] = tg_token
 if tg_chat:
@@ -1039,6 +1039,7 @@ Type=simple
 User=myblog
 Group=myblog
 Environment=MYBLOG_HOME=$INSTALL_DIR
+Environment=MYBLOG_APP_PORT=$APP_PORT
 ExecStart=$INSTALL_DIR/venv/bin/uvicorn app.main:app --app-dir $INSTALL_DIR/server --host 127.0.0.1 --port $APP_PORT
 Restart=always
 RestartSec=3

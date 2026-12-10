@@ -1931,7 +1931,7 @@ function siteDomainFromForm(prefix) {
 
 function sitePayload() {
   return {
-    app_port: Number($('#siteAppPort').value) || 8000,
+    app_port: Number($('#siteAppPort').value) || 8080,
     le_email: ($('#siteLeEmail').value || '').trim(),
     blog: siteDomainFromForm('siteBlog'),
     admin: siteDomainFromForm('siteAdmin'),
@@ -2058,7 +2058,7 @@ function renderSiteStatus(site) {
 function fillSiteForm(site) {
   if (!site || !site.config) return;
   const c = site.config;
-  $('#siteAppPort').value = c.app_port || 8000;
+  $('#siteAppPort').value = c.app_port || 8080;
   fillDomainForm('siteBlog', domainConfigFromSnapshot(c, 'blog'));
   fillDomainForm('siteAdmin', domainConfigFromSnapshot(c, 'admin'));
   $('#siteLeEmail').value = c.le_email || '';
