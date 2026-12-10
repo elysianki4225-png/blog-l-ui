@@ -4398,6 +4398,8 @@ let updatePollTimer = null;
 let updatePollStartedAt = 0;
 let updatePollErrors = 0;
 let updatePendingId = '';
+let updateDisabled = false;
+let updateDisabledByEnv = false;
 
 function updateEl(id) { return document.getElementById(id); }
 
@@ -4413,6 +4415,53 @@ function applyUpdateMeta(data) {
     updateEl('updateHelper').textContent = installed ? '已安装' : '未安装';
     updateEl('updateHelper').className = installed ? '' : 'update-warn';
     updateEl('updateHelper').title = installed ? '' : '在服务器重跑一次 install.sh 即可安装更新助手';
+  }
+}
+
+function applyUpdateDisabledState(data) {
+  const disabled = !!(data && data.update_disabled);
+  const byEnv = !!(data && (data.update_disabled_by_env || data.update_disabled_env));
+  updateDisabled = disabled;
+  updateDisabledByEnv = byEnv;
+  const toggle = updateEl('updateDisabledToggle');
+  if (toggle) {
+    // 轮询不要覆盖用户正在改但还没保存的勾选
+    if (document.activeElement !== toggle) toggle.checked = disabled;
+    toggle.disabled = byEnv;
+  }
+  const save = updateEl('updateDisabledSaveBtn');
+  if (save) save.disabled = byEnv;
+  const banner = updateEl('updateDisabledBanner');
+  if (banner) banner.hidden = !disabled;
+  const bannerText = updateEl('updateDisabledBannerText');
+  if (bannerText) {
+    bannerText.textContent = byEnv
+      ? '环境变量 MYBLOG_UPDATE_DISABLED=1 正在强制禁用，面板无法解除；请先修改 systemd 服务环境变量。'
+      : '服务端会拒绝检查与更新请求，root 助手也会跳过排队请求。取消下方勾选并保存可解除。';
+  }
+  const checkBtn = updateEl('updateCheckBtn');
+  if (checkBtn) checkBtn.disabled = disabled;
+  if (disabled) {
+    const applyBtn = updateEl('updateApplyBtn');
+    if (applyBtn) {
+      applyBtn.hidden = true;
+      applyBtn.disabled = true;
+    }
+    const st = (data && data.status) || {};
+    // 正在跑 / 刚失败 / 刚成功的更新不覆盖原有提示，避免掩盖恢复指引
+    const plainState = !st.state || st.state === 'never' || st.state === 'unknown';
+    if (plainState && updateEl('updateHint')) {
+      updateEl('updateHint').textContent = byEnv
+        ? '在线更新已被环境变量强制禁用；如需恢复，请修改 systemd 服务环境变量后重启。'
+        : '在线更新已被强制禁用；检查与更新接口都会拒绝请求。取消下方勾选并保存可解除。';
+    }
+  }
+  if (updateEl('updateDisabledHint')) {
+    updateEl('updateDisabledHint').textContent = byEnv
+      ? '环境变量 MYBLOG_UPDATE_DISABLED=1 已硬禁用，面板无法解除。'
+      : disabled
+        ? '当前已强制禁用。取消勾选并保存才能恢复；恢复前请重新评估供应链风险。'
+        : '当前未强制禁用。勾选后点保存；解除前请重新评估供应链风险。';
   }
 }
 
@@ -4481,6 +4530,10 @@ function renderUpdateStatus(status) {
 }
 
 function renderUpdateCheck(data) {
+  if (data && data.update_disabled) {
+    applyUpdateDisabledState(data);
+    return;
+  }
   const latest = (data && data.latest) || {};
   const current = (data && data.current) || {};
   const localUnknown = !!data.local_unknown;
@@ -4497,7 +4550,7 @@ function renderUpdateCheck(data) {
   }
   const helper = !!(data && data.helper_installed);
   const available = data ? data.update_available : null;
-  const canApply = helper && available !== false;
+  const canApply = helper && available !== false && !updateDisabled;
   const applyBtn = updateEl('updateApplyBtn');
   if (applyBtn) applyBtn.hidden = !canApply;
   let hint = '';
@@ -4520,6 +4573,7 @@ async function loadUpdate() {
     const data = await api('/api/admin/update/status', { timeout: 15000 });
     applyUpdateMeta(data);
     renderUpdateStatus(data.status);
+    applyUpdateDisabledState(data);
     if (data.status && data.status.state === 'running') startUpdatePolling();
   } catch (e) {
     if (updateEl('updateHint')) updateEl('updateHint').textContent = e.message;
@@ -4527,6 +4581,10 @@ async function loadUpdate() {
 }
 
 async function checkUpdate() {
+  if (updateDisabled) {
+    snack('在线更新已被强制禁用；先在下方取消勾选并保存，才能检查更新');
+    return;
+  }
   const btn = updateEl('updateCheckBtn');
   const done = setButtonBusy(btn, '检查中…');
   try {
@@ -4543,6 +4601,10 @@ async function checkUpdate() {
 }
 
 async function applyUpdate() {
+  if (updateDisabled) {
+    snack('在线更新已被强制禁用，服务端不会接受更新请求');
+    return;
+  }
   if (!updateInfo) {
     snack('先点「检查更新」，确认 GitHub 最新提交后再更新');
     return;
@@ -4590,6 +4652,7 @@ async function pollUpdateStatus() {
     updatePollErrors = 0;
     applyUpdateMeta(data);
     renderUpdateStatus(data.status);
+    applyUpdateDisabledState(data);
     const st = data.status || {};
     const final = st.state !== 'running' && (!updatePendingId || st.request_id === updatePendingId);
     if (final) {
@@ -4626,8 +4689,64 @@ function stopUpdatePolling() {
   updatePollTimer = null;
 }
 
+async function saveUpdateDisabled() {
+  const toggle = updateEl('updateDisabledToggle');
+  if (!toggle) return;
+  const want = !!toggle.checked;
+  if (updateDisabledByEnv) {
+    snack('环境变量 MYBLOG_UPDATE_DISABLED=1 已强制禁用，面板无法解除');
+    applyUpdateDisabledState({ update_disabled: true, update_disabled_by_env: true });
+    return;
+  }
+  if (!want && updateDisabled) {
+    const ok = await confirmDialog({
+      title: '解除强制禁用',
+      bodyHTML: '解除后，后台会重新允许从 GitHub <b>main</b> 下载代码并以 root 安装依赖。<br><br><b>该功能未在真实服务器测试，且存在供应链投毒风险。</b>确定要解除吗？',
+      confirmLabel: '解除并允许更新',
+      danger: true,
+    });
+    if (!ok) {
+      toggle.checked = true;
+      return;
+    }
+  }
+  const btn = updateEl('updateDisabledSaveBtn');
+  const done = setButtonBusy(btn, '保存中…');
+  try {
+    const r = await api('/api/admin/update/settings', {
+      method: 'PUT',
+      body: { disabled: want },
+      timeout: 15000,
+    });
+    updateInfo = null;
+    if (updateEl('updateApplyBtn')) {
+      updateEl('updateApplyBtn').hidden = true;
+      updateEl('updateApplyBtn').disabled = true;
+    }
+    applyUpdateDisabledState({
+      update_disabled: !!r.disabled,
+      update_disabled_by_env: !!r.by_env,
+      status: { state: 'never' },
+    });
+    if (updateEl('updateHint')) {
+      updateEl('updateHint').textContent = r.disabled
+        ? '已强制禁用在线更新；服务端不会再检查或执行更新。'
+        : '已解除强制禁用；请先重新评估风险，再点「检查更新」。';
+    }
+    snack(r.detail || (r.disabled ? '已强制禁用在线更新' : '已解除强制禁用'));
+  } catch (e) {
+    toggle.checked = updateDisabled;
+    snack(e.message);
+  } finally {
+    done();
+  }
+}
+
 if (updateEl('updateCheckBtn')) {
   updateEl('updateCheckBtn').addEventListener('click', checkUpdate);
+}
+if (updateEl('updateDisabledSaveBtn')) {
+  updateEl('updateDisabledSaveBtn').addEventListener('click', saveUpdateDisabled);
 }
 if (updateEl('updateApplyBtn')) {
   updateEl('updateApplyBtn').addEventListener('click', applyUpdate);

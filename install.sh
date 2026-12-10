@@ -26,6 +26,7 @@
 #    MYBLOG_DRY_RUN=1             只演练不执行（不做任何系统改动）
 #    MYBLOG_ALLOW_REINSTALL=1    允许在已有安装（config.json 存在）上重跑本脚本
 #                                 （保留 data/ 与数据库，并沿用已装域名；缺省时非交互直接拒绝、交互默认取消）
+#    MYBLOG_UPDATE_DISABLED=1     安装时硬禁用在线更新（写入 systemd 环境变量；面板无法解除）
 #    MYBLOG_RAW_URL               管道模式下缓存脚本的地址（默认本仓库 raw 地址）
 #    FORCE_PORTS=1                80/443 被占用时自动停止冲突服务（nginx/httpd/apache2/caddy）
 #    REPO_TARBALL                 自定义代码包地址（默认本仓库 main 分支）
@@ -63,6 +64,14 @@ REPO_TARBALL="${REPO_TARBALL:-https://codeload.github.com/elysianki4225-png/blog
 INSTALL_DIR="${MYBLOG_HOME:-/opt/myblog}"
 APP_PORT="${MYBLOG_PORT:-8080}"
 STATUS_PORT="${MYBLOG_STATUS_PORT:-80}"
+UPDATE_DISABLED="${MYBLOG_UPDATE_DISABLED:-}"
+# 重装时如果没显式指定，沿用已有 service 里的硬禁用状态，避免静默解除
+if [ -z "$UPDATE_DISABLED" ] && [ -f /etc/systemd/system/myblog.service ] \
+  && grep -q '^Environment=MYBLOG_UPDATE_DISABLED=1$' /etc/systemd/system/myblog.service 2>/dev/null; then
+  UPDATE_DISABLED=1
+fi
+UPDATE_DISABLED="${UPDATE_DISABLED:-0}"
+case "$UPDATE_DISABLED" in 1|true|TRUE|yes|YES|on|ON) UPDATE_DISABLED=1 ;; *) UPDATE_DISABLED=0 ;; esac
 DRY_RUN="${MYBLOG_DRY_RUN:-0}"
 ASSUME_YES="${MYBLOG_ASSUME_YES:-0}"
 LOG_FILE="/var/log/myblog-install.log"
@@ -1059,6 +1068,7 @@ User=myblog
 Group=myblog
 Environment=MYBLOG_HOME=$INSTALL_DIR
 Environment=MYBLOG_APP_PORT=$APP_PORT
+Environment=MYBLOG_UPDATE_DISABLED=$UPDATE_DISABLED
 ExecStart=$INSTALL_DIR/venv/bin/uvicorn app.main:app --app-dir $INSTALL_DIR/server --host 127.0.0.1 --port $APP_PORT
 Restart=always
 RestartSec=3
@@ -1149,6 +1159,7 @@ Type=oneshot
 ExecStart=/usr/local/bin/myblog-update-apply
 Environment=MYBLOG_HOME=$INSTALL_DIR
 Environment=MYBLOG_APP_PORT=$APP_PORT
+Environment=MYBLOG_UPDATE_DISABLED=$UPDATE_DISABLED
 Nice=10
 TimeoutStartSec=900
 EOF
