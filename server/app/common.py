@@ -1,10 +1,12 @@
 """公共助手：设置读写、客户端真实 IP、管理员会话鉴权"""
 from datetime import datetime, timezone
+import ipaddress
 from typing import Optional
 
 from fastapi import HTTPException, Request
 
 from . import db, security
+from .site_config import CF_IPV4, CF_IPV6
 from .config import DEV_MODE
 
 COOKIE_NAME = "myblog_session"
@@ -119,21 +121,46 @@ def setup_done() -> bool:
     return get_setting("setup_done", "0") == "1"
 
 
-def client_ip(request: Request) -> str:
-    """Caddy 在本机 127.0.0.1 反代，取 X-Forwarded-For 最后一段为真实访客 IP（防伪造）。
+_CF_NETS = tuple(ipaddress.ip_network(n) for n in (CF_IPV4 + CF_IPV6))
 
-    套了 Cloudflare 小黄云时，Caddyfile 里配了 trusted_proxies（CF 官方 IP 段）+
-    client_ip_headers CF-Connecting-IP，Caddy 会据此还原访客 IP 再写进 XFF，
-    所以这里取的末段仍然是真实访客，而不是 CF 边缘节点。
+
+def _ip_or_none(value: str):
+    try:
+        return ipaddress.ip_address(str(value or "").strip().split("%")[0].strip("[]"))
+    except ValueError:
+        return None
+
+
+def _is_cf_ip(value: str) -> bool:
+    ip = _ip_or_none(value)
+    return bool(ip and any(ip in net for net in _CF_NETS))
+
+
+def client_ip_from_parts(peer: str, headers) -> str:
+    """从 Caddy 传来的 peer + XFF 还原访客 IP。
+
+    不依赖 Caddy 2.7+ 的 trusted_proxies：Caddy 在 127.0.0.1 反代时，
+    XFF 末段可能是 CF 边缘；只有确认末段属于 Cloudflare 官方网段，才使用
+    ``CF-Connecting-IP``。直连访客伪造这个头会被忽略，因为其 XFF 末段
+    不是 CF 地址。
     """
-    peer = request.client.host if request.client else ""
+    peer = str(peer or "")
     if peer in ("127.0.0.1", "::1"):
-        xff = request.headers.get("x-forwarded-for", "")
+        xff = headers.get("x-forwarded-for", "") if headers else ""
         if xff:
-            candidate = xff.split(",")[-1].strip()
+            candidate = str(xff).split(",")[-1].strip()
+            if _is_cf_ip(candidate):
+                cf_ip = headers.get("cf-connecting-ip", "") if headers else ""
+                if _ip_or_none(cf_ip):
+                    return str(cf_ip).strip()
             if candidate:
                 return candidate
     return peer or "0.0.0.0"
+
+
+def client_ip(request: Request) -> str:
+    peer = request.client.host if request.client else ""
+    return client_ip_from_parts(peer, request.headers)
 
 
 def ua_of(request: Request, limit: int = 200) -> str:

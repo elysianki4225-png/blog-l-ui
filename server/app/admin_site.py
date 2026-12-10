@@ -386,7 +386,7 @@ async def test_site(payload: SitePayload, request: Request, only: Optional[str] 
         checks.append(res)
         if domain.cf_proxy or proxied:
             if via_cf:
-                detail = "响应里有 cf-ray，确认走 Cloudflare CDN；Caddy 已按 CF 段还原访客真实 IP"
+                detail = "响应里有 cf-ray，确认走 Cloudflare CDN；应用已按 CF 段还原访客真实 IP"
                 if dns_cf and not domain.cf_proxy:
                     detail += "；DNS 是橙云，但本站配置的小黄云开关是关的，建议打开后保存"
                 checks.append({"name": f"{label} 小黄云代理", "ok": True, "detail": detail})
