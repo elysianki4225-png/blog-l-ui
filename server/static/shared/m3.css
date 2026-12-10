@@ -44,13 +44,22 @@
   /* —— 毛玻璃拟态：半透明底色 + 高光边 + 柔和阴影 ——
      先给不支持 color-mix() 的 Safari 16.1 / Firefox 112 等一个实底 rgba，
      下面 @supports 里再用 color-mix 覆盖；否则整张卡片会变透明。 */
-  --glass-card-top: rgba(255, 255, 255, .86);
-  --glass-card-bottom: rgba(248, 250, 253, .76);
-  --glass-border: rgba(214, 220, 229, .82);
-  --glass-highlight: rgba(255, 255, 255, .72);
-  --glass-sheen: rgba(255, 255, 255, .36);
+  --glass-card-top: rgba(255, 255, 255, .90);
+  --glass-card-bottom: rgba(243, 247, 253, .84);
+  --glass-border: rgba(205, 214, 227, .72);
+  --glass-highlight: rgba(255, 255, 255, .95);
+  --glass-sheen: rgba(255, 255, 255, .48);
   --glass-shadow: 0 1px 2px rgba(16,24,40,.04), 0 22px 50px -32px rgba(16,24,40,.46);
-  --glass-blur: 20px;
+  /* “伪毛玻璃”：不做实时 backdrop-filter，用静态渐变 + 高光边模拟折射。
+     视觉几乎一致，但滚动时不再让 GPU 反复模糊整页背景。 */
+  --glass-faux:
+    radial-gradient(140% 110% at 10% -16%, rgba(255,255,255,.98) 0%, rgba(255,255,255,0) 48%),
+    radial-gradient(90% 80% at 100% 0%, rgba(210,230,255,.55) 0%, rgba(210,230,255,0) 62%),
+    linear-gradient(180deg, var(--glass-card-top) 0%, var(--glass-card-bottom) 100%);
+  --glass-faux-hover:
+    radial-gradient(140% 110% at 10% -16%, #FFFFFF 0%, rgba(255,255,255,0) 48%),
+    radial-gradient(90% 80% at 100% 0%, rgba(211,227,253,.72) 0%, rgba(211,227,253,0) 62%),
+    linear-gradient(180deg, rgba(255,255,255,.97) 0%, rgba(246,250,255,.92) 100%);
   color-scheme: light;
 
   --r-xs: 4px; --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --r-xl: 28px; --r-full: 9999px;
@@ -97,30 +106,54 @@
   --md-scrim: rgba(0, 0, 0, .60);
   --md-shadow: 0 1px 2px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.40);
   --md-shadow-lg: 0 6px 14px rgba(0,0,0,.50), 0 16px 40px rgba(0,0,0,.45);
-  --glass-card-top: rgba(53, 54, 58, .86);
-  --glass-card-bottom: rgba(45, 46, 49, .76);
-  --glass-border: rgba(95, 99, 104, .52);
-  --glass-highlight: rgba(255,255,255,.08);
-  --glass-sheen: rgba(255,255,255,.04);
+  --glass-card-top: rgba(55, 57, 62, .90);
+  --glass-card-bottom: rgba(42, 44, 48, .86);
+  --glass-border: rgba(135, 142, 154, .32);
+  --glass-highlight: rgba(255,255,255,.10);
+  --glass-sheen: rgba(255,255,255,.06);
   --glass-shadow: 0 1px 2px rgba(0,0,0,.28), 0 24px 54px -30px rgba(0,0,0,.68);
+  --glass-faux:
+    radial-gradient(130% 100% at 10% -12%, rgba(255,255,255,.12) 0%, rgba(255,255,255,0) 46%),
+    radial-gradient(90% 80% at 100% 0%, rgba(138,180,248,.22) 0%, rgba(138,180,248,0) 64%),
+    linear-gradient(180deg, var(--glass-card-top) 0%, var(--glass-card-bottom) 100%);
+  --glass-faux-hover:
+    radial-gradient(130% 100% at 10% -12%, rgba(255,255,255,.16) 0%, rgba(255,255,255,0) 46%),
+    radial-gradient(90% 80% at 100% 0%, rgba(138,180,248,.30) 0%, rgba(138,180,248,0) 64%),
+    linear-gradient(180deg, rgba(61,63,68,.96) 0%, rgba(47,49,54,.92) 100%);
   color-scheme: dark;
 }
 
 /* color-mix() 支持时恢复带透明度的玻璃色；不支持时上面的 rgba 兜底可读性更好。 */
 @supports (color: color-mix(in srgb, red 50%, blue)) {
   :root {
-    --glass-card-top: color-mix(in srgb, var(--md-surface) 80%, transparent);
-    --glass-card-bottom: color-mix(in srgb, var(--md-surface-container-low) 66%, transparent);
-    --glass-border: color-mix(in srgb, #FFFFFF 58%, var(--md-outline-variant) 42%);
-    --glass-highlight: color-mix(in srgb, #FFFFFF 72%, transparent);
-    --glass-sheen: color-mix(in srgb, #FFFFFF 36%, transparent);
+    --glass-card-top: color-mix(in srgb, var(--md-surface) 88%, transparent);
+    --glass-card-bottom: color-mix(in srgb, var(--md-surface-container-low) 78%, transparent);
+    --glass-border: color-mix(in srgb, #FFFFFF 55%, var(--md-outline-variant) 45%);
+    --glass-highlight: color-mix(in srgb, #FFFFFF 92%, transparent);
+    --glass-sheen: color-mix(in srgb, #FFFFFF 44%, transparent);
+    --glass-faux:
+      radial-gradient(140% 110% at 10% -16%, color-mix(in srgb, #FFFFFF 96%, transparent) 0%, transparent 48%),
+      radial-gradient(90% 80% at 100% 0%, color-mix(in srgb, var(--md-primary) 12%, transparent) 0%, transparent 62%),
+      linear-gradient(180deg, var(--glass-card-top) 0%, var(--glass-card-bottom) 100%);
+    --glass-faux-hover:
+      radial-gradient(140% 110% at 10% -16%, #FFFFFF 0%, transparent 48%),
+      radial-gradient(90% 80% at 100% 0%, color-mix(in srgb, var(--md-primary) 18%, transparent) 0%, transparent 62%),
+      linear-gradient(180deg, color-mix(in srgb, var(--md-surface) 97%, transparent) 0%, color-mix(in srgb, var(--md-surface-container-low) 92%, transparent) 100%);
   }
   [data-theme="dark"] {
-    --glass-card-top: color-mix(in srgb, var(--md-surface-container-high) 82%, transparent);
-    --glass-card-bottom: color-mix(in srgb, var(--md-surface-container) 66%, transparent);
-    --glass-border: color-mix(in srgb, var(--md-outline-variant) 52%, transparent);
-    --glass-highlight: rgba(255,255,255,.08);
-    --glass-sheen: rgba(255,255,255,.04);
+    --glass-card-top: color-mix(in srgb, var(--md-surface-container-high) 88%, transparent);
+    --glass-card-bottom: color-mix(in srgb, var(--md-surface-container) 78%, transparent);
+    --glass-border: color-mix(in srgb, var(--md-outline-variant) 42%, transparent);
+    --glass-highlight: rgba(255,255,255,.10);
+    --glass-sheen: rgba(255,255,255,.06);
+    --glass-faux:
+      radial-gradient(130% 100% at 10% -12%, rgba(255,255,255,.12) 0%, rgba(255,255,255,0) 46%),
+      radial-gradient(90% 80% at 100% 0%, color-mix(in srgb, var(--md-primary) 20%, transparent) 0%, transparent 64%),
+      linear-gradient(180deg, var(--glass-card-top) 0%, var(--glass-card-bottom) 100%);
+    --glass-faux-hover:
+      radial-gradient(130% 100% at 10% -12%, rgba(255,255,255,.16) 0%, rgba(255,255,255,0) 46%),
+      radial-gradient(90% 80% at 100% 0%, color-mix(in srgb, var(--md-primary) 30%, transparent) 0%, transparent 64%),
+      linear-gradient(180deg, rgba(61,63,68,.96) 0%, rgba(47,49,54,.92) 100%);
   }
 }
 
@@ -210,16 +243,13 @@ img, video { max-width: 100%; }
 
 /* ============ 卡片 ============ */
 .card {
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 42%),
-    linear-gradient(180deg, var(--glass-card-top), var(--glass-card-bottom));
+  background: var(--glass-faux);
   border: 1px solid var(--glass-border);
   border-radius: var(--r-xl);
   box-shadow:
     inset 0 1px 0 var(--glass-highlight),
+    inset 0 -1px 0 rgba(15, 23, 42, .035),
     var(--glass-shadow);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(155%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(155%);
 }
 .card-flat { background: var(--md-surface-container); border-radius: var(--r-xl); }
 .card-outline { background: var(--md-surface); border: 1px solid var(--md-outline-variant); border-radius: var(--r-xl); }
@@ -286,12 +316,7 @@ input[type="text"], input[type="password"], input[type="search"], input[type="ur
 .top-bar {
   position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 8px;
   height: 64px; padding: 0 16px;
-  background: var(--md-surface);
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 70%),
-    color-mix(in srgb, var(--md-surface) 72%, transparent);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  backdrop-filter: blur(22px) saturate(160%);
+  background: var(--glass-faux);
   border-bottom: 1px solid var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-highlight), 0 8px 28px -26px rgba(16,24,40,.65);
 }
@@ -300,17 +325,13 @@ input[type="text"], input[type="password"], input[type="search"], input[type="ur
 .spacer { flex: 1; }
 
 /* ============ 对话框 ============ */
-.dialog-scrim { position: fixed; inset: 0; background: var(--md-scrim); z-index: 90; display: flex; align-items: center; justify-content: center; padding: 20px; opacity: 0; pointer-events: none; transition: opacity var(--dur) var(--ease); }
+.dialog-scrim { position: fixed; inset: 0; background: var(--md-scrim); background: radial-gradient(680px 460px at 50% 18%, color-mix(in srgb, var(--md-primary) 10%, transparent), transparent 72%), var(--md-scrim); z-index: 90; display: flex; align-items: center; justify-content: center; padding: 20px; opacity: 0; pointer-events: none; transition: opacity var(--dur) var(--ease); }
 .dialog-scrim.open { opacity: 1; pointer-events: auto; }
 .dialog-scrim:not(.open) .dialog { pointer-events: none; }
-.dialog { background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 42%),
-    linear-gradient(180deg, var(--glass-card-top), var(--glass-card-bottom));
+.dialog { background: var(--glass-faux);
   border: 1px solid var(--glass-border);
-  -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 6px)) saturate(160%);
-  backdrop-filter: blur(calc(var(--glass-blur) + 6px)) saturate(160%);
   border-radius: var(--r-xl); max-width: 560px; width: 100%; max-height: min(84vh, 760px); max-height: min(84dvh, 760px); overflow: auto; padding: 28px; transform: translateY(14px) scale(.96); transition: transform var(--dur) var(--ease);
-  box-shadow: inset 0 1px 0 var(--glass-highlight), var(--md-shadow-lg); }
+  box-shadow: inset 0 1px 0 var(--glass-highlight), inset 0 -1px 0 rgba(15,23,42,.04), var(--md-shadow-lg); }
 .dialog-scrim.open .dialog { transform: none; }
 .dialog h2 { font-size: 20px; font-weight: 500; margin-bottom: 14px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; flex-wrap: wrap; }
@@ -385,13 +406,9 @@ html.theme-transition::view-transition-old(root) { will-change: clip-path; }
   position: fixed; top: calc(64px + env(safe-area-inset-top)) !important; right: 12px; z-index: 120;
   display: inline-flex; align-items: center; gap: 8px;
   height: 38px; padding: 0 14px; border-radius: var(--r-full);
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 70%),
-    linear-gradient(180deg, var(--glass-card-top), var(--glass-card-bottom));
+  background: var(--glass-faux);
   color: var(--md-on-surface);
   border: 1px solid var(--glass-border);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  backdrop-filter: blur(18px) saturate(150%);
   font-size: 12.5px; font-weight: 600; letter-spacing: .2px;
   box-shadow: inset 0 1px 0 var(--glass-highlight), var(--md-shadow-lg); pointer-events: none;
   animation: theme-toast-in 180ms var(--ease) both;
@@ -467,17 +484,11 @@ html[data-theme="dark"][data-palette="teal"] {
 }
 
 /* ============================================================
-   玻璃质感（更通透：高光边 + 渐变 + 更深的模糊）
+   玻璃质感（高光边 + 渐变 + 柔和阴影，不做实时模糊）
    ============================================================ */
 .glass {
-  /* 更通透的一档：细高光边 + 顶部薄雾，背景色仍保留足够对比度 */
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 46%),
-    linear-gradient(180deg,
-      color-mix(in srgb, var(--md-surface) 72%, transparent) 0%,
-      color-mix(in srgb, var(--md-surface) 54%, transparent) 100%);
-  -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 2px)) saturate(165%);
-  backdrop-filter: blur(calc(var(--glass-blur) + 2px)) saturate(165%);
+  /* 静态高光替代实时模糊：看起来仍像有厚度的玻璃，但没有合成开销 */
+  background: var(--glass-faux);
   border: 1px solid var(--glass-border);
   box-shadow:
     inset 0 1px 0 var(--glass-highlight),
@@ -486,19 +497,12 @@ html[data-theme="dark"][data-palette="teal"] {
     0 18px 38px -24px rgba(16, 24, 40, .44);
 }
 [data-theme="dark"] .glass {
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 46%),
-    linear-gradient(180deg,
-      color-mix(in srgb, var(--md-surface-container-high) 66%, transparent) 0%,
-      color-mix(in srgb, var(--md-surface-container) 52%, transparent) 100%);
+  background: var(--glass-faux);
   border-color: var(--glass-border);
   box-shadow:
     inset 0 1px 0 var(--glass-highlight),
     inset 0 0 0 1px var(--glass-sheen),
     0 18px 38px -24px rgba(0, 0, 0, .66);
-}
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .card, .glass, [data-theme="dark"] .glass { background: var(--md-surface-container-low); }
 }
 /* 暗色下环境光稍强一点，玻璃的“透”才有东西可看 */
 [data-theme="dark"] body {
@@ -508,7 +512,6 @@ html[data-theme="dark"][data-palette="teal"] {
     radial-gradient(760px 520px at 54% 108%, color-mix(in srgb, var(--md-primary) 12%, transparent), transparent 62%);
 }
 @media (max-width: 640px) {
-  :root { --glass-blur: 12px; }
   body { background-attachment: scroll; }
   .snackbar {
     bottom: calc(18px + env(safe-area-inset-bottom));
@@ -519,7 +522,6 @@ html[data-theme="dark"][data-palette="teal"] {
 }
 @media (prefers-reduced-transparency: reduce) {
   .card, .glass, [data-theme="dark"] .glass {
-    -webkit-backdrop-filter: none; backdrop-filter: none;
     background: var(--md-surface-container-low);
   }
 }
@@ -531,8 +533,10 @@ body.theme-dialog-open { overflow: hidden; }
    ============================================================ */
 .theme-dialog-scrim {
   position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 18px;
-  background: rgba(32, 33, 36, .34);
-  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  background: rgba(24, 26, 30, .46);
+  background:
+    radial-gradient(620px 420px at 50% 16%, color-mix(in srgb, var(--md-primary) 12%, transparent), transparent 72%),
+    rgba(24, 26, 30, .46);
   animation: fade-in var(--dur) var(--ease) both;
 }
 .theme-dialog {
@@ -579,8 +583,10 @@ body.theme-dialog-open { overflow: hidden; }
 body.ts-gate-open { overflow: hidden; }
 .ts-gate {
   position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 20px;
-  background: rgba(32, 33, 36, .42);
-  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  background: rgba(24, 26, 30, .52);
+  background:
+    radial-gradient(680px 460px at 50% 18%, color-mix(in srgb, var(--md-primary) 14%, transparent), transparent 72%),
+    rgba(24, 26, 30, .52);
   animation: fade-in var(--dur) var(--ease) both;
 }
 .ts-gate-card {
@@ -618,8 +624,6 @@ body.ts-gate-open { overflow: hidden; }
   body { background-attachment: scroll; }
 }
 @media (max-width: 640px) {
-  /* 手机 GPU 上少一点实时模糊，滚动更稳 */
-  :root { --glass-blur: 13px; }
   /* 提示条避开 iPhone 底部 Home 指示条 */
   .snackbar { bottom: calc(18px + env(safe-area-inset-bottom)); }
 }
