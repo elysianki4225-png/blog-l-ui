@@ -2820,7 +2820,8 @@ if ($('#importTgBtn')) {
 
 if ($('#resetBtn')) {
   $('#resetBtn').addEventListener('click', async () => {
-    const scope = $('#resetScope').value;
+    const scopeEl = document.querySelector('input[name="resetScope"]:checked');
+    const scope = scopeEl ? scopeEl.value : 'appearance';
     const names = { appearance: '外观与资料', security: '安全与验证', all: '全部设置' };
     if (!confirm(`恢复「${names[scope] || scope}」的默认值？\n不会动管理员账号、文章、媒体与封禁记录。`)) return;
     const btn = $('#resetBtn');

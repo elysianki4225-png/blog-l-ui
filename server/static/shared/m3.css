@@ -126,7 +126,7 @@ body {
 ::selection { background: var(--md-primary-container); color: var(--md-on-primary-container); }
 :focus-visible { outline: 3px solid var(--md-primary); outline-offset: 2px; border-radius: var(--r-xs); }
 button { font-family: inherit; cursor: pointer; }
-input, textarea, select { font-family: inherit; font-size: inherit; color: inherit; }
+input, textarea, select { font-family: inherit; font-size: inherit; color: inherit; max-width: 100%; }
 img, video { max-width: 100%; }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -207,7 +207,7 @@ img, video { max-width: 100%; }
   display: flex; align-items: center; gap: 10px; background: var(--md-surface-container-highest);
   border-radius: var(--r-md) var(--r-md) var(--r-xs) var(--r-xs);
   border-bottom: 2px solid var(--md-on-surface-variant);
-  padding: 0 16px; min-height: 52px; transition: border-color var(--dur-fast), background var(--dur-fast);
+  padding: 0 16px; min-height: 52px; min-width: 0; transition: border-color var(--dur-fast), background var(--dur-fast);
 }
 .field-box:focus-within { border-bottom-color: var(--md-primary); background: var(--md-surface-container-high); }
 .field-box input, .field-box textarea, .field-box select {

@@ -414,14 +414,24 @@
    后台 · 备份与恢复默认
    ============================================================ */
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-.reset-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
-.reset-row select {
-  flex: 1 1 260px; min-height: 44px; padding: 0 14px; border-radius: 12px;
-  border: 1px solid var(--md-outline-variant); background: var(--md-surface-container-low);
-  color: var(--md-on-surface); font-size: 13px; outline: none;
-  transition: border-color var(--dur-fast) var(--ease);
+.reset-options { display: grid; gap: 8px; margin: 12px 0 14px; }
+.reset-option {
+  display: flex; align-items: flex-start; gap: 10px;
+  min-width: 0; padding: 12px 14px;
+  border: 1px solid var(--glass-border); border-radius: 14px;
+  background: color-mix(in srgb, var(--md-surface-container-low) 82%, transparent);
+  cursor: pointer;
+  transition: border-color var(--dur-fast), background var(--dur-fast);
 }
-.reset-row select:focus { border-color: var(--md-primary); }
+.reset-option:has(input:checked) {
+  border-color: var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary-container) 34%, transparent);
+}
+.reset-option input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--md-primary); }
+.reset-option-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.reset-option-body b { font-size: 13.5px; font-weight: 600; }
+.reset-option-body small { font-size: 11.5px; line-height: 1.6; color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
+.reset-actions { display: flex; justify-content: flex-end; }
 #backupCard .setting-row { align-items: flex-start; }
 #backupCard .field-hint code.mono, #backupCard code.mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px;
@@ -436,7 +446,75 @@
   color: var(--md-on-surface); font-size: 13px; outline: none;
 }
 #siteCard select:focus { border-color: var(--md-primary); }
+/* 放在 .field-box 里的下拉不要再套一层边框/底色，文字与输入框左对齐 */
+#siteCard .field-box select {
+  flex: 1; min-width: 0; min-height: 44px; padding: 0;
+  border: 0; border-radius: 0; background: transparent;
+  font-size: 15px; text-overflow: ellipsis;
+}
 #siteAppPort[readonly] { opacity: .65; cursor: not-allowed; }
+
+/* 站点域名：把“访客前台”和“管理员后台”拆成两张明确的卡片 */
+.domain-lead { font-size: 12px; line-height: 1.8; color: var(--md-on-surface-variant); margin-bottom: 12px; }
+.domain-lead b { color: var(--md-on-surface); }
+.domain-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.domain-card {
+  display: flex; flex-direction: column; gap: 8px;
+  min-width: 0; padding: 14px; border: 1px solid var(--glass-border);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--md-surface-container-low) 68%, transparent);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+.domain-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.domain-card-head b { font-size: 14px; }
+.domain-tag {
+  flex: none; padding: 3px 8px; border-radius: var(--r-full);
+  font-size: 10.5px; font-weight: 700; letter-spacing: .3px;
+  background: var(--md-primary-container); color: var(--md-on-primary-container);
+}
+.domain-card-admin .domain-tag { background: var(--md-tertiary-container); color: var(--md-on-tertiary-container); }
+.domain-card .field { gap: 5px; }
+.domain-card .field > label { padding-left: 0; font-size: 11.5px; }
+.domain-card .field-box { min-height: 48px; padding: 0 12px; }
+.domain-help { margin: 0; font-size: 11.5px; line-height: 1.7; color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
+.domain-save-note { margin: 0 0 10px; font-size: 11px; line-height: 1.7; color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
+.domain-help code { font-size: 11px; }
+.domain-callout {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin: 0 0 14px; padding: 10px 12px; border-radius: 14px;
+  background: color-mix(in srgb, var(--md-secondary-container) 46%, transparent);
+  font-size: 11.5px; line-height: 1.75; color: var(--md-on-surface-variant);
+}
+.domain-callout > b { flex: none; color: var(--md-on-surface); }
+.domain-callout span b { color: var(--md-on-surface); }
+.scope-shared {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  margin: 4px 0 14px; padding-top: 14px;
+  border-top: 1px dashed var(--md-outline-variant);
+}
+.scope-shared-tag {
+  flex: none; padding: 3px 9px; border-radius: var(--r-full);
+  background: var(--md-surface-container-highest); color: var(--md-on-surface-variant);
+  font-size: 10.5px; font-weight: 700; letter-spacing: .3px; white-space: nowrap;
+}
+.scope-shared p { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; font-size: 11.5px; line-height: 1.7; color: var(--md-on-surface-variant); }
+.scope-shared p b { font-size: 12.5px; color: var(--md-on-surface); }
+@media (max-width: 720px) {
+  .domain-grid { grid-template-columns: minmax(0, 1fr); }
+  .domain-callout { flex-direction: column; gap: 2px; }
+}
+/* 桌面端「设置」是多列布局，卡片本身可能只有 350px：
+   组件要按卡片宽度换行，而不是按整个视口宽度。 */
+#siteCard, #tsCard { container-type: inline-size; }
+@container (max-width: 560px) {
+  .domain-grid, .ts-keys, .ts-nums { grid-template-columns: minmax(0, 1fr); }
+  .domain-callout { flex-direction: column; gap: 2px; }
+}
+/* 老浏览器不支持容器查询时，至少别把两个长域名塞进半宽卡片 */
+@supports not (container-type: inline-size) {
+  .domain-grid, .ts-keys, .ts-nums { grid-template-columns: minmax(0, 1fr); }
+  .domain-callout { flex-direction: column; gap: 2px; }
+}
 .site-test { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
 .site-test-head { font-size: 13px; font-weight: 700; padding: 10px 14px; border-radius: 14px; background: var(--md-surface-container-low); }
 .site-test-head.ok { color: var(--md-primary); background: color-mix(in srgb, var(--md-primary) 10%, transparent); }
@@ -933,7 +1011,6 @@ table.data { max-width: none; }
   .tag-editor input,
   .ad-field input,
   .ad-rotate-row input,
-  .reset-row select,
   #siteCard select,
   #postCss,
   #postJs,
@@ -1081,4 +1158,17 @@ table.data { max-width: none; }
     min-width: 0;
     max-width: 100%;
   }
+}
+
+
+/* 8) 恢复默认：小屏按钮满宽；带输入框的设置行允许换行 */
+@media (max-width: 640px) {
+  .reset-options { gap: 8px; }
+  .reset-actions .btn { width: 100%; justify-content: center; }
+  .setting-row-input { flex-wrap: wrap; align-items: flex-start; }
+  .setting-row-input .lbl { flex: 1 1 100%; }
+  .setting-row-input > input { width: 100% !important; max-width: 100%; }
+  /* iOS 聚焦小于 16px 会放大页面；这里覆盖 .field-box select 的 15px */
+  #siteCard .field-box select { font-size: 16px; }
+  .domain-card { padding: 12px; }
 }
