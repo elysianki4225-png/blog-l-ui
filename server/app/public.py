@@ -228,6 +228,14 @@ def normalize_gender(raw: str) -> str:
     return value if value in GENDER_LABELS else "secret"
 
 
+GENDER_CUSTOM_MAX = 24
+
+
+def normalize_gender_custom(raw: str) -> str:
+    """「希望被称呼」的写法：可选，保留 emoji / 符号，只做空白折叠与长度限制。"""
+    return " ".join((raw or "").split())[:GENDER_CUSTOM_MAX]
+
+
 def _safe_avatar_url(url: str) -> bool:
     return url.startswith("/media/") or url.startswith("/static/") or url.startswith("http://") or url.startswith("https://")
 
@@ -264,7 +272,7 @@ def _safe_frame_css(raw: str) -> str:
 def get_author_profile() -> dict:
     """管理员资料：管理员在面板里设置；留空时回退到内置占位头像与默认文案。"""
     cfg = common.get_settings_dict([
-        "author_name", "author_bio", "author_avatar", "author_gender",
+        "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
     ])
     name = (cfg["author_name"] or "").strip()
@@ -273,6 +281,10 @@ def get_author_profile() -> dict:
     if avatar and not _safe_avatar_url(avatar):
         avatar = ""
     gender = normalize_gender(cfg["author_gender"])
+    gender_custom = normalize_gender_custom(cfg["author_gender_custom"])
+    gender_label = GENDER_LABELS[gender]
+    if gender == "nonbinary" and gender_custom:
+        gender_label = gender_custom
     frame = _safe_frame_id(cfg["author_frame"])
     frame_css = _safe_frame_css(cfg["author_frame_css"])
     if frame == "custom" and not frame_css:
@@ -282,7 +294,7 @@ def get_author_profile() -> dict:
         "bio": bio or DEFAULT_AUTHOR_BIO,
         "avatar": avatar or DEFAULT_AUTHOR_AVATAR,
         "gender": "" if gender == "secret" else gender,
-        "gender_label": "" if gender == "secret" else GENDER_LABELS[gender],
+        "gender_label": "" if gender == "secret" else gender_label,
         "frame": {"id": frame, "css": frame_css},
     }
 
