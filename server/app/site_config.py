@@ -95,7 +95,7 @@ class DomainConfig:
 class SiteConfig:
     blog: DomainConfig = field(default_factory=DomainConfig)
     admin: DomainConfig = field(default_factory=DomainConfig)
-    app_port: int = 8000                # 源站 uvicorn 端口（Caddy 反代到这里）
+    app_port: int = 8080                # 源站 uvicorn 端口（由安装脚本的 MYBLOG_PORT 决定）
     le_email: str = ""                  # ACME 邮箱（可选，两个域名共用）
     updated_at: str = ""
 
@@ -136,6 +136,10 @@ def _defaults() -> SiteConfig:
     cfg = SiteConfig()
     cfg.blog.host = clean_host(CONFIG.get("blog_host") or "")
     cfg.admin.host = clean_host(CONFIG.get("admin_host") or "")
+    try:
+        cfg.app_port = int(CONFIG.get("app_port") or 8080)
+    except (TypeError, ValueError):
+        cfg.app_port = 8080
     return cfg
 
 
@@ -257,6 +261,14 @@ def load() -> SiteConfig:
 
     if "app_port" in data:
         base.app_port = _as_int(data.get("app_port"), base.app_port)
+
+    # 安装脚本真正启动 uvicorn 用的端口写在 config.json。旧版本的 site_config
+    # 可能把面板默认的 8000 保存进去，不能让它盖掉安装端口，否则 Caddy 会反代到
+    # 一个没有进程监听的端口。
+    installed_port = _as_int(CONFIG.get("app_port"), 0)
+    if 1 <= installed_port <= 65535:
+        base.app_port = installed_port
+
     if "le_email" in data:
         base.le_email = str(data.get("le_email") or "")
     if "updated_at" in data:
