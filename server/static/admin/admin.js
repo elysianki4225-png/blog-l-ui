@@ -337,6 +337,23 @@ const paneTitles = {
   appearance: '外观与资料', site: '站点与访问', ads: '广告与备案',
   security: '安全与登录', storage: '存储与备份', network: '网络与代理',
 };
+const pageSubtitles = {
+  dashboard: '今天的站点概况与运行状态',
+  posts: '管理文章、草稿与发布状态',
+  editor: '写作、封面、标签与实时预览',
+  media: '集中管理图片、视频与音频文件',
+  ip: '访客日志、封禁记录与地区分布',
+  accounts: '管理员账号、角色与登录设备',
+  settings: '站点、安全、存储与网络配置',
+};
+const paneSubtitles = {
+  appearance: '头像、站点名称与主题外观',
+  site: '域名、端口与 TLS 证书',
+  ads: '广告位与 ICP 备案信息',
+  security: '登录验证、会话与审计日志',
+  storage: 'Telegram 媒体存储、备份与迁移',
+  network: '代理、CORS 与网络诊断',
+};
 // 左侧菜单 → 页面；带面板的菜单都落在 settings 页里，用 data-pane 切换卡片
 const NAV_PAGE = {
   dashboard: 'dashboard', posts: 'posts', media: 'media', ip: 'ip', accounts: 'accounts',
@@ -363,12 +380,17 @@ function activatePage(name) {
   currentPage = page;
   $$('.admin-page').forEach(p => p.classList.toggle('active', p.dataset.page === page));
   $$('.nav-item[data-nav]').forEach(n => n.classList.toggle('active', n.dataset.nav === name));
+  let subtitle = '';
   if (page === 'settings') {
     applyPane(NAV_PANE[name] || currentPane);
     $('#pageTitle').textContent = paneTitles[currentPane] || '设置';
+    subtitle = paneSubtitles[currentPane] || '站点配置';
   } else {
     $('#pageTitle').textContent = pageTitles[page] || '管理后台';
+    subtitle = pageSubtitles[page] || '';
   }
+  const subEl = $('#pageSubtitle');
+  if (subEl) subEl.textContent = subtitle;
   closeMobileNav();
   if (page === 'dashboard') loadDashboard();
   if (page === 'media') loadMedia(1);

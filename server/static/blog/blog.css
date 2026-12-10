@@ -22,11 +22,7 @@ body {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
-  background: var(--md-surface);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--md-surface) 84%, transparent) 0%, color-mix(in srgb, var(--md-surface-container-low) 88%, transparent) 55%, color-mix(in srgb, var(--md-surface) 80%, transparent) 100%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
-  backdrop-filter: blur(20px) saturate(150%);
+  background: var(--glass-faux);
   border-right: 1px solid color-mix(in srgb, var(--md-outline-variant) 42%, transparent);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, #FFFFFF 55%, transparent),
@@ -39,9 +35,8 @@ body {
 .theme-pill {
   display: inline-flex; align-items: center; gap: 6px; flex: none;
   height: 34px; padding: 0 12px; border-radius: var(--r-full);
-  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 60%, transparent);
-  background: color-mix(in srgb, var(--md-surface) 66%, transparent);
-  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-faux);
   color: var(--md-on-surface-variant); font-size: 12px; font-weight: 600;
   transition: color var(--dur-fast), border-color var(--dur-fast), background var(--dur-fast);
 }
@@ -172,7 +167,7 @@ body {
 .post-card {
   display: flex; flex-direction: column; text-decoration: none; color: inherit;
   padding: 22px 24px; border-radius: 24px;
-  /* 卡片用实底渐变：不需要 backdrop-filter，滚动时不做实时模糊，低端机更稳 */
+  /* 卡片用静态玻璃渐变：不跑 backdrop-filter，滚动时不做实时模糊，低端机更稳 */
   background: linear-gradient(180deg,
     var(--md-surface) 0%,
     color-mix(in srgb, var(--md-surface-container-low) 62%, var(--md-surface)) 100%);
@@ -388,19 +383,17 @@ body {
   position: fixed; inset: 0; z-index: 200;
   display: grid; place-items: center; padding: 16px;
   overflow-y: auto;
-  background: color-mix(in srgb, #141218 58%, transparent);
-  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  background: rgba(20, 18, 24, .70);
+  background:
+    radial-gradient(680px 420px at 50% 18%, color-mix(in srgb, var(--md-primary) 10%, transparent), transparent 72%),
+    color-mix(in srgb, #141218 62%, transparent);
 }
 .adblock-overlay[hidden] { display: none; }
 .adblock-card {
   max-width: 440px; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow-y: auto;
   padding: 34px 30px; border-radius: 28px; text-align: center;
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 42%),
-    linear-gradient(180deg, var(--glass-card-top), var(--glass-card-bottom));
+  background: var(--glass-faux);
   border: 1px solid var(--glass-border);
-  -webkit-backdrop-filter: blur(26px) saturate(160%);
-  backdrop-filter: blur(26px) saturate(160%);
   box-shadow: inset 0 1px 0 var(--glass-highlight), 0 30px 70px rgba(0, 0, 0, .28);
 }
 .adblock-ic { display: inline-grid; place-items: center; width: 56px; height: 56px; margin-bottom: 14px; border-radius: 20px; background: color-mix(in srgb, var(--md-primary) 14%, transparent); color: var(--md-primary); }
@@ -415,10 +408,7 @@ body {
   position: fixed; top: 16px; right: 20px; z-index: 70;
   width: 44px; height: 44px; border-radius: var(--r-full); border: 1px solid color-mix(in srgb, var(--md-outline-variant) 60%, transparent);
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--md-surface);
-  background: color-mix(in srgb, var(--md-surface) 74%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  background: var(--glass-faux);
   color: var(--md-on-surface-variant); box-shadow: var(--md-shadow);
   transition: transform var(--dur-fast) var(--ease), background var(--dur), color var(--dur);
 }
@@ -429,10 +419,7 @@ body {
   position: fixed; right: 20px; bottom: 24px; z-index: 55;
   width: 48px; height: 48px; border-radius: var(--r-full); border: 1px solid color-mix(in srgb, var(--md-outline-variant) 60%, transparent);
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--md-surface);
-  background: color-mix(in srgb, var(--md-surface) 78%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
+  background: var(--glass-faux);
   color: var(--md-primary); box-shadow: var(--md-shadow-lg);
   opacity: 0; transform: translateY(12px) scale(.92); pointer-events: none;
   transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease), background var(--dur) var(--ease);
@@ -452,9 +439,7 @@ body {
     position: sticky; top: 0; z-index: 50;
     display: flex; align-items: center; gap: 6px;
     height: 56px; padding: 0 8px;
-    background: color-mix(in srgb, var(--md-surface) 82%, transparent);
-    -webkit-backdrop-filter: blur(18px) saturate(150%);
-    backdrop-filter: blur(18px) saturate(150%);
+    background: var(--glass-faux);
     border-bottom: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
   }
   .m-brand { display: flex; align-items: center; gap: 8px; min-width: 0; text-decoration: none; color: var(--md-on-surface); font-size: 16px; font-weight: 600; }
@@ -489,9 +474,7 @@ body {
   .search-wrap {
     position: sticky; top: 56px; z-index: 20;
     margin: 0 -16px 14px; padding: 8px 16px;
-    background: color-mix(in srgb, var(--md-surface) 78%, transparent);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
-    backdrop-filter: blur(18px) saturate(140%);
+    background: var(--glass-faux);
     border-bottom: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
   }
   .search-bar { height: 48px; padding: 0 8px 0 16px; border-radius: var(--r-lg); }
@@ -520,20 +503,16 @@ body {
 
 /* ---------- 广告/跟踪器拦截提示 ---------- */
 .blocker-bait { position: absolute; left: -9999px; top: -9999px; width: 10px; height: 10px; }
-.blocker-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; overflow-y: auto; background: rgba(32, 33, 36, .45); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); animation: blocker-fade .18s ease; }
+.blocker-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; overflow-y: auto; background: rgba(32, 33, 36, .52); background: radial-gradient(680px 440px at 50% 18%, color-mix(in srgb, var(--md-primary) 10%, transparent), transparent 72%), rgba(32, 33, 36, .52); animation: blocker-fade .18s ease; }
 .blocker-overlay.is-leaving { opacity: 0; transition: opacity .18s; }
 .blocker-card {
   width: min(430px, 100%);
   max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow-y: auto;
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 42%),
-    linear-gradient(180deg, var(--glass-card-top), var(--glass-card-bottom));
+  background: var(--glass-faux);
   color: var(--md-on-surface);
   border: 1px solid var(--glass-border);
   border-radius: 28px; padding: 26px 24px 18px;
   box-shadow: inset 0 1px 0 var(--glass-highlight), 0 12px 40px rgba(0, 0, 0, .35);
-  -webkit-backdrop-filter: blur(26px) saturate(160%);
-  backdrop-filter: blur(26px) saturate(160%);
   text-align: center; animation: blocker-pop .25s var(--ease, cubic-bezier(.2,.8,.2,1));
 }
 .blocker-icon { width: 52px; height: 52px; border-radius: 16px; margin: 0 auto 12px; display: grid; place-items: center; background: var(--md-primary-container); color: var(--md-on-primary-container); }
@@ -583,7 +562,7 @@ body {
 .embed-badge {
   position: absolute; left: 14px; top: 14px; padding: 5px 11px; border-radius: 999px;
   background: rgba(0, 0, 0, .5); color: #fff; font-size: 11.5px; font-weight: 600;
-  letter-spacing: .3px; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  letter-spacing: .3px;
 }
 .embed-playbtn {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
@@ -627,48 +606,22 @@ body {
    毛玻璃卡片 + 手机端细节（本轮）
    ============================================================ */
 .post-card {
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 48%),
-    linear-gradient(180deg, var(--glass-card-top), var(--glass-card-bottom));
+  background: var(--glass-faux);
   border-color: var(--glass-border);
   box-shadow:
     inset 0 1px 0 var(--glass-highlight),
     0 1px 2px rgba(16, 24, 40, .04),
     0 18px 38px -30px rgba(16, 24, 40, .42);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
 }
 .post-card:hover {
-  background: var(--md-surface);
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 48%),
-    linear-gradient(180deg,
-      color-mix(in srgb, var(--md-surface) 92%, transparent),
-      color-mix(in srgb, var(--md-surface-container-low) 82%, transparent));
-  box-shadow: inset 0 1px 0 var(--glass-highlight), var(--md-shadow-lg);
+  background: var(--glass-faux-hover);
+  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 22px 46px -26px rgba(16, 24, 40, .45);
 }
 /* 阅读页正文需要更高的对比度，玻璃只做一层薄雾 */
-.reader.card {
-  background: var(--md-surface);
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 30%),
-    linear-gradient(180deg,
-      color-mix(in srgb, var(--md-surface) 92%, transparent),
-      color-mix(in srgb, var(--md-surface-container-low) 84%, transparent));
-}
-.about-card.glass {
-  background: var(--md-surface);
-  background:
-    linear-gradient(180deg, var(--glass-sheen), transparent 42%),
-    linear-gradient(180deg,
-      color-mix(in srgb, var(--md-surface) 88%, transparent),
-      color-mix(in srgb, var(--md-surface-container-low) 78%, transparent));
-}
+.reader.card { background: var(--glass-faux); }
+.about-card.glass { background: var(--glass-faux); }
 .pager {
-  background: var(--md-surface);
-  background: color-mix(in srgb, var(--md-surface) 76%, transparent);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
-  backdrop-filter: blur(14px) saturate(140%);
+  background: var(--glass-faux);
   border-color: var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-highlight), 0 10px 26px -22px rgba(16, 24, 40, .5);
 }
@@ -677,27 +630,17 @@ body {
   .m-topbar {
     height: calc(56px + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
-    background: var(--md-surface);
-    background:
-      linear-gradient(180deg, var(--glass-sheen), transparent 75%),
-      color-mix(in srgb, var(--md-surface) 76%, transparent);
-    -webkit-backdrop-filter: blur(22px) saturate(155%);
-    backdrop-filter: blur(22px) saturate(155%);
+    background: var(--glass-faux);
     border-bottom-color: var(--glass-border);
     box-shadow: inset 0 1px 0 var(--glass-highlight);
   }
   .search-wrap {
     top: calc(56px + env(safe-area-inset-top));
-    background: var(--md-surface);
-    background:
-      linear-gradient(180deg, var(--glass-sheen), transparent 80%),
-      color-mix(in srgb, var(--md-surface) 74%, transparent);
-    -webkit-backdrop-filter: blur(20px) saturate(150%);
-    backdrop-filter: blur(20px) saturate(150%);
+    background: var(--glass-faux);
   }
   .theme-fab { top: calc(6px + env(safe-area-inset-top)); }
   .to-top { bottom: calc(18px + env(safe-area-inset-bottom)); }
-  .post-card { box-shadow: inset 0 1px 0 var(--glass-highlight); }
+  .post-card { box-shadow: inset 0 1px 0 var(--glass-highlight), 0 16px 34px -28px rgba(16, 24, 40, .42); }
 }
 
 @media (max-width: 640px) {
@@ -720,13 +663,8 @@ body {
   body { background-attachment: scroll; }
 }
 
-/* 不支持 backdrop-filter / 用户要求降低透明度时，用实底保证可读性 */
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .post-card, .about-card.glass, .adblock-card, .blocker-card { background: var(--md-surface-container-low); }
-}
 @media (prefers-reduced-transparency: reduce) {
   .post-card, .about-card.glass, .adblock-card, .blocker-card {
-    -webkit-backdrop-filter: none; backdrop-filter: none;
     background: var(--md-surface-container-low);
   }
 }
@@ -756,4 +694,45 @@ body {
 /* iOS iPad / 横屏手机上的页码输入框也保持 16px，避免聚焦时页面被放大 */
 @supports (-webkit-touch-callout: none) {
   .pager-jump input { font-size: 16px; width: 56px; }
+}
+
+/* ============================================================
+   前台 · 轻量高光质感（不依赖实时模糊）
+   ============================================================ */
+.nav-item { position: relative; }
+.side-nav .nav-item { flex: 0 0 auto; }
+.nav-item .icon { opacity: .82; transition: opacity var(--dur-fast), transform var(--dur-fast); }
+.nav-item:hover .icon { opacity: 1; transform: translateX(1px); }
+.nav-item.active {
+  background: var(--md-secondary-container);
+  background: linear-gradient(100deg,
+    color-mix(in srgb, var(--md-primary) 15%, var(--md-surface)) 0%,
+    color-mix(in srgb, var(--md-primary) 4%, var(--md-surface)) 100%);
+  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 8px 18px -20px var(--md-primary);
+}
+.nav-item.active .icon { opacity: 1; }
+.nav-item.active::before {
+  content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 3px; height: 20px; border-radius: 0 4px 4px 0; background: var(--md-primary);
+}
+
+.page-title-ic {
+  display: inline-grid; place-items: center;
+  width: 42px; height: 42px; flex: none; border-radius: 14px;
+  background: var(--md-primary-container); color: var(--md-on-primary-container);
+  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 10px 20px -16px var(--md-primary);
+}
+.page-title-ic .icon { width: 24px; height: 24px; }
+.search-bar:focus-within {
+  box-shadow: 0 0 0 3px var(--md-primary-container), var(--md-shadow-lg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 15%, transparent), var(--md-shadow-lg);
+}
+@media (max-width: 640px) {
+  .page-title-ic { width: 34px; height: 34px; border-radius: 11px; }
+  .page-title-ic .icon { width: 19px; height: 19px; }
+}
+
+/* 手机上标签是高频点击目标，稍微加高但不挤占横向空间 */
+@media (max-width: 640px) {
+  .tag-chip { height: 38px; }
 }
