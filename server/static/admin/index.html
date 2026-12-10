@@ -347,6 +347,7 @@
             <button class="filter-chip" id="visitsMalChip">仅恶意</button>
             <div class="spacer"></div>
             <span class="chip outline"><span data-icon="lock" data-icon-class="sm"></span>访客 IP 已脱敏展示（如 203.0.*.*）</span>
+            <span class="chip outline" title="本机自检、Caddy 健康检查和内网地址不写进访客日志，也不参与恶意评分 / 自动封禁"><span data-icon="server" data-icon-class="sm"></span>本机 / 内网 IP 不计入</span>
           </div>
           <div class="table-wrap">
             <table class="data">
@@ -385,7 +386,7 @@
             <aside class="card panel geo-side">
               <h2><span data-icon="chart" data-icon-class="sm"></span>访问最多的国家 / 地区</h2>
               <div id="geoRank"></div>
-              <p class="geo-note">口径：全站累计请求（不含后台自身、不含静态资源；按国家累计，不随访客日志清理）。同一 IP 只出境识别一次。</p>
+              <p class="geo-note">口径：全站累计请求（不含后台自身、本机 / 内网 IP 与静态资源；按国家累计，不随访客日志清理）。同一 IP 只出境识别一次。</p>
             </aside>
           </div>
         </div>
@@ -697,6 +698,7 @@
                     <div class="field-box"><input id="siteBlogHttpsPort" type="number" min="1" max="65535" inputmode="numeric"></div>
                   </div>
                 </div>
+                <p class="domain-help domain-port-hint" id="siteBlogPortHint" hidden></p>
                 <div class="field">
                   <label for="siteBlogTlsMode">源站 TLS 模式</label>
                   <div class="field-box">
@@ -753,6 +755,7 @@
                     <div class="field-box"><input id="siteAdminHttpsPort" type="number" min="1" max="65535" inputmode="numeric"></div>
                   </div>
                 </div>
+                <p class="domain-help domain-port-hint" id="siteAdminPortHint" hidden></p>
                 <div class="field">
                   <label for="siteAdminTlsMode">源站 TLS 模式</label>
                   <div class="field-box">
@@ -817,7 +820,7 @@
                 <b>Cloudflare「Full」</b> → 该域名选 ② 自签 HTTPS，或 ④ 源站证书<br>
                 <b>Cloudflare「Full (strict)」</b> → 该域名选 ④ 源站证书（推荐），或 ③ Let's Encrypt<br>
                 <b>不套 CF、DNS 直接解析到本机</b> → 该域名选 ③，并把它的「套了小黄云」关掉<br>
-                <b>其它</b>：橙云只代理 80/443 等 <a href="https://developers.cloudflare.com/fundamentals/reference/network-ports/" target="_blank" rel="noopener">白名单端口</a>；回源端口不是默认的 443（HTTPS）/ 80（HTTP）时，还要在 Cloudflare 的 <b>Origin Rules</b> 里把该域名的回源端口改成你填的值。
+                <b>其它</b>：橙云的「支持端口」只限制<b>访客</b>从哪些端口进来（<a href="https://developers.cloudflare.com/fundamentals/reference/network-ports/" target="_blank" rel="noopener">白名单端口</a>）；<b>回源端口</b>不受这张表限制，可以在 Cloudflare 的 <b>Origin Rules</b> 里把该域名的回源端口改成任意 1–65535 端口。面板允许你填任意回源端口，但改完记得去 CF 配这条回源规则，并在服务器防火墙 / 云安全组放行该端口，否则访客走标准 443 / 80 时会连不上。
                 只要任意一个域名套了小黄云，Caddy 就会全局信任 CF 的 IP 段并从 <code>CF-Connecting-IP</code> 还原访客真实 IP（这是 Caddy 的全局选项，无法按站点块拆开）。
               </div>
             </details>
@@ -884,15 +887,16 @@
 
             <div class="field" style="margin-bottom:10px">
               <label for="cfTokenInput">Cloudflare API Token</label>
-              <div class="field-box"><input id="cfTokenInput" type="password" maxlength="200" spellcheck="false" autocomplete="off" placeholder="粘贴 Token：需要 Zone:Read + DNS:Edit，想改 SSL 再加 Zone Settings:Edit"></div>
+              <div class="field-box"><input id="cfTokenInput" type="password" maxlength="200" spellcheck="false" autocomplete="off" placeholder="粘贴 Token：需要 Zone:Read + DNS:Edit，想改 SSL 再加 Zone Settings:Edit，想检测回源端口再加 Zone Rulesets:Read"></div>
             </div>
             <p class="field-hint" style="margin:-4px 0 10px">
-              Cloudflare 控制台 → My Profile → API Tokens → Create Token → 自定义模板，权限按上面的来，Zone Resources 选你的域名；保存时会先调接口验证一次。
+              Cloudflare 控制台 → My Profile → API Tokens → Create Token → 自定义模板，权限按上面的来，Zone Resources 选你的域名；保存时会先调接口验证一次。只读 Origin Rules 回源端口需要额外的 <b>Zone Rulesets:Read</b>，没有也能用，只是检测时读不到回源端口。
             </p>
             <div class="editor-actions" style="margin-top:0">
               <button class="btn btn-outlined" id="cfTokenSaveBtn" type="button">保存并验证 Token</button>
               <button class="btn btn-text" id="cfTokenClearBtn" type="button">清除 Token</button>
               <button class="btn btn-text" id="cfStatusBtn" type="button">读取 Cloudflare 状态</button>
+              <button class="btn btn-tonal" id="cfAdoptBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>检测 CF 当前设置并套用</button>
             </div>
             <p class="field-hint" id="cfTokenHint">还没有保存 Token。</p>
 

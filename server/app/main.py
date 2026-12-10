@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, common, cors, db, geo, public, security, site_guard, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, common, cors, db, geo, public, security, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -269,7 +269,10 @@ class VisitGuardMiddleware:
         ip = _client_ip(scope, headers)
 
         # 1) IP 封禁（博客侧生效；admin 域名与 /api/admin 保持可达用于自救解封）
-        if scope_kind != "admin" and not path.startswith(self.ADMIN_API) and security.ip_is_blocked(ip, db.connect):
+        # 本机 / 内网地址直接放行：否则自检、Caddy 健康检查或误封会把自己锁在门外。
+        is_self = security.is_self_ip(ip)
+        if (not is_self and scope_kind != "admin" and not path.startswith(self.ADMIN_API)
+                and security.ip_is_blocked(ip, db.connect)):
             body = BLOCKED_PAGE.encode("utf-8")
             await send({
                 "type": "http.response.start",
@@ -289,8 +292,9 @@ class VisitGuardMiddleware:
 
         await self.app(scope, receive, send_wrapper)
 
-        # 2) 访客记录（仅博客域名，排除静态/API/媒体资源）
-        if scope_kind != "blog" or path.startswith(self.EXCLUDED) or method not in ("GET", "HEAD"):
+        # 2) 访客记录（仅博客域名，排除静态/API/媒体资源；本机 / 内网 IP 不算访客）
+        if (is_self or scope_kind != "blog" or path.startswith(self.EXCLUDED)
+                or method not in ("GET", "HEAD")):
             return
         ua = headers.get("user-agent", "")[:200]
         status_code = status_holder["status"]
@@ -315,8 +319,9 @@ class VisitGuardMiddleware:
                 except Exception:
                     pass
                 conn.commit()
-            # 3) 高危且开关开启 → 自动封禁
-            if malicious and score >= 6 and common.get_setting("auto_block", "0") == "1":
+            # 3) 高危且开关开启 → 自动封禁（本机 / 内网永远不自动封）
+            if (not is_self and malicious and score >= 6
+                    and common.get_setting("auto_block", "0") == "1"):
                 cidr = f"{ip}/{'32' if '.' in ip else '128'}"
                 with db.connect() as conn:
                     conn.execute(
@@ -382,8 +387,9 @@ def _log_blocked(ip: str, headers: dict, path: str, reason: str) -> None:
     """被封的请求也写一条访客日志，方便在后台看见「为什么拦」。失败不影响响应。
 
     静态资源和媒体不记，避免盗链或扫描把日志表刷爆；同一 IP 最多 5 秒记一条。
+    本机 / 内网地址也不记：服务器自检、Caddy 健康检查、内网监控本来就不是访客。
     """
-    if path.startswith(("/static/", "/media/")):
+    if path.startswith(("/static/", "/media/")) or security.is_self_ip(ip):
         return
     now = time.time()
     last = _block_log_at.get(ip)
@@ -474,10 +480,12 @@ class SiteGuardMiddleware:
         ip = _client_ip(scope, headers)
         from_archive = kind == "archive" or site_guard.is_archive_ip(ip)
         blocked_reason = ""
-        if kind == "scraper" and not from_archive:
-            blocked_reason = "防扒站：常见镜像 / 抓取工具"
-        elif kind not in ("archive", "search") and not from_archive and site_guard.cross_site_source(path, headers):
-            blocked_reason = "防扒站：站外盗链前端资源"
+        # 本机 / 内网自检（curl、httpx、监控探针）不按抓取工具拦，也不记日志
+        if not security.is_self_ip(ip):
+            if kind == "scraper" and not from_archive:
+                blocked_reason = "防扒站：常见镜像 / 抓取工具"
+            elif kind not in ("archive", "search") and not from_archive and site_guard.cross_site_source(path, headers):
+                blocked_reason = "防扒站：站外盗链前端资源"
 
         if blocked_reason:
             _log_blocked(ip, headers, path, blocked_reason)
@@ -549,7 +557,11 @@ class RiskGuardMiddleware:
             await self.app(scope, receive, send)
             return
 
-        _log_blocked(_client_ip(scope, headers), headers, path, reason)
+        ip = _client_ip(scope, headers)
+        if security.is_self_ip(ip):
+            await self.app(scope, receive, send)
+            return
+        _log_blocked(ip, headers, path, reason)
         await _send_blocked(send)
 
 
@@ -734,6 +746,7 @@ def create_app() -> FastAPI:
     @app.on_event("startup")
     async def _startup() -> None:
         asyncio.create_task(_prune_loop())
+        asyncio.create_task(_self_identity_loop())
         asyncio.create_task(_geo_loop())
         asyncio.create_task(_archive_loop())
         asyncio.create_task(_config_loop())
@@ -789,6 +802,25 @@ async def _archive_loop() -> None:
         except Exception:
             pass
         await asyncio.sleep(300)
+
+
+async def _self_identity_loop() -> None:
+    """启动后确认「服务器自己是谁」：探测公网出口 IP 并清掉历史误记的本机 / 内网日志。
+
+    本机网卡地址、回环、私网在 security 里始终算自己；公网 IP 每次启动都重新
+    探测一次（换 VPS / 换出口 IP 后不会残留旧地址），探测失败就沿用上次记录，
+    不影响博客。
+    """
+    await asyncio.sleep(3)
+    try:
+        if not DEV_MODE:
+            await cloudflare.detect_public_ip()
+    except Exception:
+        pass
+    try:
+        await asyncio.to_thread(security.purge_self_visits)
+    except Exception:
+        pass
 
 
 async def _prune_loop() -> None:

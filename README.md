@@ -36,8 +36,8 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 - **数据导出 / 导入**：一份 JSON 带走文章（含标签）、媒体索引、站点设置、访问统计、IP 封禁（不含密码、Token 与代理地址）；可下载到本地或推送到 TG，导入时先自动快照当前数据库（`data/backups/pre-import-*.db`），支持从上传文件或「TG 里最近一次备份」恢复
 - **设置单独导出 / 导入（JSON）**：「设置 → 备份与数据」里可以把**只含设置**的 JSON 导出/导入 —— 外观、管理员资料、安全开关、存储偏好、Xray 下载地址等；不含文章、媒体、密码、Token、代理地址，也不含域名 / 端口（换机器不会把自己锁在门外）。导入只覆盖文件里出现的同名项，其他设置保持不动；也可以直接选一份**整站备份文件**，只取其中的 `settings` 部分
 - **恢复默认设置**：按「外观与资料 / 安全与验证 / 全部」三档一键还原，不会动管理员账号、文章、媒体和封禁
-- **站点与访问**：博客域名与后台域名独立配置、互不影响；**端口、TLS 模式、小黄云开关、Cloudflare SSL 档位 / Always Use HTTPS 都可以按域名分别设置**，生成的 Caddyfile 两个 site block 互不干扰；每个域名可选 **四种 TLS 模式**覆盖 Cloudflare 三种 SSL 设置 + 直连 —— ①HTTP + Flexible ②自签 HTTPS + Full ③自动证书（Let's Encrypt）+ Full (strict) 或直连 ④**Cloudflare Origin CA 源站证书** + Full (strict)（粘贴 PEM 或选文件即可，先校验证书与私钥配对，私钥落盘 0600、不回显、快到期会提醒）；套了小黄云后自动按 CF 官方 IP 段还原访客真实 IP（`CF-Connecting-IP`），限流 / 封禁 / 日志不会只看到 CF 边缘 IP；端口自动校验 + 测试时分别检查两个域名的 cf-ray；内置「测试是否可用」体检（两个域名的 DNS / 证书 / Caddy 路由 / 公网 / 小黄云 + 应用端口），改完由 root 助手校验并热重载 Caddy，失败自动回滚
-- **Cloudflare 域名绑定（小黄云）**：填一个 API Token（`Zone:Read` + `DNS:Edit`，要顺手改 SSL 再加 `Zone Settings:Edit`）就能在后台把博客 / 后台域名指向本机 —— 自动探测公网 IP，也可以手填 IPv4 / IPv6 / CNAME；**每个域名可以单独选择橙云 / 灰云，并按各自的 SSL 档位和 Always Use HTTPS 设置绑定**。只改这两个主机名的 A / AAAA / CNAME 记录，其它 DNS 记录一条都不碰；Token 只存本机、回显打码、不参与导出。Cloudflare 的 SSL / Always Use HTTPS 是 Zone 级设置：两个域名在同一个 Zone 时无法设成不同值，面板会明确提示（可拆 Zone 或用 Configuration Rules）
+- **站点与访问**：博客域名与后台域名独立配置、互不影响；**端口、TLS 模式、小黄云开关、Cloudflare SSL 档位 / Always Use HTTPS 都可以按域名分别设置**，生成的 Caddyfile 两个 site block 互不干扰；每个域名可选 **四种 TLS 模式**覆盖 Cloudflare 三种 SSL 设置 + 直连 —— ①HTTP + Flexible ②自签 HTTPS + Full ③自动证书（Let's Encrypt）+ Full (strict) 或直连 ④**Cloudflare Origin CA 源站证书** + Full (strict)（粘贴 PEM 或选文件即可，先校验证书与私钥配对，私钥落盘 0600、不回显、快到期会提醒）；套了小黄云后自动按 CF 官方 IP 段还原访客真实 IP（`CF-Connecting-IP`），限流 / 封禁 / 日志不会只看到 CF 边缘 IP；端口自动校验（回源端口可任意填，不在 CF 访客端口白名单时提示去 Origin Rules 配回源改写）+ 测试时分别检查两个域名的 cf-ray；内置「测试是否可用」体检（两个域名的 DNS / 证书 / Caddy 路由 / 公网 / 小黄云 + 应用端口），改完由 root 助手校验并热重载 Caddy，失败自动回滚
+- **Cloudflare 域名绑定（小黄云）**：填一个 API Token（`Zone:Read` + `DNS:Edit`，要顺手改 SSL 再加 `Zone Settings:Edit`；想自动检测回源端口再加 `Zone Rulesets:Read`）就能在后台把博客 / 后台域名指向本机 —— 自动探测公网 IP，也可以手填 IPv4 / IPv6 / CNAME；**每个域名可以单独选择橙云 / 灰云，并按各自的 SSL 档位和 Always Use HTTPS 设置绑定**。内置「检测 CF 当前设置并套用」：读取实际的橙云 / 灰云、Zone SSL、Always Use HTTPS，以及 `http.host eq "域名"` 这类单域名 Origin Rules 回源端口，用站内弹窗列出来问你要不要写回面板（不会自动保存）。只改这两个主机名的 A / AAAA / CNAME 记录，其它 DNS 记录一条都不碰；Token 只存本机、回显打码、不参与导出。Cloudflare 的 SSL / Always Use HTTPS 是 Zone 级设置：两个域名在同一个 Zone 时无法设成不同值，面板会明确提示（可拆 Zone 或用 Configuration Rules）。后台的删除 / 保存 / 导入 / 维护等确认全部用站内弹窗，不调用浏览器原生 `confirm` / `alert` / `prompt`
 - **小机器也能跑**：数据库连接用完即关（之前会攒着占内存，实测 2 万篇文章时 RSS 从 800MB+ 降到 80MB 左右）、列表只查摘要字段、搜索走 FTS5 三元组索引（2 万篇约 20ms 出结果）、分页和排序都有索引；导入前快照只留最近 2 份，自动备份每小时最多一次、正文超过 8MB 自动跳过
 - **跨域不会误伤本站**：白名单 / 黑名单只作用于「别的域名访问前台接口」，博客页面、静态资源、媒体，以及本站（含反向代理后的域名）的请求永远放行
 - **跨域访问（白名单 / 黑名单）**：把前台放到别的域名（例如 Cloudflare Pages）时，浏览器会跨域请求本站接口。后台「站点与访问 → 跨域访问」里打开开关，选白名单（只放行列出的来源）或黑名单（只拦列出的来源），支持 `https://*.example.com` 通配；同域名始终放行，后台接口永远不开放跨域
@@ -80,6 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
   > ⚠️ **免责声明**：代理 / Xray 只用于在 Telegram 机器人 API 或部分网络被阻断时恢复你自己的正常访问。在部分国家和地区，使用代理、VPN 或类似工具可能**违反当地法律**或被限制；是否使用完全由你决定并自行承担全部后果。本项目不提供任何节点、不代理任何第三方流量，也不对因此产生的任何责任负责。
 - **IP 安全中心**（隐私优先）：
   - 访客 IP **脱敏展示**（IPv4 仅显示前两段如 `203.0.*.*`，IPv6 同理），外加每日轮换的匿名访客标记
+  - **本机 / 内网地址不算访客**：回环、私网、链路本地、本机网卡地址，以及探测到的服务器公网出口 IP（也可用环境变量 `MYBLOG_SELF_IPS` 手动追加）都不写访客日志、不评分、不自动封禁；升级后自动清掉历史里误记的本机记录
   - **访客日志**（含恶意评分、扫描特征、UA 指纹）默认保留 48 小时，后台可改 1 小时–365 天，到期自动删除
   - 一键封禁：单 IP（/32·/128）或所在网段（IPv4 /24 · IPv6 /48）
   - **支持 IPv4 / IPv6 / CIDR 段、单条或批量**（粘贴列表即批量封禁），可导出清单
@@ -124,6 +125,7 @@ curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin
 | `LE_EMAIL` | Let's Encrypt 通知邮箱 |
 | `TG_BOT_TOKEN` / `TG_CHAT_ID` | 安装时预绑定 Telegram 存储 |
 | `MYBLOG_PORT` | 后端端口（默认 `8080`） |
+| `MYBLOG_SELF_IPS` | 追加「服务器自己」的 IP（逗号分隔）；本机网卡、回环、私网和自动探测到的公网 IP 已默认忽略 |
 | `MYBLOG_STATUS_PORT` | 部署进度页端口（默认 `80`；切换到 Caddy 前自动迁移到 `8088`；设为 `0` 关闭进度页） |
 | `ZEROSSL_EAB_KID` / `ZEROSSL_EAB_HMAC_KEY` | 可选：追加 ZeroSSL 作为第三 ACME 签发源（需先在 ZeroSSL 免费注册获取 EAB） |
 | `MYBLOG_ASSUME_YES=1` | 跳过确认提示 |
