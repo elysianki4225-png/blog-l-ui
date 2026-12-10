@@ -97,14 +97,25 @@ function snack(msg) {
 const dialogScrim = $('#dialogScrim');
 const dialogBox = $('#dialogBox');
 let dialogResolver = null;
+let dialogCloseTimer = null;
 function openDialog(html) {
+  clearTimeout(dialogCloseTimer);
   dialogBox.innerHTML = html;
+  dialogScrim.setAttribute('aria-hidden', 'false');
   dialogScrim.classList.add('open');
   return dialogBox;
 }
 function closeDialog(result) {
+  // 先把 open 拿掉，让遮罩和卡片走完退场过渡；内容延后清空，关闭时不再“啪”地消失
   dialogScrim.classList.remove('open');
-  dialogBox.innerHTML = '';
+  clearTimeout(dialogCloseTimer);
+  dialogCloseTimer = setTimeout(() => {
+    if (!dialogScrim.classList.contains('open')) {
+      dialogBox.innerHTML = '';
+      // 等内容移除、焦点自然回到 body 后再从无障碍树隐藏，避免 aria-hidden 包住焦点
+      dialogScrim.setAttribute('aria-hidden', 'true');
+    }
+  }, 240);
   if (dialogResolver) { const r = dialogResolver; dialogResolver = null; r(result); }
 }
 function confirmDialog({ title, bodyHTML = '', confirmLabel = '确定', danger = false }) {
@@ -930,7 +941,7 @@ async function loadMedia(page) {
       const thumb = isImage
         ? `<img class="media-thumb-img" src="${esc(m.url)}" alt="${esc(m.filename)}" loading="lazy" style="width:100%;height:120px;object-fit:cover">`
         : `<div class="media-thumb">${icon(m.mime.startsWith('video/') ? 'eye' : 'fileText', 'lg')}</div>`;
-      return `<div class="card media-item anim-fade-in" data-id="${m.id}">
+      return `<div class="card media-item" data-id="${m.id}">
         ${thumb}
         <div class="media-meta">
           <div class="name" title="${esc(m.filename)}">${esc(m.filename)}</div>

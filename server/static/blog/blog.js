@@ -115,6 +115,14 @@ function snack(msg) {
 function setText(id, value) { const el = document.getElementById(id); if (el) el.textContent = value; }
 function setAllText(selector, value) { $$(selector).forEach((el) => { el.textContent = value; }); }
 function showView(view) { views.forEach((v) => { v.hidden = v !== view; }); }
+function animateReaderBody() {
+  const body = $('#readerBody');
+  if (!body) return;
+  body.classList.remove('reader-body-enter');
+  void body.offsetWidth;
+  body.classList.add('reader-body-enter');
+  body.addEventListener('animationend', () => body.classList.remove('reader-body-enter'), { once: true });
+}
 
 /* ---------- 站点信息 / 管理员资料 ---------- */
 function applySiteInfo(s) {
@@ -347,6 +355,7 @@ async function openPost(slug) {
     // 内容由 md 渲染器安全输出（HTML 已转义，链接协议白名单）
     renderReaderTags(p.tags || []);
     $('#readerBody').innerHTML = MyBlogMarkdown.renderMarkdown(p.content_md || '');
+    animateReaderBody();
     applyPostCustom(p.post_css, p.post_js);
   } catch (e) {
     if (e && e.name === 'AbortError') return;
@@ -357,6 +366,7 @@ async function openPost(slug) {
         <button class="btn btn-filled btn-sm" type="button" id="retryPost">重新加载</button>
         <a class="btn btn-text btn-sm" href="#/">回到首页</a>
       </div></div>`;
+    animateReaderBody();
     $('#readerTitle').textContent = '文章不可用';
     $('#retryPost')?.addEventListener('click', () => openPost(slug), { once: true });
     snack(e.message || '文章加载失败');
@@ -631,11 +641,20 @@ $('#navAbout').addEventListener('click', () => {
 /* ---------- 回到顶部 ---------- */
 const toTop = $('#toTop');
 let toTopTick = false;
+function syncToTop() {
+  const show = window.scrollY >= 360;
+  toTop.classList.toggle('is-visible', show);
+  toTop.setAttribute('aria-hidden', show ? 'false' : 'true');
+  toTop.tabIndex = show ? 0 : -1;
+}
+// 常驻 DOM，用透明度/位移动画显隐；比 hidden 的瞬间出现/消失更顺
+toTop.hidden = false;
+syncToTop();
 window.addEventListener('scroll', () => {
   if (toTopTick) return;
   toTopTick = true;
   requestAnimationFrame(() => {
-    toTop.hidden = window.scrollY < 360;
+    syncToTop();
     toTopTick = false;
   });
 }, { passive: true });
