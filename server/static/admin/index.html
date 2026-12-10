@@ -675,20 +675,38 @@
 
           <div class="card panel" data-pane="site" id="siteCard">
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点与访问</h2>
-            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
-              博客域名和后台域名<b>各自独立</b>，改一个不会动另一个。支持套 Cloudflare 小黄云，也支持不套；端口可以改到别的值。
-              保存后由服务器上的 root 助手校验并热重载 Caddy（失败自动回滚），不会把站点改挂。
+            <p class="domain-lead">
+              这个页面里的两个域名分别控制两个入口：<b>访客看到的博客</b>，和<b>你登录后台用的管理地址</b>。
+              它们独立保存、互不覆盖，必须都填且不能相同。
             </p>
 
-            <div class="ts-keys">
-              <div class="field">
-                <label for="siteBlogHost">博客域名</label>
-                <div class="field-box"><input id="siteBlogHost" type="text" maxlength="253" spellcheck="false" placeholder="blog.example.com"></div>
+            <div class="domain-grid">
+              <div class="domain-card domain-card-public">
+                <div class="domain-card-head"><span class="domain-tag">访客入口</span><b>博客前台域名</b></div>
+                <div class="field">
+                  <label for="siteBlogHost">访客打开首页 / 文章用的地址</label>
+                  <div class="field-box"><input id="siteBlogHost" type="text" maxlength="253" spellcheck="false" placeholder="blog.example.com"></div>
+                </div>
+                <p class="domain-help">影响首页、文章、RSS 和媒体链接。改这里不会动后台登录地址。</p>
               </div>
-              <div class="field">
-                <label for="siteAdminHost">后台域名</label>
-                <div class="field-box"><input id="siteAdminHost" type="text" maxlength="253" spellcheck="false" placeholder="admin.example.com"></div>
+              <div class="domain-card domain-card-admin">
+                <div class="domain-card-head"><span class="domain-tag">管理员入口</span><b>管理员后台域名</b></div>
+                <div class="field">
+                  <label for="siteAdminHost">你自己登录后台用的地址</label>
+                  <div class="field-box"><input id="siteAdminHost" type="text" maxlength="253" spellcheck="false" placeholder="admin.example.com"></div>
+                </div>
+                <p class="domain-help">影响登录页、管理后台和管理接口；配好后，博客域名下的 <code>/admin</code> 会自动跳到这里。</p>
               </div>
+            </div>
+
+            <div class="domain-callout">
+              <b>不知道该改哪一个？</b>
+              <span>给访客看的网址 → <b>博客前台域名</b>；自己登录管理用的网址 → <b>管理员后台域名</b>。只改其中一个再保存，另一个会保持当前值。</span>
+            </div>
+
+            <div class="scope-shared">
+              <span class="scope-shared-tag">两个域名共用</span>
+              <p><b>端口、TLS、证书与小黄云</b><span>包括下面的端口、TLS 模式、源站证书、小黄云开关和 ACME 邮箱；它们同时作用于博客前台和管理员后台，不能给两边设不同值。</span></p>
             </div>
 
             <div class="ts-nums">
@@ -710,12 +728,13 @@
               <label for="siteTlsMode">SSL / TLS 加密模式</label>
               <div class="field-box">
                 <select id="siteTlsMode">
-                  <option value="off">① HTTP 明文（配合 Cloudflare「Flexible」或内网反代）</option>
-                  <option value="internal">② 自签 HTTPS（配合 Cloudflare「Full」，小黄云下最省事）</option>
-                  <option value="auto">③ 自动申请证书（Let's Encrypt，配合「Full (strict)」或直连）</option>
-                  <option value="origin">④ Cloudflare 源站证书（Origin CA，配合「Full (strict)」）</option>
+                  <option value="off">① HTTP 明文</option>
+                  <option value="internal">② 自签 HTTPS</option>
+                  <option value="auto">③ Let's Encrypt 自动证书</option>
+                  <option value="origin">④ Cloudflare 源站证书</option>
                 </select>
               </div>
+              <span class="field-hint">和 Cloudflare 的搭配方式见下面「小黄云 + SSL 模式怎么配？」对照表。</span>
             </div>
 
             <div id="siteOriginCertBox" hidden style="border:1px solid var(--md-outline-variant);border-radius:14px;padding:12px;margin:0 0 14px;background:var(--md-surface-container-low)">
@@ -772,6 +791,7 @@
               <div class="field-box"><input id="siteLeEmail" type="email" maxlength="120" spellcheck="false" placeholder="you@example.com"></div>
             </div>
 
+            <p class="domain-save-note">保存后由服务器上的 root 助手校验并热重载 Caddy；失败会自动回滚，不会把站点改挂。</p>
             <div class="editor-actions" style="margin-top:0">
               <button class="btn btn-outlined" id="siteTestBtn" type="button"><span data-icon="activity" data-icon-class="sm"></span>测试是否可用</button>
               <button class="btn btn-filled" id="siteSaveBtn" type="button"><span data-icon="globe" data-icon-class="sm"></span>保存并应用</button>
@@ -819,9 +839,9 @@
                 <div class="field-box">
                   <select id="cfSslMode">
                     <option value="">不改动（只做域名 / 小黄云）</option>
-                    <option value="flexible">Flexible（源站 http；对应 ①）</option>
-                    <option value="full">Full（源站自签也认；对应 ② 或 ④）</option>
-                    <option value="strict">Full (strict)（源站证书必须有效；对应 ③ 或 ④）</option>
+                    <option value="flexible">Flexible（源站 http）</option>
+                    <option value="full">Full（源站自签也认）</option>
+                    <option value="strict">Full (strict)（证书需有效）</option>
                   </select>
                 </div>
               </div>
@@ -851,13 +871,13 @@
 
           <div class="card panel" data-pane="site">
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点信息</h2>
-            <div class="setting-row">
+            <div class="setting-row setting-row-input">
               <div class="lbl"><b>博客名称</b><span>显示在首页、页脚与浏览器标题</span></div>
               <input type="text" id="siteTitle" maxlength="80" style="width:180px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
             </div>
             <div class="kv-list" style="margin-top:10px">
-              <div class="kv-row"><span>博客地址</span><b class="mono" id="infoBlogHost">–</b></div>
-              <div class="kv-row"><span>管理地址</span><b class="mono" id="infoAdminHost">–</b></div>
+              <div class="kv-row"><span>博客前台地址</span><b class="mono" id="infoBlogHost">–</b></div>
+              <div class="kv-row"><span>管理员后台地址</span><b class="mono" id="infoAdminHost">–</b></div>
               <div class="kv-row"><span>版本</span><b id="infoVersion">–</b></div>
             </div>
           </div>
@@ -1125,12 +1145,21 @@
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
               只清站点配置，<b>不会动</b>管理员账号、文章、媒体和封禁记录。清掉后回到安装时的默认值。
             </p>
-            <div class="reset-row">
-              <select id="resetScope" aria-label="恢复范围">
-                <option value="appearance">外观与资料（站点名 / 管理员资料 / 头像框）</option>
-                <option value="security">安全与验证（Turnstile / 风控开关）</option>
-                <option value="all">全部设置（外观 + 安全）</option>
-              </select>
+            <div class="reset-options" role="radiogroup" aria-label="恢复范围">
+              <label class="reset-option">
+                <input type="radio" name="resetScope" value="appearance" checked>
+                <span class="reset-option-body"><b>外观与资料</b><small>站点名 / 管理员资料 / 头像框</small></span>
+              </label>
+              <label class="reset-option">
+                <input type="radio" name="resetScope" value="security">
+                <span class="reset-option-body"><b>安全与验证</b><small>Turnstile / 风控开关 / 登录保护</small></span>
+              </label>
+              <label class="reset-option">
+                <input type="radio" name="resetScope" value="all">
+                <span class="reset-option-body"><b>全部设置</b><small>外观与资料 + 安全与验证</small></span>
+              </label>
+            </div>
+            <div class="reset-actions">
               <button class="btn btn-outlined" id="resetBtn" type="button"><span data-icon="refresh"></span>恢复默认</button>
             </div>
           </div>
