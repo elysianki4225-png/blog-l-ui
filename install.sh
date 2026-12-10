@@ -1133,6 +1133,46 @@ EOF
       ok "已启用「站点与访问」助手：后台改域名 / 端口 / SSL 后自动热重载 Caddy" || \
       warn "站点配置助手启用失败（后台仍可保存，但需手动执行 sudo myblog-site-apply）"
   fi
+
+  # 在线更新助手：后台「系统更新」写请求文件，systemd path 以 root 身份下载新版、
+  # 备份旧代码、装依赖、重启并自检；失败自动回滚。应用本身不能写代码 / 重启自己。
+  if [ -f "$INSTALL_DIR/scripts/update_apply.sh" ]; then
+    install -m 0755 "$INSTALL_DIR/scripts/update_apply.sh" /usr/local/bin/myblog-update-apply
+    cat > /etc/systemd/system/myblog-update.service <<EOF
+[Unit]
+Description=MyBlog online update (GitHub main -> code, deps, restart, health check)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/myblog-update-apply
+Environment=MYBLOG_HOME=$INSTALL_DIR
+Environment=MYBLOG_APP_PORT=$APP_PORT
+Nice=10
+TimeoutStartSec=900
+EOF
+    cat > /etc/systemd/system/myblog-update.path <<EOF
+[Unit]
+Description=Watch MyBlog online update request
+
+[Path]
+PathModified=$INSTALL_DIR/data/update_request.json
+Unit=myblog-update.service
+
+[Install]
+WantedBy=paths.target
+EOF
+    # path 单元监听的是文件 inode；请求文件必须提前存在（后台只原地重写，不做 rename）
+    mkdir -p "$INSTALL_DIR/data"
+    [ -f "$INSTALL_DIR/data/update_request.json" ] || printf '{}\n' > "$INSTALL_DIR/data/update_request.json"
+    chown myblog:myblog "$INSTALL_DIR/data/update_request.json" 2>/dev/null || true
+    systemctl daemon-reload
+    systemctl enable myblog-update.path >/dev/null 2>&1 || true
+    systemctl restart myblog-update.path >/dev/null 2>&1 && \
+      ok "已启用「系统更新」助手：后台可从 GitHub 拉新版并自检 / 回滚" || \
+      warn "系统更新助手启用失败（后台仍可检查版本，但不能一键更新；可重跑 install.sh）"
+  fi
 fi
 step services done
 

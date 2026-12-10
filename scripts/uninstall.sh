@@ -11,6 +11,7 @@ PURGE=0
 for arg in "$@"; do
   case "$arg" in
     --purge) PURGE=1; KEEP_DATA=0;;
+    --keep)  KEEP_DATA=1;;
     --yes|-y) ASSUME_YES=1;;
   esac
 done
@@ -24,6 +25,10 @@ if [ "$ASSUME_YES" != "1" ]; then
   case "$ans" in [Yy]*) ;; *) echo "已取消"; exit 0;; esac
 fi
 
+systemctl stop myblog-update.path myblog-update.service 2>/dev/null || true
+systemctl disable myblog-update.path 2>/dev/null || true
+rm -f /etc/systemd/system/myblog-update.path /etc/systemd/system/myblog-update.service
+rm -f /usr/local/bin/myblog-update-apply
 systemctl stop myblog 2>/dev/null || true
 systemctl disable myblog 2>/dev/null || true
 rm -f /etc/systemd/system/myblog.service

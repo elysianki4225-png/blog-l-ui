@@ -52,6 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 - 原生 JS、无框架开销；入场 / 悬停 / 翻页动画克制（尊重「减少动态效果」），图标内联 SVG，字体自托管（不依赖 CDN 与在线字体，国内可直接打开）
 
 ### 管理后台
+- **在线更新**：后台「系统更新」里点「检查更新」对比 GitHub main 最新提交，确认后由 root 助手下载新版 → 备份旧代码 → 安装依赖 → 编译 / 导入自检 → 重启服务 → 检查 `/healthz`。**只替换程序代码，不会删除或覆盖 `data/` 与 `config.json`（但新版本启动可能写入 / 迁移数据库，升级前仍请备份 `data/`）**；替换代码后任一步失败会自动回滚，并明确提示失败步骤、备份路径和重装命令。更新助手由 `install.sh` 注册（老安装需重跑一次安装脚本），首次更新后会在 `data/app_commit.json` 记录本地 commit
 - **四级账号权限**：管理员（全部）/ 副管理员（日常运营全部，不能管账号）/ 编辑（只能写文章、传媒体）/ 只读（只能看）。左侧菜单和按钮会按等级自动隐藏，服务端每个接口都按权限点校验（直接调接口也会 403），账号页可直接下拉改角色，批量建号也能指定角色
 - **把「设置」拆成多个面板**：外观与资料 / 广告与备案 / 站点与访问 / 安全与登录 / 存储与备份 / 网络与代理，各有独立入口，不再一股脑塞在一页里
 - **后台安全加固**：写操作校验 Origin（跨站表单 / fetch 直接 403）· 后台页面 `X-Frame-Options: DENY` + CSP + `no-store` + `Referrer-Policy: no-referrer` · 登录审计（成功 / 失败 / 锁定原因都能查）· 同一 IP + 账号连错 6 次锁 15 分钟 · 「登录设备」可查看 IP / 浏览器并单独下线或一键下线其它设备
@@ -215,8 +216,9 @@ l-ui admin    # 只查管理后台地址（附带 HTTPS 是否就绪）
 systemctl status myblog     # 后端状态
 journalctl -u myblog -f     # 后端实时日志
 systemctl reload caddy      # 重载 HTTPS 配置
-sudo bash scripts/uninstall.sh --purge  # 卸载（默认保留数据）
-# 本发行版按「每次改动全新重装」设计：改完代码 → 卸载 → 重新跑 install.sh
+sudo bash scripts/uninstall.sh --keep    # 卸载（保留数据；--purge 连数据一起删）
+# 日常升级优先用后台「系统更新」；更新助手本身或 systemd 单元需要修复时再重跑 install.sh
+# 重装不会删除 data/ 与 config.json（只有 uninstall.sh --purge 会连数据一起删）
 ```
 
 ---
@@ -288,6 +290,7 @@ sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码  
 install.sh            # 一键部署脚本（支持 apt / dnf 系）
 scripts/uninstall.sh  # 卸载（默认保留数据；--purge 连数据一起清空）
 scripts/l-ui.sh       # l-ui 管理命令（安装后可在 SSH 里直接输入 l-ui）
+scripts/update_apply.sh # 在线更新 root 助手（后台「系统更新」触发；失败自动回滚）
 server/
   app/                # FastAPI 后端（public / admin_core / admin_posts / admin_sec）
   static/
