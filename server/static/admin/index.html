@@ -886,15 +886,16 @@
 
             <div class="field" style="margin-bottom:10px">
               <label for="cfTokenInput">Cloudflare API Token</label>
-              <div class="field-box"><input id="cfTokenInput" type="password" maxlength="200" spellcheck="false" autocomplete="off" placeholder="粘贴 Token：需要 Zone:Read + DNS:Edit，想改 SSL 再加 Zone Settings:Edit"></div>
+              <div class="field-box"><input id="cfTokenInput" type="password" maxlength="200" spellcheck="false" autocomplete="off" placeholder="粘贴 Token：需要 Zone:Read + DNS:Edit，想改 SSL 再加 Zone Settings:Edit，想检测回源端口再加 Zone Rulesets:Read"></div>
             </div>
             <p class="field-hint" style="margin:-4px 0 10px">
-              Cloudflare 控制台 → My Profile → API Tokens → Create Token → 自定义模板，权限按上面的来，Zone Resources 选你的域名；保存时会先调接口验证一次。
+              Cloudflare 控制台 → My Profile → API Tokens → Create Token → 自定义模板，权限按上面的来，Zone Resources 选你的域名；保存时会先调接口验证一次。只读 Origin Rules 回源端口需要额外的 <b>Zone Rulesets:Read</b>，没有也能用，只是检测时读不到回源端口。
             </p>
             <div class="editor-actions" style="margin-top:0">
               <button class="btn btn-outlined" id="cfTokenSaveBtn" type="button">保存并验证 Token</button>
               <button class="btn btn-text" id="cfTokenClearBtn" type="button">清除 Token</button>
               <button class="btn btn-text" id="cfStatusBtn" type="button">读取 Cloudflare 状态</button>
+              <button class="btn btn-tonal" id="cfAdoptBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>检测 CF 当前设置并套用</button>
             </div>
             <p class="field-hint" id="cfTokenHint">还没有保存 Token。</p>
 

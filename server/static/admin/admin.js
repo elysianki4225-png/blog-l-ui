@@ -132,6 +132,15 @@ function confirmDialog({ title, bodyHTML = '', confirmLabel = '确定', danger =
     box.querySelector('[data-dialog-confirm]').addEventListener('click', () => closeDialog(true));
   });
 }
+function showInfoDialog(title, bodyHTML = '') {
+  const box = openDialog(`
+    <h2>${esc(title)}</h2>
+    ${bodyHTML ? `<div style="font-size:14px;line-height:1.8;color:var(--md-on-surface-variant)">${bodyHTML}</div>` : ''}
+    <div class="dialog-actions">
+      <button class="btn btn-filled" data-dialog-ok>知道了</button>
+    </div>`);
+  box.querySelector('[data-dialog-ok]').addEventListener('click', () => closeDialog(true));
+}
 dialogScrim.addEventListener('click', (e) => { if (e.target === dialogScrim) closeDialog(null); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && dialogScrim.classList.contains('open')) closeDialog(null); });
 
@@ -240,7 +249,14 @@ $$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', () => act
 $('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('storage'));
 $('#quickMaintenanceBtn')?.addEventListener('click', async () => {
   const next = !maintenanceOn;
-  if (next && !window.confirm('开启后访客只能看到维护页，管理后台仍可用。确定开启？')) return;
+  if (next) {
+    const ok = await confirmDialog({
+      title: '开启维护模式',
+      bodyHTML: '开启后访客只能看到维护页，管理后台仍然可用。',
+      confirmLabel: '开启维护',
+    });
+    if (!ok) return;
+  }
   const btn = $('#quickMaintenanceBtn');
   btn.disabled = true;
   try {
@@ -2027,7 +2043,12 @@ if ($('#siteTestBtn')) {
 let siteTimers = [];
 if ($('#siteSaveBtn')) {
   $('#siteSaveBtn').addEventListener('click', async () => {
-    if (!confirm('保存后会按新配置热重载 Caddy（失败自动回滚）。\n如果域名 / 端口改错，可能暂时打不开站点，确定继续？')) return;
+    const ok = await confirmDialog({
+      title: '保存并应用站点配置',
+      bodyHTML: '保存后会按新配置热重载 Caddy（<b>失败自动回滚</b>）。如果域名 / 端口改错，可能暂时打不开站点。确定继续？',
+      confirmLabel: '保存并应用',
+    });
+    if (!ok) return;
     const btn = $('#siteSaveBtn');
     btn.disabled = true;
     try {
@@ -2359,7 +2380,11 @@ async function saveMaintenance() {
   const hint = $('#maintenanceHint');
   const want = !!$('#maintenanceEnabled').checked;
   if (want && !maintenanceState.enabled) {
-    const ok = confirm('打开后所有访客会立刻看到维护页，搜索引擎和互联网档案馆也一样。\n管理后台仍然可用，确定现在打开？');
+    const ok = await confirmDialog({
+      title: '打开维护模式',
+      bodyHTML: '打开后所有访客会立刻看到维护页，搜索引擎和互联网档案馆也一样；管理后台仍然可用。',
+      confirmLabel: '现在打开',
+    });
     if (!ok) { $('#maintenanceEnabled').checked = false; return; }
   }
   if (btn) btn.disabled = true;
@@ -2853,6 +2878,153 @@ if ($('#cfBindBtn')) {
   });
 }
 
+/* ---------- 检测 Cloudflare 当前设置，并询问是否套用到面板 ---------- */
+const CF_SSL_VALUES = new Set(['off', 'flexible', 'full', 'strict']);
+
+function cfOriginPortFor(host, zone) {
+  const rules = (zone && zone.origin_rules) || [];
+  // 只认「整条规则就是这个域名」的简单写法；带路径 / 组合条件的不自动套用，避免误改端口。
+  const exact = /^\s*\(?\s*http\.host\s+eq\s+"([^"]+)"\s*\)?\s*$/i;
+  for (let i = rules.length - 1; i >= 0; i -= 1) {
+    const m = exact.exec(String(rules[i].expression || ''));
+    if (m && m[1].toLowerCase() === host.toLowerCase()) return Number(rules[i].port) || null;
+  }
+  return null;
+}
+
+function cfDetectPlan(data) {
+  return SITE_DOMAINS.map(({ key, prefix, label }) => {
+    const saved = (data.domains || []).find((d) => d.key === key) || {};
+    const host = (saved.host || '').trim();
+    const formHost = (siteDomainFromForm(prefix).host || '').trim();
+    const entry = host ? (data.hosts || []).find((h) => h.host === host) || null : null;
+    const zone = entry && entry.zone ? entry.zone : null;
+    const ssl = zone && CF_SSL_VALUES.has(zone.ssl) ? zone.ssl : '';
+    const always = zone && (zone.always_use_https === 'on' || zone.always_use_https === 'off')
+      ? zone.always_use_https : '';
+    return {
+      key, prefix, label, host, formHost, entry, zone,
+      mismatch: !!host && formHost !== host,
+      proxied: entry && typeof entry.proxied === 'boolean' ? entry.proxied : null,
+      ssl, always,
+      originPort: host ? cfOriginPortFor(host, zone) : null,
+      originRuleCount: zone && Array.isArray(zone.origin_rules) ? zone.origin_rules.length : 0,
+      originError: zone && zone.origin_rules_error ? zone.origin_rules_error : '',
+      settingsError: zone && zone.settings_error ? zone.settings_error : '',
+      detail: entry && entry.detail ? entry.detail : '',
+    };
+  });
+}
+
+function cfPlanChanges(p) {
+  if (!p.host || p.mismatch) return [];
+  const cur = siteDomainFromForm(p.prefix);
+  const out = [];
+  if (p.proxied !== null && cur.cf_proxy !== p.proxied) out.push('小黄云');
+  if (p.ssl && cur.cf_ssl_mode !== p.ssl) out.push('SSL');
+  if (p.always && cur.cf_always_https !== (p.always === 'on')) out.push('Always HTTPS');
+  const activePort = cur.tls_mode === 'off' ? cur.http_port : cur.https_port;
+  if (p.originPort && activePort !== p.originPort) out.push(`回源端口 ${p.originPort}`);
+  return out;
+}
+
+function cfDetectRow(p) {
+  const proxyBad = p.proxied === null;
+  const sslBad = !p.ssl;
+  const alwaysBad = !p.always;
+  const proxyText = p.proxied === null ? '未找到 DNS 记录' : p.proxied ? '橙云（开）' : '灰云（关）';
+  const sslText = p.ssl || (p.settingsError ? '读不到' : '未知');
+  const alwaysText = p.always === 'on' ? '开启' : p.always === 'off' ? '关闭' : (p.settingsError ? '读不到' : '未知');
+  let bits = [
+    `<span class="cf-detect-bit ${proxyBad ? 'bad' : ''}">小黄云：${esc(proxyText)}</span>`,
+    `<span class="cf-detect-bit ${sslBad ? 'bad' : ''}">SSL：${esc(sslText)}</span>`,
+    `<span class="cf-detect-bit ${alwaysBad ? 'bad' : ''}">Always HTTPS：${esc(alwaysText)}</span>`,
+  ].join('');
+  let note = '';
+  if (p.originPort) {
+    bits += `<span class="cf-detect-bit">回源端口：${p.originPort}（Origin Rules）</span>`;
+  }
+  if (p.mismatch) note += `<div class="cf-detect-note">⚠️ 卡片里现在是「${esc(p.formHost || '空')}」，和已保存的「${esc(p.host)}」不一致；先保存域名再套用。</div>`;
+  else if (!p.entry) note += '<div class="cf-detect-note">Cloudflare 上还没找到这个域名的 A / AAAA / CNAME 记录。</div>';
+  if (p.settingsError) note += `<div class="cf-detect-note">Zone 设置读取失败：${esc(p.settingsError)}</div>`;
+  if (!p.originPort && p.originRuleCount) {
+    note += `<div class="cf-detect-note">这个 Zone 有 ${p.originRuleCount} 条 Origin Rules，但没有匹配这个域名的「http.host eq "域名"」单域名规则，回源端口未自动套用；需要的话请手动填。</div>`;
+  }
+  if (p.originError) note += `<div class="cf-detect-note">Origin Rules 读取失败：${esc(p.originError)}（需要 Token 额外给 Zone Rulesets:Read；不影响其它设置）</div>`;
+  if (!note && p.detail) note = `<div class="cf-detect-note">${esc(p.detail)}</div>`;
+  return `<div class="cf-detect-row"><b>${esc(p.label)} · ${esc(p.host || '还没保存域名')}</b>` +
+    `<div class="cf-detect-bits">${bits}</div>${note}</div>`;
+}
+
+function applyCfPlan(plan) {
+  let changed = 0;
+  plan.forEach((p) => {
+    if (!p.host || p.mismatch) return;
+    if (p.proxied !== null) $(`#${p.prefix}CfProxy`).checked = p.proxied;
+    if (p.ssl) $(`#${p.prefix}CfSsl`).value = p.ssl;
+    if (p.always) $(`#${p.prefix}CfHttps`).value = p.always;
+    if (p.originPort) {
+      const tls = ($(`#${p.prefix}TlsMode`) || {}).value || 'auto';
+      const portInput = $(`#${p.prefix}${tls === 'off' ? 'HttpPort' : 'HttpsPort'}`);
+      if (portInput) portInput.value = p.originPort;
+    }
+    syncDomainCfControls(p.prefix);
+    changed += 1;
+  });
+  cfBindSummary();
+  if (changed) snack('已套用到面板；检查后点「保存并应用」');
+}
+
+async function detectCfSettingsAndAsk() {
+  const btn = $('#cfAdoptBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api('/api/admin/cf/status', { timeout: 45000 });
+    renderCfStatus(data);
+    if (!data.token_ok) {
+      snack(data.error || 'Cloudflare Token 不可用，先在上面保存并验证 Token');
+      return;
+    }
+    const plan = cfDetectPlan(data);
+    if (!plan.some((p) => p.host)) {
+      snack('先在「站点与访问」里填好两个域名并保存，再来检测');
+      return;
+    }
+    const rows = plan.map(cfDetectRow).join('');
+    const changes = plan.reduce((n, p) => n + cfPlanChanges(p).length, 0);
+    const hasMismatch = plan.some((p) => p.mismatch);
+    const usable = plan.some((p) => p.host && !p.mismatch &&
+      (p.proxied !== null || p.ssl || p.always || p.originPort));
+    const intro = '<div style="margin-bottom:2px">下面是 Cloudflare 现在<b>实际生效</b>的设置。套用只会改上面两张卡的「小黄云 / CF SSL / Always HTTPS / 检测到的回源端口」，不会自动保存，也不会改 TLS 模式。回源端口只自动识别 <code>http.host eq "域名"</code> 这种单域名规则。</div>';
+    const body = `${intro}<div class="cf-detect-list">${rows}</div>` +
+      '<div class="cf-detect-note">保存时如果 CF SSL 和源站 TLS 对不上（例如 CF 是 Flexible 但源站是 HTTPS），面板仍会拦下并提示改哪一边。</div>';
+    if (!changes) {
+      if (hasMismatch) {
+        showInfoDialog('先保存域名再检测', `${body}<div style="margin-top:10px"><b>卡片里的域名和已保存的不一致，先点「保存并应用」保存域名，再回来检测。</b></div>`);
+      } else if (!usable) {
+        showInfoDialog('没有可套用的设置', `${body}<div style="margin-top:10px"><b>没有读到可以套用的 Cloudflare 设置；先确认 DNS 记录和 Token 权限。</b></div>`);
+      } else {
+        showInfoDialog('Cloudflare 设置已对齐', `${body}<div style="margin-top:10px"><b>面板里的值和 Cloudflare 当前值一致，不需要套用。</b></div>`);
+      }
+      return;
+    }
+    const ok = await confirmDialog({
+      title: '检测到 Cloudflare 设置',
+      bodyHTML: body,
+      confirmLabel: '套用到面板',
+    });
+    if (ok) applyCfPlan(plan);
+  } catch (e) {
+    snack(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+if ($('#cfAdoptBtn')) {
+  $('#cfAdoptBtn').addEventListener('click', detectCfSettingsAndAsk);
+}
+
 loadCfTokenState();
 
 /* ---------- 备份与数据：导出 / 导入 / 恢复默认设置 ---------- */
@@ -2881,7 +3053,12 @@ if ($('#importFile')) {
     e.target.value = '';
     if (!file) return;
     if (!/json$/i.test(file.name)) { snack('请选择 .json 备份文件'); return; }
-    if (!confirm('导入会覆盖当前的文章、媒体索引、封禁和统计（管理员账号与密码不受影响）。\n导入前会自动快照当前数据库，继续？')) return;
+    const ok = await confirmDialog({
+      title: '导入整站备份',
+      bodyHTML: '导入会覆盖当前的文章、媒体索引、封禁和统计（管理员账号与密码不受影响）。导入前会自动快照当前数据库。',
+      confirmLabel: '继续导入',
+    });
+    if (!ok) return;
     const hint = $('#importHint');
     const btn = $('#importFile');
     try {
@@ -2968,7 +3145,12 @@ if ($('#settingsImportFile')) {
 
 if ($('#importTgBtn')) {
   $('#importTgBtn').addEventListener('click', async () => {
-    if (!confirm('从 TG 恢复「最近一次发送」的备份？会覆盖当前文章、媒体索引、封禁和统计。\n导入前会自动快照当前数据库，继续？')) return;
+    const ok = await confirmDialog({
+      title: '从 Telegram 恢复备份',
+      bodyHTML: '会覆盖当前文章、媒体索引、封禁和统计；导入前会自动快照当前数据库。',
+      confirmLabel: '继续恢复',
+    });
+    if (!ok) return;
     const btn = $('#importTgBtn');
     btn.disabled = true;
     try {
@@ -2986,7 +3168,13 @@ if ($('#resetBtn')) {
     const scopeEl = document.querySelector('input[name="resetScope"]:checked');
     const scope = scopeEl ? scopeEl.value : 'appearance';
     const names = { appearance: '外观与资料', security: '安全与验证', all: '全部设置' };
-    if (!confirm(`恢复「${names[scope] || scope}」的默认值？\n不会动管理员账号、文章、媒体与封禁记录。`)) return;
+    const ok = await confirmDialog({
+      title: '恢复默认设置',
+      bodyHTML: `恢复「<b>${esc(names[scope] || scope)}</b>」的默认值？不会动管理员账号、文章、媒体与封禁记录。`,
+      confirmLabel: '恢复默认',
+      danger: true,
+    });
+    if (!ok) return;
     const btn = $('#resetBtn');
     btn.disabled = true;
     try {

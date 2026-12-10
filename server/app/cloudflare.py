@@ -5,6 +5,7 @@
 - 列出账号下所有 Zone，按域名后缀匹配到某个站点
 - 查询 / 创建 / 更新 DNS 记录（A / AAAA / CNAME），并把小黄云（proxied）打开
 - 读取 / 修改 Zone 的 SSL 模式（off / flexible / full / strict）与「始终使用 HTTPS」
+- 尽力读取 Zone 的 Origin Rules 回源端口（Token 没给 Rulesets:Read 时只返回空 + 错误，不影响其它能力）
 - 探测服务器公网 IP（用于创建 A 记录）
 
 设计原则：
@@ -26,7 +27,9 @@ SSL_MODES = ("off", "flexible", "full", "strict")
 
 
 class CFError(Exception):
-    pass
+    def __init__(self, message: str, status_code: int = 0):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 async def _request(method: str, path: str, token: str, *, params=None, json_body=None,
@@ -46,11 +49,12 @@ async def _request(method: str, path: str, token: str, *, params=None, json_body
     except Exception as e:
         raise CFError(f"Cloudflare 返回了非 JSON 响应（HTTP {resp.status_code}）") from e
     if resp.status_code in (401, 403):
-        raise CFError("Token 无效或权限不足（需要 Zone:Read + DNS:Edit + Zone Settings:Edit）")
+        raise CFError("Token 无效或权限不足（需要 Zone:Read + DNS:Edit + Zone Settings:Edit）",
+                      resp.status_code)
     if not data.get("success", False):
         errors = data.get("errors") or []
         msg = "；".join(f"{e.get('code', '')} {e.get('message', '')}".strip() for e in errors) or f"HTTP {resp.status_code}"
-        raise CFError(f"Cloudflare 拒绝了请求：{msg}")
+        raise CFError(f"Cloudflare 拒绝了请求：{msg}", resp.status_code)
     return data.get("result")
 
 
@@ -143,6 +147,35 @@ async def set_zone_setting(token: str, zone_id: str, name: str, value: str) -> s
     return str((result or {}).get("value", value))
 
 
+async def origin_rules(token: str, zone_id: str) -> dict:
+    """读取 Zone 的 Origin Rules（回源端口改写），读不到时返回 error 而不影响其它设置。"""
+    try:
+        result = await _request("GET", f"/zones/{zone_id}/rulesets/phases/http_request_origin/entrypoint", token)
+    except CFError as e:
+        if getattr(e, "status_code", 0) == 404:
+            return {"rules": [], "error": ""}
+        return {"rules": [], "error": str(e)}
+    rules = []
+    for r in (result or {}).get("rules") or []:
+        if r.get("enabled") is False:
+            continue
+        params = r.get("action_parameters") or {}
+        origin = params.get("origin") or {}
+        try:
+            port = int(origin.get("port"))
+        except (TypeError, ValueError):
+            continue
+        if not (1 <= port <= 65535):
+            continue
+        rules.append({
+            "id": r.get("id", ""),
+            "expression": r.get("expression", ""),
+            "description": r.get("description", ""),
+            "port": port,
+        })
+    return {"rules": rules, "error": ""}
+
+
 async def detect_public_ip() -> str:
     """探测服务器公网出口 IP：先问 ipify，再退到 Cloudflare trace。"""
     try:
@@ -196,10 +229,12 @@ async def status(hosts: list[str], token: str) -> dict:
         return out
     out["zones"] = zones
     zone_settings: dict[str, dict] = {}
+    zone_origins: dict[str, dict] = {}
     for host in hosts:
         if not host:
             continue
-        entry: dict = {"host": host, "zone": None, "records": [], "ok": False, "detail": ""}
+        entry: dict = {"host": host, "zone": None, "records": [], "ok": False,
+                       "proxied": None, "record": None, "detail": ""}
         zone = match_zone(host, zones)
         if not zone:
             entry["detail"] = "这个域名不在当前账号的任何 Zone 里（可以先在 Cloudflare 添加站点，或换一个有权限的 Token）"
@@ -213,9 +248,13 @@ async def status(hosts: list[str], token: str) -> dict:
                     "ssl": await zone_setting(token, zone["id"], "ssl"),
                     "always_use_https": await zone_setting(token, zone["id"], "always_use_https"),
                 }
-            except CFError:
-                zone_settings[zone["id"]] = {"ssl": "", "always_use_https": ""}
+            except CFError as e:
+                zone_settings[zone["id"]] = {"ssl": "", "always_use_https": "", "settings_error": str(e)}
         entry["zone"].update(zone_settings[zone["id"]])
+        if zone["id"] not in zone_origins:
+            zone_origins[zone["id"]] = await origin_rules(token, zone["id"])
+        entry["zone"]["origin_rules"] = zone_origins[zone["id"]].get("rules", [])
+        entry["zone"]["origin_rules_error"] = zone_origins[zone["id"]].get("error", "")
         try:
             entry["records"] = await list_records(token, zone["id"], host)
         except CFError as e:
@@ -232,6 +271,9 @@ async def status(hosts: list[str], token: str) -> dict:
         else:
             rec = usable[0]
             entry["ok"] = True
+            entry["proxied"] = bool(rec["proxied"])
+            entry["record"] = {"type": rec["type"], "content": rec["content"],
+                               "ttl": rec.get("ttl"), "proxied": bool(rec["proxied"])}
             entry["detail"] = f"{rec['type']} → {rec['content']}，小黄云{'已开' if rec['proxied'] else '没开'}"
             if not rec["proxied"]:
                 entry["detail"] += "（灰云：Cloudflare 只做 DNS，不走 CDN）"
