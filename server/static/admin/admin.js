@@ -1829,17 +1829,93 @@ $('#changePassBtn').addEventListener('click', async () => {
   } catch (e) { snack(e.message); }
 });
 /* ---------- 站点与访问：域名 / 端口 / TLS / 小黄云 ---------- */
+const SITE_DOMAINS = [
+  { key: 'blog', prefix: 'siteBlog', label: '访客入口', bind: 'cfBindBlog' },
+  { key: 'admin', prefix: 'siteAdmin', label: '管理员入口', bind: 'cfBindAdmin' },
+];
+
+function siteDomainFromForm(prefix) {
+  const val = (id) => ($(`#${prefix}${id}`) ? $(`#${prefix}${id}`).value : '');
+  const always = val('CfHttps');
+  return {
+    host: (val('Host') || '').trim(),
+    http_port: Number(val('HttpPort')) || 80,
+    https_port: Number(val('HttpsPort')) || 443,
+    tls_mode: val('TlsMode') || 'auto',
+    cf_proxy: !!( $(`#${prefix}CfProxy`) && $(`#${prefix}CfProxy`).checked),
+    cf_ssl_mode: val('CfSsl') || '',
+    cf_always_https: always === '' ? null : always === 'on',
+  };
+}
+
 function sitePayload() {
   return {
-    blog_host: ($('#siteBlogHost').value || '').trim(),
-    admin_host: ($('#siteAdminHost').value || '').trim(),
     app_port: Number($('#siteAppPort').value) || 8000,
-    http_port: Number($('#siteHttpPort').value) || 80,
-    https_port: Number($('#siteHttpsPort').value) || 443,
-    tls_mode: $('#siteTlsMode').value || 'auto',
-    cf_proxy: !!$('#siteCfProxy').checked,
     le_email: ($('#siteLeEmail').value || '').trim(),
+    blog: siteDomainFromForm('siteBlog'),
+    admin: siteDomainFromForm('siteAdmin'),
   };
+}
+
+function domainConfigFromSnapshot(c, key) {
+  const d = c && c[key];
+  if (d && typeof d === 'object') return d;
+  // 兼容旧快照（扁平字段）
+  return {
+    host: c && c[`${key}_host`] || '',
+    http_port: c && c.http_port || 80,
+    https_port: c && c.https_port || 443,
+    tls_mode: c && c.tls_mode || 'auto',
+    cf_proxy: !!(c && c.cf_proxy),
+    cf_ssl_mode: '',
+    cf_always_https: null,
+  };
+}
+
+function fillDomainForm(prefix, d) {
+  $(`#${prefix}Host`).value = d.host || '';
+  $(`#${prefix}HttpPort`).value = d.http_port || 80;
+  $(`#${prefix}HttpsPort`).value = d.https_port || 443;
+  $(`#${prefix}TlsMode`).value = d.tls_mode || 'auto';
+  $(`#${prefix}CfProxy`).checked = !!d.cf_proxy;
+  $(`#${prefix}CfSsl`).value = d.cf_ssl_mode || '';
+  const always = d.cf_always_https;
+  $(`#${prefix}CfHttps`).value = always === true ? 'on' : always === false ? 'off' : '';
+}
+
+function syncDomainCfControls(prefix) {
+  const proxy = $(`#${prefix}CfProxy`);
+  if (!proxy) return;
+  const on = !!proxy.checked;
+  ['CfSsl', 'CfHttps'].forEach((name) => {
+    const el = $(`#${prefix}${name}`);
+    if (!el) return;
+    el.disabled = !on;
+    const field = el.closest('.field');
+    if (field) field.classList.toggle('is-disabled', !on);
+  });
+}
+
+function cfBindSummary() {
+  SITE_DOMAINS.forEach(({ prefix, bind, label }) => {
+    const host = ($(`#${prefix}Host`) || {}).value || '';
+    const hostEl = $(`#${bind}Host`);
+    const metaEl = $(`#${bind}Meta`);
+    if (hostEl) hostEl.textContent = host || '还没填域名';
+    if (!metaEl) return;
+    const cf = $(`#${prefix}CfProxy`) && $(`#${prefix}CfProxy`).checked;
+    const ssl = ($(`#${prefix}CfSsl`) || {}).value || '';
+    const always = ($(`#${prefix}CfHttps`) || {}).value || '';
+    const bits = [cf ? '小黄云开（橙云）' : '小黄云关（灰云）'];
+    if (cf) {
+      bits.push(ssl ? `SSL ${ssl}` : 'SSL 不改');
+      bits.push(always === 'on' ? 'Always HTTPS 开' : always === 'off' ? 'Always HTTPS 关' : 'Always HTTPS 不改');
+    } else {
+      bits.push('灰云不改 Zone 设置');
+    }
+    metaEl.textContent = bits.join(' · ');
+    metaEl.title = `${label}的绑定设置取自上面的配置卡片`;
+  });
 }
 
 function renderSiteStatus(site) {
@@ -1853,6 +1929,9 @@ function renderSiteStatus(site) {
   } else {
     parts.push('⚠️ 还没装 root 助手：保存后需在服务器执行 sudo bash <安装目录>/scripts/site_apply.sh（重跑 install.sh 可自动装上，以后一键应用）');
   }
+  if (site.errors && site.errors.length) {
+    parts.push('⚠️ 配置有误：' + site.errors.join('；'));
+  }
   if (site.warnings && site.warnings.length) {
     parts.push('提示：' + site.warnings.join(' '));
   }
@@ -1865,16 +1944,13 @@ function renderSiteStatus(site) {
 function fillSiteForm(site) {
   if (!site || !site.config) return;
   const c = site.config;
-  $('#siteBlogHost').value = c.blog_host || '';
-  $('#siteAdminHost').value = c.admin_host || '';
   $('#siteAppPort').value = c.app_port || 8000;
-  $('#siteHttpPort').value = c.http_port || 80;
-  $('#siteHttpsPort').value = c.https_port || 443;
-  $('#siteTlsMode').value = c.tls_mode || 'auto';
-  $('#siteCfProxy').checked = !!c.cf_proxy;
+  fillDomainForm('siteBlog', domainConfigFromSnapshot(c, 'blog'));
+  fillDomainForm('siteAdmin', domainConfigFromSnapshot(c, 'admin'));
   $('#siteLeEmail').value = c.le_email || '';
   const pre = $('#siteCaddyfile');
   if (pre) pre.textContent = site.caddyfile || '';
+  cfBindSummary();
   renderSiteStatus(site);
 }
 
@@ -2465,31 +2541,49 @@ async function loadAudit() {
 /* ---------- Cloudflare 源站证书（Origin CA） ---------- */
 let lastOriginCert = null;
 
+function originTlsSelected() {
+  return ['siteBlogTlsMode', 'siteAdminTlsMode'].some((id) => ($(`#${id}`) || {}).value === 'origin');
+}
+
 function renderOriginCert(info) {
   const box = $('#siteOriginCertBox');
   if (!box) return;
   lastOriginCert = info || null;
-  box.hidden = ($('#siteTlsMode').value || 'auto') !== 'origin';
+  box.hidden = !originTlsSelected();
   const st = $('#siteOriginCertStatus');
   if (!st) return;
   if (info && info.set) {
     const days = Number(info.days_left);
     const expiring = Number.isFinite(days) && days <= 14;
     const names = (info.names || []).join(', ') || '（证书里没写域名）';
-    let text = `已上传：${names} · 有效到 ${esc(info.not_after || '?')}`;
+    let text = `已上传：${esc(names)} · 有效到 ${esc(info.not_after || '?')}`;
     if (Number.isFinite(days)) text += `（剩 ${days} 天${expiring ? '，⚠️ 快到期了' : ''}）`;
     if (info.error) text += ` · 解析异常：${esc(info.error)}`;
     st.innerHTML = text;
     st.style.color = expiring ? 'var(--md-error, #b3261e)' : '';
   } else {
-    st.textContent = '还没有上传证书（选 ④ 时必须上传，否则保存会被拦下）';
+    st.textContent = '还没有上传证书（任一域名选 ④ 时必须上传，否则保存会被拦下）';
     st.style.color = '';
   }
 }
 
-if ($('#siteTlsMode')) {
-  $('#siteTlsMode').addEventListener('change', () => renderOriginCert(lastOriginCert));
-}
+['siteBlogTlsMode', 'siteAdminTlsMode'].forEach((id) => {
+  if ($(`#${id}`)) $(`#${id}`).addEventListener('change', () => renderOriginCert(lastOriginCert));
+});
+
+// 站点输入变化时同步 Cloudflare 卡片的绑定摘要；不用只靠用户切到那张卡片才发现值过期
+['siteBlogHost', 'siteBlogCfSsl', 'siteBlogCfHttps',
+ 'siteAdminHost', 'siteAdminCfSsl', 'siteAdminCfHttps'].forEach((id) => {
+  const el = $(`#${id}`);
+  if (!el) return;
+  el.addEventListener('input', cfBindSummary);
+  el.addEventListener('change', cfBindSummary);
+});
+[['siteBlogCfProxy', 'siteBlog'], ['siteAdminCfProxy', 'siteAdmin']].forEach(([proxyId, prefix]) => {
+  const el = $(`#${proxyId}`);
+  if (!el) return;
+  el.addEventListener('change', () => { syncDomainCfControls(prefix); cfBindSummary(); });
+});
 
 if ($('#siteOriginCertFile')) {
   $('#siteOriginCertFile').addEventListener('change', async (e) => {
@@ -2547,13 +2641,16 @@ if ($('#siteOriginCertClear')) {
     try {
       const r = await api('/api/admin/site/origin-cert', { method: 'DELETE' });
       renderOriginCert(r.cert);
-      snack('已清除');
+      snack(r.detail || '已清除');
     } catch (e) { snack(e.message); }
   });
 }
 
 /* ---------- Cloudflare 小黄云绑定 ---------- */
+let lastCfStatus = null;
+
 function renderCfStatus(data) {
+  lastCfStatus = data || null;
   const hint = $('#cfTokenHint');
   if (hint) {
     if (!data.token_set) hint.textContent = '还没有保存 Token。';
@@ -2568,7 +2665,10 @@ function renderCfStatus(data) {
     const zone = h.zone ? `${h.zone.name}（SSL：${h.zone.ssl || '?'}，Always HTTPS：${h.zone.always_use_https || '?'}）` : '没匹配到 Zone';
     return `<div class="site-check ${h.ok ? 'ok' : 'bad'}"><b>${h.ok ? '✓' : '✕'} ${esc(h.host)}</b><span>${esc(zone)}<br>${esc(h.detail || '')}</span></div>`;
   }).join('');
-  box.innerHTML = `<div class="site-test-head ${data.token_ok ? 'ok' : 'bad'}">${data.token_ok ? 'Cloudflare 连接正常' : esc(data.error || 'Token 不可用')}</div>` + rows;
+  const conflicts = (data.conflicts || []).map((c) =>
+    `<div class="site-check bad"><b>⚠️ Zone ${esc(c.zone)}：${esc(c.field)} 冲突</b><span>${esc(c.detail)}</span></div>`
+  ).join('');
+  box.innerHTML = `<div class="site-test-head ${data.token_ok ? 'ok' : 'bad'}">${data.token_ok ? 'Cloudflare 连接正常' : esc(data.error || 'Token 不可用')}</div>` + rows + conflicts;
 }
 
 async function loadCfTokenState() {
@@ -2655,30 +2755,39 @@ if ($('#cfIpBtn')) {
 if ($('#cfBindBtn')) {
   $('#cfBindBtn').addEventListener('click', async () => {
     const target = ($('#cfTarget').value || '').trim();
-    const proxied = !!$('#cfProxied').checked;
-    const sslMode = $('#cfSslMode').value || '';
-    const httpsSel = $('#cfAlwaysHttps').value || '';
-    const hosts = [($('#siteBlogHost').value || '').trim(), ($('#siteAdminHost').value || '').trim()].filter(Boolean);
-    if (!hosts.length) { snack('先在「站点与访问」里填好博客 / 后台域名'); return; }
-    const rows = [
-      `域名：<b>${hosts.map(esc).join('</b>、<b>')}</b>`,
-      `目标：<b>${esc(target || '自动探测本机公网 IP')}</b>`,
-      `小黄云：<b>${proxied ? '打开（橙云）' : '关闭（灰云）'}</b>`,
-    ];
-    if (sslMode) rows.push(`Zone SSL 模式改成：<b>${esc(sslMode)}</b>`);
-    if (httpsSel) rows.push(`Always Use HTTPS：<b>${httpsSel === 'on' ? '开启' : '关闭'}</b>`);
+    const specs = [];
+    for (const { prefix, bind } of SITE_DOMAINS) {
+      if (!$(`#${bind}`) || !$(`#${bind}`).checked) continue;
+      const d = siteDomainFromForm(prefix);
+      if (!d.host) {
+        snack('勾选的入口还没填域名，先在「站点与访问」里填好');
+        return;
+      }
+      specs.push({
+        host: d.host,
+        proxied: d.cf_proxy,
+        ssl_mode: d.cf_ssl_mode,
+        always_https: d.cf_always_https,
+      });
+    }
+    if (!specs.length) { snack('至少勾选一个要绑定的域名'); return; }
+    const rows = specs.map((s) => {
+      const bits = [`小黄云：<b>${s.proxied ? '打开（橙云）' : '关闭（灰云）'}</b>`];
+      bits.push(`SSL：<b>${s.ssl_mode ? esc(s.ssl_mode) : '不改'}</b>`);
+      bits.push(`Always HTTPS：<b>${s.always_https === true ? '开启' : s.always_https === false ? '关闭' : '不改'}</b>`);
+      return `<b>${esc(s.host)}</b> · ${bits.join(' · ')}`;
+    });
     const ok = await confirmDialog({
       title: '绑定 Cloudflare 域名',
-      bodyHTML: rows.join('<br>') + '<br><br>会创建 / 更新这两个主机名的 A / AAAA / CNAME 记录，<b>其它记录不受影响</b>。确定继续？',
+      bodyHTML: `目标：<b>${esc(target || '自动探测本机公网 IP')}</b><br><br>` + rows.join('<br>') +
+        '<br><br>会创建 / 更新勾选主机名的 A / AAAA / CNAME 记录，<b>其它记录不受影响</b>。确定继续？',
       confirmLabel: '开始绑定',
     });
     if (!ok) return;
     const btn = $('#cfBindBtn');
     btn.disabled = true;
     try {
-      const body = { target, proxied, ssl_mode: sslMode };
-      if (httpsSel) body.always_https = httpsSel === 'on';
-      const r = await api('/api/admin/cf/bind', { method: 'POST', body, timeout: 45000 });
+      const r = await api('/api/admin/cf/bind', { method: 'POST', body: { target, hosts: specs }, timeout: 60000 });
       const lines = (r.hosts || []).map((h) => `${h.ok ? '✓' : '✕'} ${h.host} → ${h.zone || '?'}：${h.detail}`);
       (r.zones || []).forEach((z) => {
         const bits = [];
@@ -2688,9 +2797,10 @@ if ($('#cfBindBtn')) {
         if (z.ssl_error) lines.push(`Zone ${z.name} SSL 设置失败：${z.ssl_error}`);
         if (z.always_use_https_error) lines.push(`Zone ${z.name} Always HTTPS 设置失败：${z.always_use_https_error}`);
       });
+      (r.conflicts || []).forEach((c) => lines.push(`⚠️ Zone ${c.zone} ${c.field} 冲突：${c.detail}`));
       const hint = $('#cfBindHint');
       if (hint) hint.textContent = lines.join(' ｜ ');
-      snack(r.ok ? '绑定完成，DNS 生效通常几十秒' : '部分域名没绑定成功，看下面的结果');
+      snack(r.ok ? '绑定完成，DNS 生效通常几十秒' : '部分域名 / 设置没成功，看下面的结果');
       await loadCfStatus(true);
     } catch (e) {
       const hint = $('#cfBindHint');

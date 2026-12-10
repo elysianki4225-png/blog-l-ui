@@ -814,8 +814,13 @@ def serve_spa(full_path: str, request: Request):
     # 生产环境配置了 admin_host 后，博客域名上的 /admin/* 永久重定向到管理域名（严格分域）
     if scope != "admin" and admin_host and not DEV_MODE and (rel == "admin" or rel.startswith("admin/")):
         from fastapi.responses import RedirectResponse
-        scheme = "https" if CONFIG.get("https", True) else "http"
-        return RedirectResponse(url=f"{scheme}://{admin_host}/", status_code=301)
+        # 两个入口可以有各自的协议 / 端口：按管理员入口自己的配置跳，别用全局 https 猜
+        from . import site_config as _site_config
+        target = _site_config.public_url(_site_config.load(), "admin", host=admin_host)
+        if not target:
+            scheme = "https" if CONFIG.get("https", True) else "http"
+            target = f"{scheme}://{admin_host}"
+        return RedirectResponse(url=target + "/", status_code=301)
     if scope != "admin" and (not admin_host or DEV_MODE) and (rel == "admin" or rel.startswith("admin/")):
         scope = "admin"
         rel = rel[len("admin"):].lstrip("/")
