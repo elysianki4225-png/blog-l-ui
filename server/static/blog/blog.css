@@ -270,6 +270,8 @@ body {
 /* —— 阅读 —— */
 .reader-wrap { max-width: 860px; margin: 0 auto; }
 .back-btn { margin-bottom: 10px; }
+.reader-end-actions { display: flex; justify-content: center; margin: 22px 0 4px; }
+@media (max-width: 640px) { .reader-end-actions .btn { width: 100%; justify-content: center; } }
 .reader { padding: clamp(24px, 4vw, 44px); }
 .reader-title { font-size: clamp(24px, 4vw, 32px); line-height: 1.35; font-weight: 700; }
 .reader-meta { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 14px; padding-bottom: 18px; border-bottom: 1px solid var(--md-outline-variant); font-size: 12px; color: var(--md-on-surface-variant); }

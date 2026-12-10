@@ -1324,7 +1324,7 @@ table.data { max-width: none; }
 
 /* ---------- 上传进度 ---------- */
 .upload-progress {
-  position: fixed; left: 50%; bottom: 86px; transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   z-index: 121; width: min(92vw, 420px);
   background: var(--md-surface-container-high);
   color: var(--md-on-surface);
@@ -1341,5 +1341,23 @@ table.data { max-width: none; }
 .upload-progress-bar { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--md-primary) 0%, var(--md-tertiary) 100%); transition: width .2s var(--ease, cubic-bezier(.2,.8,.2,1)); }
 .upload-progress-hint { font-size: 12px; color: var(--md-on-surface-variant); line-height: 1.5; min-height: 18px; }
 @media (max-width: 640px) {
-  .upload-progress { bottom: 78px; width: calc(100vw - 24px); }
+  .upload-progress { bottom: calc(78px + env(safe-area-inset-bottom)); width: calc(100vw - 24px); }
+}
+
+
+/* 未保存修改提示：按钮旁边一个不刺眼但能看见的小红点 */
+.editor-dirty-chip {
+  color: var(--md-error);
+  border-color: color-mix(in srgb, var(--md-error) 38%, var(--md-outline-variant));
+  background: color-mix(in srgb, var(--md-error) 7%, transparent);
+  gap: 7px;
+}
+.editor-dirty-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--md-error);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-error) 16%, transparent);
+}
+.btn[aria-busy="true"] { cursor: progress; }
+@media (prefers-reduced-motion: reduce) {
+  .editor-dirty-dot { box-shadow: none; }
 }

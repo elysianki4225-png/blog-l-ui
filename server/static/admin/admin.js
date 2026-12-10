@@ -143,6 +143,24 @@ async function uploadFormWithProgress(path, formData, label, timeout = 600000) {
   }
 }
 
+function setButtonBusy(btn, label = '处理中…') {
+  if (!btn) return () => {};
+  const html = btn.innerHTML;
+  const wasDisabled = btn.disabled;
+  btn.disabled = true;
+  btn.setAttribute('aria-busy', 'true');
+  if (label) btn.textContent = label;
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    btn.disabled = wasDisabled;
+    btn.removeAttribute('aria-busy');
+    btn.innerHTML = html;
+    if (window.hydrateIcons) hydrateIcons(btn);
+  };
+}
+
 const HTTP_HINT = {
   400: '填写的内容有点问题，检查一下再保存',
   401: '登录已过期，请重新登录',
@@ -364,7 +382,10 @@ function activatePage(name) {
   if (page === 'posts') loadPosts(true);
   window.scrollTo(0, 0);
 }
-$$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', () => activatePage(btn.dataset.nav)));
+$$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', async () => {
+  if (!(await editorCanLeave())) return;
+  activatePage(btn.dataset.nav);
+}));
 $('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('storage'));
 $('#quickMaintenanceBtn')?.addEventListener('click', async () => {
   const next = !maintenanceOn;
@@ -646,8 +667,30 @@ $('#postsNext').addEventListener('click', () => { if (postsState.page < postsSta
 $('#newPostBtn').addEventListener('click', () => openEditor(null));
 
 /* ---------- 编辑器 ---------- */
-const editorState = { postId: null, previewTimer: null, coverId: null, tags: [], saving: false, uploading: 0 };
+const editorState = { postId: null, previewTimer: null, coverId: null, tags: [], saving: false, uploading: 0, dirty: false };
 const TAG_LIMIT = 8;
+function setEditorDirty(value) {
+  const dirty = !!value;
+  if (editorState.dirty === dirty) return;
+  editorState.dirty = dirty;
+  const chip = $('#editorDirtyChip');
+  if (chip) chip.hidden = !dirty;
+}
+async function editorCanLeave() {
+  if (currentPage !== 'editor' || !editorState.dirty || editorState.saving) return true;
+  return confirmDialog({
+    title: '离开编辑器？',
+    bodyHTML: '当前文章还有<b>未保存的修改</b>，离开后这些修改会丢失。',
+    confirmLabel: '离开',
+    danger: true,
+  });
+}
+window.addEventListener('beforeunload', (e) => {
+  if (currentPage === 'editor' && editorState.dirty && !editorState.saving) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 const TAG_MAX_LEN = 20;
 const editorBody = $('#editorBody');
 const editorTitle = $('#editorTitle');
@@ -739,7 +782,10 @@ function addTags(raw) {
     if (editorState.tags.length >= TAG_LIMIT) { snack(`标签最多 ${TAG_LIMIT} 个，先删一个`); return; }
     editorState.tags.push(tag);
   });
-  if (editorState.tags.length !== existed) renderTagChips();
+  if (editorState.tags.length !== existed) {
+    renderTagChips();
+    setEditorDirty(true);
+  }
 }
 
 function renderTagSuggest() {
@@ -781,6 +827,7 @@ if (tagChips) {
     if (!btn) return;
     editorState.tags.splice(Number(btn.dataset.removeTag), 1);
     renderTagChips();
+    setEditorDirty(true);
     if (tagInput) tagInput.focus();
   });
 }
@@ -933,10 +980,10 @@ function finishPicker(mediaId) {
 }
 
 if ($('#coverPickBtn')) $('#coverPickBtn').addEventListener('click', () => openCoverPicker(
-  (id) => { editorState.coverId = id; renderCover(); },
+  (id) => { editorState.coverId = id; setEditorDirty(true); renderCover(); },
   { title: '选择封面' }
 ));
-if ($('#coverClearBtn')) $('#coverClearBtn').addEventListener('click', () => { editorState.coverId = null; renderCover(); });
+if ($('#coverClearBtn')) $('#coverClearBtn').addEventListener('click', () => { editorState.coverId = null; setEditorDirty(true); renderCover(); });
 if ($('#coverPickerClose')) $('#coverPickerClose').addEventListener('click', closeCoverPicker);
 if ($('#coverPicker')) {
   $('#coverPicker').addEventListener('click', (e) => {
@@ -975,12 +1022,18 @@ if ($('#coverUploadBtn')) {
 }
 editorBody.addEventListener('input', () => {
   updateWordCount();
+  setEditorDirty(true);
   clearTimeout(editorState.previewTimer);
   editorState.previewTimer = setTimeout(renderPreview, 280);
 });
+$('#editorTitle').addEventListener('input', () => setEditorDirty(true));
+$('#editorSlug').addEventListener('input', () => setEditorDirty(true));
+if ($('#postCss')) $('#postCss').addEventListener('input', () => setEditorDirty(true));
+if ($('#postJs')) $('#postJs').addEventListener('input', () => setEditorDirty(true));
 
 async function openEditor(postId) {
   editorState.postId = postId;
+  setEditorDirty(false);
   activatePage('editor');
   $('#editorStateChip').textContent = postId ? '编辑文章' : '新文章';
   if (!postId) maybePromptTgBinding();
@@ -1014,7 +1067,10 @@ async function openEditor(postId) {
   renderPreview();
   setTimeout(() => editorTitle.focus(), 50);
 }
-$('#editorBackBtn').addEventListener('click', () => activatePage('posts'));
+$('#editorBackBtn').addEventListener('click', async () => {
+  if (!(await editorCanLeave())) return;
+  activatePage('posts');
+});
 
 async function savePost(status) {
   if (editorState.saving) { snack('正在保存，请稍候…'); return; }
@@ -1056,6 +1112,7 @@ async function savePost(status) {
     if (r.warning) snack(r.warning); else snack(status === 'published' ? '已发布' : '草稿已保存');
     editorSlug.value = r.slug || editorSlug.value;
     tagPool = null; // 下次进编辑器重新拿标签建议（刚加的标签要出现在里面）
+    setEditorDirty(false);
     activatePage('posts');
   } catch (e) {
     snack(e.message);
@@ -1159,6 +1216,7 @@ function insertAtCursor(textarea, text) {
   textarea.value = textarea.value.slice(0, start) + text + textarea.value.slice(end);
   textarea.selectionStart = textarea.selectionEnd = start + text.length;
   textarea.focus();
+  setEditorDirty(true);
 }
 
 /* ---------- 媒体库 ---------- */
@@ -1604,10 +1662,12 @@ async function loadStorageInfo() {
 $('#mediaManageStorageBtn')?.addEventListener('click', () => activatePage('storage'));
 $('#storageSaveBtn').addEventListener('click', async () => {
   const pref = ($('input[name="mediaStoragePref"]:checked') || {}).value || 'auto';
+  const done = setButtonBusy($('#storageSaveBtn'), '保存中…');
   try {
     await api('/api/admin/settings', { method: 'PUT', body: { media_storage: pref } });
     snack('存储位置选择已保存');
   } catch (e) { snack(e.message); }
+  finally { done(); }
 });
 
 let migratePollTimer = null;
@@ -1778,6 +1838,7 @@ $('#tgSaveBtn').addEventListener('click', async () => {
   const chatId = $('#tgChatId').value.trim();
   const body = { telegram_chat_id: chatId };
   if (token) body.telegram_bot_token = token;
+  const done = setButtonBusy($('#tgSaveBtn'), '验证中…');
   try {
     await api('/api/admin/settings', { method: 'PUT', body: Object.assign({ verify: true }, body) });
     snack('Telegram 已保存并验证成功');
@@ -1790,19 +1851,21 @@ $('#tgSaveBtn').addEventListener('click', async () => {
         catch (e2) { snack(e2.message); }
       }
     } else snack(e.message);
+  } finally {
+    done();
   }
 });
 $('#tgTestBtn').addEventListener('click', async () => {
-  const btn = $('#tgTestBtn');
-  btn.disabled = true;
+  const done = setButtonBusy($('#tgTestBtn'), '测试中…');
   try {
     const r = await api('/api/admin/settings/test-telegram', { method: 'POST' });
     if (r.ok) snack(`连接正常：Bot @${r.bot_username || ''}${r.chat_title ? ' · 存储会话「' + r.chat_title + '」' : ''}`);
     else snack(r.detail || '连接失败');
   } catch (e) { snack(e.message); }
-  btn.disabled = false;
+  finally { done(); }
 });
 $('#generalSaveBtn').addEventListener('click', async () => {
+  const done = setButtonBusy($('#generalSaveBtn'), '保存中…');
   try {
     await api('/api/admin/settings', {
       method: 'PUT',
@@ -1814,12 +1877,12 @@ $('#generalSaveBtn').addEventListener('click', async () => {
     });
     snack('已保存');
   } catch (e) { snack(e.message); }
+  finally { done(); }
 });
 
 $('#siteTitleSaveBtn').addEventListener('click', async () => {
-  const btn = $('#siteTitleSaveBtn');
   const title = ($('#siteTitle').value || '').trim() || '我的博客';
-  btn.disabled = true;
+  const done = setButtonBusy($('#siteTitleSaveBtn'), '保存中…');
   try {
     await api('/api/admin/settings', { method: 'PUT', body: { site_title: title } });
     $('#siteTitle').value = title;
@@ -1830,7 +1893,7 @@ $('#siteTitleSaveBtn').addEventListener('click', async () => {
   } catch (e) {
     snack(e.message);
   } finally {
-    btn.disabled = false;
+    done();
   }
 });
 $('#siteTitle').addEventListener('keydown', (e) => {
@@ -2059,8 +2122,7 @@ $('#profileAvatarReset').addEventListener('click', async () => {
   } catch (e) { snack(e.message); }
 });
 $('#profileSaveBtn').addEventListener('click', async () => {
-  const btn = $('#profileSaveBtn');
-  btn.disabled = true;
+  const done = setButtonBusy($('#profileSaveBtn'), '保存中…');
   try {
     const css = $('#frameCss') ? $('#frameCss').value : '';
     if (window.AvatarFrame) {
@@ -2078,7 +2140,7 @@ $('#profileSaveBtn').addEventListener('click', async () => {
     });
     snack('个人信息已保存，刷新博客即可看到新头像框');
   } catch (e) { snack(e.message); }
-  btn.disabled = false;
+  finally { done(); }
 });
 
 /* ---------- 修改我的密码 ---------- */
@@ -2090,11 +2152,13 @@ $('#changePassBtn').addEventListener('click', async () => {
   if (np.length < 8) { snack('新密码至少 8 位'); return; }
   if (np !== np2) { snack('两次输入的新密码不一致'); return; }
   if (np === cur) { snack('新密码与当前密码相同'); return; }
+  const done = setButtonBusy($('#changePassBtn'), '修改中…');
   try {
     await api('/api/admin/change-password', { method: 'POST', body: { old_password: cur, new_password: np } });
     $('#curPass').value = ''; $('#newPass').value = ''; $('#newPass2').value = '';
     snack('密码已修改，其他设备已退出登录');
   } catch (e) { snack(e.message); }
+  finally { done(); }
 });
 /* ---------- 站点与访问：域名 / 端口 / TLS / 小黄云 ---------- */
 const SITE_DOMAINS = [
@@ -2304,8 +2368,7 @@ function renderSiteTests(result, only) {
 }
 
 async function saveSite() {
-  const btn = $('#siteSaveBtn');
-  if (btn) btn.disabled = true;
+  const done = setButtonBusy($('#siteSaveBtn'), '正在应用…');
   try {
     const r = await api('/api/admin/site', { method: 'PUT', body: sitePayload() });
     snack(r.helper_installed ? '已保存，正在应用…' : '已保存为待应用配置');
@@ -2321,7 +2384,7 @@ async function saveSite() {
     snack(e.message);
     return null;
   } finally {
-    if (btn) btn.disabled = false;
+    done();
   }
 }
 
