@@ -19,10 +19,10 @@
   } catch (e) { /* ignore */ }
 })();
 </script>
-<link rel="icon" href="/favicon.ico" type="image/svg+xml">
-<link rel="stylesheet" href="/static/shared/m3.css?v=20261210a">
-<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261210a">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261210a">
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/shared/m3.css?v=20261210b">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261210b">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261210b">
 </head>
 <body>
 
@@ -661,6 +661,22 @@
               </div>
             </div>
 
+            <div class="site-icon-editor">
+              <div class="site-icon-preview">
+                <img id="siteIconPreview" src="/favicon.ico" alt="浏览器标签图标预览" width="52" height="52" decoding="async">
+              </div>
+              <div class="site-icon-info">
+                <b>浏览器标签图标</b>
+                <span class="field-hint" style="display:block;margin:4px 0 10px">显示在博客和后台的浏览器标签页。建议正方形 PNG / ICO / SVG，≤ 2MB；上传后如果旧图标还在，刷新一次页面。</span>
+                <div class="site-icon-actions">
+                  <label class="btn btn-tonal btn-sm" for="siteIconFile"><span data-icon="upload" data-icon-class="sm"></span>上传图标</label>
+                  <input type="file" id="siteIconFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/x-icon,image/vnd.microsoft.icon,image/svg+xml" hidden>
+                  <button class="btn btn-text btn-sm" id="siteIconReset" type="button">用默认图标</button>
+                  <span class="field-hint" id="siteIconHint" style="margin:0"></span>
+                </div>
+              </div>
+            </div>
+
             <div class="frame-editor">
               <div class="frame-editor-head">
                 <b>头像框</b>
@@ -1272,7 +1288,7 @@
             <div class="reset-options" role="radiogroup" aria-label="恢复范围">
               <label class="reset-option">
                 <input type="radio" name="resetScope" value="appearance" checked>
-                <span class="reset-option-body"><b>外观与资料</b><small>站点名 / 公告 / 个人资料 / 头像框</small></span>
+                <span class="reset-option-body"><b>外观与资料</b><small>站点名 / 公告 / 个人资料 / 头像框 / 站点图标</small></span>
               </label>
               <label class="reset-option">
                 <input type="radio" name="resetScope" value="security">
@@ -1456,12 +1472,12 @@
   </div>
 </div>
 
-<script src="/static/shared/icons.js?v=20261210a"></script>
-<script src="/static/shared/theme.js?v=20261210a"></script>
-<script src="/static/shared/md.js?v=20261210a"></script>
-<script src="/static/shared/geo-names.js?v=20261210a"></script>
-<script src="/static/shared/avatar-frame.js?v=20261210a"></script>
-<script src="/static/shared/turnstile.js?v=20261210a"></script>
-<script src="/static/admin/admin.js?v=20261210a"></script>
+<script src="/static/shared/icons.js?v=20261210b"></script>
+<script src="/static/shared/theme.js?v=20261210b"></script>
+<script src="/static/shared/md.js?v=20261210b"></script>
+<script src="/static/shared/geo-names.js?v=20261210b"></script>
+<script src="/static/shared/avatar-frame.js?v=20261210b"></script>
+<script src="/static/shared/turnstile.js?v=20261210b"></script>
+<script src="/static/admin/admin.js?v=20261210b"></script>
 </body>
 </html>

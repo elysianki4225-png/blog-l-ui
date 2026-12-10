@@ -335,6 +335,7 @@ class SettingsPayload(BaseModel):
     author_name: Optional[str] = None
     author_bio: Optional[str] = None
     author_avatar: Optional[str] = None
+    favicon_url: Optional[str] = None
     author_gender: Optional[str] = None
     author_gender_custom: Optional[str] = None
     author_frame: Optional[str] = None
@@ -386,7 +387,7 @@ async def get_settings(request: Request):
     s = common.get_settings_dict([
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
         "site_title", "setup_done", "media_storage",
-        "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
+        "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_secret", "turnstile_login_threshold", "turnstile_pass_minutes",
@@ -412,6 +413,7 @@ async def get_settings(request: Request):
         "author_name": s["author_name"] or "",
         "author_bio": s["author_bio"] or "",
         "author_avatar": s["author_avatar"] or "",
+        "favicon_url": s["favicon_url"] or "",
         "author_gender": public.normalize_gender(s["author_gender"]),
         "author_gender_custom": public.normalize_gender_custom(s["author_gender_custom"]),
         "author_frame": s["author_frame"] or "none",
@@ -505,6 +507,11 @@ async def put_settings(payload: SettingsPayload, request: Request):
         if url and not _safe_avatar_url(url):
             raise HTTPException(status_code=400, detail="头像地址无效：请上传图片，或填写 /media/… 、/static/… 或 http(s) 链接")
         common.set_setting("author_avatar", url)
+    if payload.favicon_url is not None:
+        url = payload.favicon_url.strip()[:500]
+        if url and not _safe_avatar_url(url):
+            raise HTTPException(status_code=400, detail="站点图标地址无效：请上传图片，或填写 /media/… 、/static/… 或 http(s) 链接")
+        common.set_setting("favicon_url", url)
     if payload.author_frame is not None:
         frame = payload.author_frame.strip().lower()
         if frame not in ("none", "custom") and not FRAME_ID_RE.match(frame):
@@ -698,7 +705,7 @@ async def test_telegram(request: Request):
 def build_backup_payload() -> bytes:
     """导出全站数据（文章 / 媒体索引 / 站点设置 / 统计 / 封禁），不含任何密码与 Token。"""
     safe_settings = [
-        "site_title", "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
+        "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
         "announcement_enabled", "announcement_text",
         "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
@@ -914,7 +921,7 @@ def restore_from_bundle(raw: bytes) -> dict:
 # 刻意不含：管理员密码、Telegram Token / Chat ID、Turnstile Secret、代理地址（里面可能带密码）、
 # 以及博客域名 / 端口（每台机器不同，改了会打不开站点）。
 SETTINGS_EXPORT_KEYS = [
-    "site_title", "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
+    "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
     "author_frame", "author_frame_css",
     "announcement_enabled", "announcement_text",
     "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
@@ -1007,6 +1014,10 @@ def _sanitize_setting(key: str, value) -> str:
         raw = raw[:500]
         if raw and not _safe_avatar_url(raw):
             raise ValueError("头像地址无效")
+    elif key == "favicon_url":
+        raw = raw[:500]
+        if raw and not _safe_avatar_url(raw):
+            raise ValueError("站点图标地址无效")
     elif key == "author_frame":
         frame = raw.lower() or "none"
         if frame not in ("none", "custom") and not FRAME_ID_RE.match(frame):
@@ -1180,7 +1191,7 @@ async def import_from_telegram(request: Request, confirm: int = 0):
 # ---------- 恢复默认设置 ----------
 RESET_GROUPS = {
     "appearance": [
-        "site_title", "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
+        "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css", "announcement_enabled", "announcement_text",
     ],
     "security": [
