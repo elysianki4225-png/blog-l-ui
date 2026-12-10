@@ -1005,6 +1005,8 @@ def render_blog_index() -> HTMLResponse:
         "author": profile,
         "icp": icp,
         "announcement": announcement,
+        # 广告也首帧带上：不用等 /api/site/meta 回来才出现，减少“过一会才显示”
+        "ads": public.get_ads(),
     }
     boot_json = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
     extra += f'<script>window.__SITE_BOOT__ = {boot_json};</script>'

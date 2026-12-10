@@ -329,11 +329,27 @@ def get_site_title() -> str:
 
 ICP_LINK = "https://beian.miit.gov.cn/"
 
+# 非经营性 ICP 备案号：省份简称 + ICP备 + 8/10 位数字 + 号（可选 -序号）。
+# 2020 年及以前为 8 位，2021 年起为 10 位；把 6/7/9/11 位挡掉，避免页脚出现
+# 看起来像备案号、实际查不到的字符串。
+ICP_REGION_CHARS = "京津冀晋蒙辽吉黑沪苏浙皖闽赣鲁豫鄂湘粤桂琼渝川贵云藏陕甘青宁新"
+ICP_NUMBER_RE = re.compile(
+    rf"^[{ICP_REGION_CHARS}]ICP备(?:\d{{8}}|\d{{10}})号(?:-[1-9]\d{{0,5}})?$"
+)
+ICP_FORMAT_HINT = "省份简称 + ICP备 + 8 位或 10 位数字 + 号，可带 -序号（如 京ICP备2021000000号-1）"
+
+
+def is_valid_icp_number(value) -> bool:
+    return bool(ICP_NUMBER_RE.fullmatch(str(value or "").strip()))
+
 
 def get_icp() -> dict:
     """备案信息：开关 + 备案号（只在开启且填了号码时显示）。"""
     s = common.get_settings_dict(["icp_enabled", "icp_number"])
     number = (s["icp_number"] or "").strip()
+    # 历史数据里可能有旧格式；格式不合法的值不再展示，避免页脚出现错号
+    if number and not is_valid_icp_number(number):
+        number = ""
     enabled = s["icp_enabled"] == "1" and bool(number)
     return {"enabled": enabled, "number": number if enabled else "", "link": ICP_LINK}
 

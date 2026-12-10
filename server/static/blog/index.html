@@ -25,7 +25,7 @@
 <link rel="preload" href="/static/shared/fonts/lxgw-wenkai-lite-regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/shared/m3.css">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css">
-<link rel="stylesheet" href="/static/blog/blog.css">
+<link rel="stylesheet" href="/static/blog/blog.css?v=20261210c">
 </head>
 <body class="blog-body">
 
@@ -111,7 +111,7 @@
         <div class="tag-scroll" id="tagScroll" role="group" aria-label="按标签筛选文章"></div>
       </div>
 
-      <div class="ad-slot" id="adTopSlot" hidden></div>
+      <div class="listing-slot" id="listingTopSlot" hidden></div>
       <div class="post-grid" id="postGrid" aria-live="polite"></div>
       <div class="list-status" id="listStatus"></div>
       <nav class="pager" id="pager" hidden aria-label="文章分页">
@@ -164,7 +164,7 @@
           <div class="reader-tags" id="readerTags" hidden></div>
           <div class="md-body" id="readerBody"></div>
         </article>
-        <div class="ad-slot" id="adPostSlot" hidden></div>
+        <div class="listing-slot" id="listingPostSlot" hidden></div>
         <div class="reader-end-actions">
           <button class="btn btn-outlined" id="backBtnBottom" type="button"><span data-icon="arrowLeft"></span>返回文章列表</button>
         </div>
@@ -179,12 +179,12 @@
 
 <button class="to-top" id="toTop" aria-label="回到顶部" hidden><span data-icon="arrowUp"></span></button>
 
-<div class="adblock-overlay" id="adblockOverlay" hidden>
-  <div class="adblock-card glass" role="dialog" aria-modal="true" aria-labelledby="adblockTitle">
-    <span class="adblock-ic" data-icon="shield"></span>
-    <h2 id="adblockTitle">请先关闭广告拦截器</h2>
+<div class="reading-shield" id="readingShield" hidden>
+  <div class="reading-shield-card glass" role="dialog" aria-modal="true" aria-labelledby="readingShieldTitle">
+    <span class="reading-shield-ic" data-icon="shield"></span>
+    <h2 id="readingShieldTitle">请先关闭广告拦截器</h2>
     <p>检测到浏览器正在拦截广告。关闭拦截器，或把本站加入白名单，就能继续阅读。</p>
-    <button class="btn btn-filled" id="adblockRetry" type="button">我已关闭，重新检测</button>
+    <button class="btn btn-filled" id="readingShieldRetry" type="button">我已关闭，重新检测</button>
   </div>
 </div>
 
@@ -195,7 +195,7 @@
 <script src="/static/shared/md.js"></script>
 <script src="/static/shared/avatar-frame.js"></script>
 <script src="/static/shared/turnstile.js"></script>
-<script src="/static/blog/blog.js"></script>
-<script src="/static/blog/blocker-notice.js"></script>
+<script src="/static/blog/blog.js?v=20261210c"></script>
+<script src="/static/blog/blocker-notice.js?v=20261210c"></script>
 </body>
 </html>
