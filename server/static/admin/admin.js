@@ -1994,6 +1994,14 @@ if ($('#tsSecretClear')) {
 /* ---------- 管理员信息（博客侧边栏展示） ---------- */
 const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
 let profileAvatarUrl = '';
+
+function syncGenderCustom() {
+  const field = $('#profileGenderCustomField');
+  const sel = $('#profileGender');
+  if (field) field.hidden = !sel || sel.value !== 'nonbinary';
+}
+if ($('#profileGender')) $('#profileGender').addEventListener('change', syncGenderCustom);
+
 function applyProfileForm(s) {
   profileAvatarUrl = (s && s.author_avatar) || '';
   $('#profileName').value = (s && s.author_name) || '';
@@ -2001,6 +2009,8 @@ function applyProfileForm(s) {
     const g = (s && s.author_gender) || 'secret';
     $('#profileGender').value = ['secret', 'female', 'male', 'nonbinary', 'other'].includes(g) ? g : 'secret';
   }
+  if ($('#profileGenderCustom')) $('#profileGenderCustom').value = (s && s.author_gender_custom) || '';
+  syncGenderCustom();
   $('#profileBio').value = (s && s.author_bio) || '';
   profileFrame = (s && s.author_frame) || 'none';
   profileFrameCss = (s && s.author_frame_css) || '';
@@ -2157,6 +2167,7 @@ $('#profileAvatarReset').addEventListener('click', async () => {
     applyProfileForm({
       author_avatar: '', author_name: $('#profileName').value, author_bio: $('#profileBio').value,
       author_gender: $('#profileGender')?.value || 'secret',
+      author_gender_custom: $('#profileGenderCustom')?.value || '',
       author_frame: profileFrame, author_frame_css: profileFrameCss,
     });
     snack('已恢复内置占位头像');
@@ -2176,11 +2187,12 @@ $('#profileSaveBtn').addEventListener('click', async () => {
         author_name: $('#profileName').value.trim(),
         author_bio: $('#profileBio').value.trim(),
         author_gender: $('#profileGender')?.value || 'secret',
+        author_gender_custom: $('#profileGenderCustom')?.value?.trim() || '',
         author_frame: profileFrame,
         author_frame_css: css,
       },
     });
-    snack('个人信息已保存，刷新博客即可看到新头像框');
+    snack('个人信息已保存，刷新博客即可看到');
   } catch (e) { snack(e.message); }
   finally { done(); }
 });

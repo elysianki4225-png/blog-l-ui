@@ -1661,3 +1661,6 @@ table.data tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--md-pr
   .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #siteCard, #netCard, #auditCard, #profileCard, #resetCard, #announcementCard { grid-column: span 2; }
 }
+
+/* 「希望被称呼」只在非二元时出现；.field 自带 display:flex，必须显式压掉 */
+#profileGenderCustomField[hidden] { display: none !important; }

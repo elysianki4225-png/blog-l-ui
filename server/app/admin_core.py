@@ -336,6 +336,7 @@ class SettingsPayload(BaseModel):
     author_bio: Optional[str] = None
     author_avatar: Optional[str] = None
     author_gender: Optional[str] = None
+    author_gender_custom: Optional[str] = None
     author_frame: Optional[str] = None
     author_frame_css: Optional[str] = None
     turnstile_enabled: Optional[bool] = None
@@ -385,7 +386,7 @@ async def get_settings(request: Request):
     s = common.get_settings_dict([
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
         "site_title", "setup_done", "media_storage",
-        "author_name", "author_bio", "author_avatar", "author_gender",
+        "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_secret", "turnstile_login_threshold", "turnstile_pass_minutes",
@@ -412,6 +413,7 @@ async def get_settings(request: Request):
         "author_bio": s["author_bio"] or "",
         "author_avatar": s["author_avatar"] or "",
         "author_gender": public.normalize_gender(s["author_gender"]),
+        "author_gender_custom": public.normalize_gender_custom(s["author_gender_custom"]),
         "author_frame": s["author_frame"] or "none",
         "author_frame_css": s["author_frame_css"] or "",
         "turnstile_enabled": s["turnstile_enabled"] == "1",
@@ -496,6 +498,8 @@ async def put_settings(payload: SettingsPayload, request: Request):
         if gender not in public.GENDER_LABELS:
             raise HTTPException(status_code=400, detail="性别选项无效")
         common.set_setting("author_gender", gender)
+    if payload.author_gender_custom is not None:
+        common.set_setting("author_gender_custom", public.normalize_gender_custom(payload.author_gender_custom))
     if payload.author_avatar is not None:
         url = payload.author_avatar.strip()[:500]
         if url and not _safe_avatar_url(url):
@@ -691,7 +695,7 @@ async def test_telegram(request: Request):
 def build_backup_payload() -> bytes:
     """导出全站数据（文章 / 媒体索引 / 站点设置 / 统计 / 封禁），不含任何密码与 Token。"""
     safe_settings = [
-        "site_title", "author_name", "author_bio", "author_avatar", "author_gender",
+        "site_title", "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
         "announcement_enabled", "announcement_text",
         "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
@@ -907,7 +911,7 @@ def restore_from_bundle(raw: bytes) -> dict:
 # 刻意不含：管理员密码、Telegram Token / Chat ID、Turnstile Secret、代理地址（里面可能带密码）、
 # 以及博客域名 / 端口（每台机器不同，改了会打不开站点）。
 SETTINGS_EXPORT_KEYS = [
-    "site_title", "author_name", "author_bio", "author_avatar", "author_gender",
+    "site_title", "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
     "author_frame", "author_frame_css",
     "announcement_enabled", "announcement_text",
     "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
@@ -1020,6 +1024,8 @@ def _sanitize_setting(key: str, value) -> str:
     elif key == "author_gender":
         if raw not in public.GENDER_LABELS:
             raise ValueError("性别选项无效")
+    elif key == "author_gender_custom":
+        raw = public.normalize_gender_custom(raw)
     elif key == "announcement_text":
         raw = raw[:200]
     return raw
@@ -1171,7 +1177,7 @@ async def import_from_telegram(request: Request, confirm: int = 0):
 # ---------- 恢复默认设置 ----------
 RESET_GROUPS = {
     "appearance": [
-        "site_title", "author_name", "author_bio", "author_avatar", "author_gender",
+        "site_title", "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css", "announcement_enabled", "announcement_text",
     ],
     "security": [
