@@ -299,6 +299,12 @@ body {
 .empty-state .empty-reset { margin-top: 14px; }
 
 .md-body { margin-top: 20px; font-size: 16px; line-height: 1.85; word-break: break-word; }
+/* 长文优化：屏幕外的段落 / 标题 / 代码块先不做布局和绘制，
+   滚动到附近再渲染。超长文章首屏不会被几万个节点拖住。 */
+.md-body > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.5em;
+}
 .md-body h1, .md-body h2, .md-body h3, .md-body h4, .md-body h5, .md-body h6 { line-height: 1.4; margin: 1.4em 0 .6em; font-weight: 600; }
 .md-body h1 { font-size: 1.55em; } .md-body h2 { font-size: 1.35em; border-bottom: 1px solid var(--md-outline-variant); padding-bottom: .3em; } .md-body h3 { font-size: 1.18em; }
 .md-body p { margin: .9em 0; }
