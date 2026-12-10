@@ -56,12 +56,6 @@
     padding: 24px; gap: 18px;
     background-image: radial-gradient(900px 480px at 50% -10%, color-mix(in srgb, var(--primary) 7%, transparent), transparent 70%);
   }
-  body::before {
-    content: ""; position: fixed; top: 0; left: 0; right: 0; height: 5px;
-    background: linear-gradient(90deg, #5BCEFA 0 20%, #F5A9B8 20% 40%, #FFFFFF 40% 60%, #F5A9B8 60% 80%, #5BCEFA 80% 100%);
-    opacity: .78; pointer-events: none;
-  }
-  [data-theme="dark"] body::before { opacity: .52; }
   .card {
     width: min(560px, 100%); padding: 38px 34px 30px; border-radius: 4px;
     background: var(--card); border: 1px solid var(--line);
