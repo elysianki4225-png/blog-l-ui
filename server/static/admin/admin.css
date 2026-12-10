@@ -1,7 +1,7 @@
 /* ============ 管理后台 专属样式（M3） ============ */
 
 /* —— 居中视图（加载/设置/登录） —— */
-.center-view { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(1200px 600px at 50% -10%, color-mix(in srgb, var(--md-primary-container) 55%, transparent), transparent), var(--md-surface); }
+.center-view { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--md-surface); background: radial-gradient(1200px 600px at 50% -10%, color-mix(in srgb, var(--md-primary-container) 55%, transparent), transparent), var(--md-surface); }
 .auth-card { width: min(440px, 100%); padding: 40px 36px; text-align: center; }
 .auth-logo { width: 72px; height: 72px; margin: 0 auto 18px; border-radius: var(--r-xl); background: var(--md-primary-container); color: var(--md-on-primary-container); display: grid; place-items: center; }
 .auth-logo .icon { width: 36px; height: 36px; }
@@ -12,7 +12,7 @@
 .auth-extra { margin-top: 16px; font-size: 12px; color: var(--md-on-surface-variant); }
 
 /* —— 应用骨架 —— */
-.admin-shell { min-height: 100vh; }
+.admin-shell { min-height: 100vh; min-height: 100dvh; }
 .sidenav {
   position: fixed; left: 0; top: 0; bottom: 0; width: 264px; z-index: 60;
   display: flex; flex-direction: column; gap: 4px; padding: 18px 12px;
@@ -37,7 +37,7 @@
 .nav-scrim { position: fixed; inset: 0; background: var(--md-scrim); z-index: 55; opacity: 0; pointer-events: none; transition: opacity var(--dur) var(--ease); }
 .nav-scrim.open { opacity: 1; pointer-events: auto; }
 
-.admin-main { margin-left: 264px; min-height: 100vh; display: flex; flex-direction: column; }
+.admin-main { margin-left: 264px; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 .admin-top { gap: 6px; padding: 0 12px; }
 .admin-top .page-title { font-size: 17px; font-weight: 600; }
 .admin-content { flex: 1; padding: 20px clamp(14px, 3vw, 32px) 48px; max-width: 1240px; width: 100%; margin: 0 auto; }
@@ -71,7 +71,7 @@
 
 .chart-bars { display: flex; align-items: flex-end; gap: 6px; height: 150px; padding-top: 6px; }
 .chart-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; }
-.chart-bar { width: 100%; border-radius: 6px 6px 3px 3px; background: linear-gradient(180deg, var(--md-primary), color-mix(in srgb, var(--md-primary) 55%, var(--md-surface))); min-height: 3px; transition: height var(--dur-slow) var(--ease); }
+.chart-bar { width: 100%; border-radius: 6px 6px 3px 3px; background: var(--md-primary); background: linear-gradient(180deg, var(--md-primary), color-mix(in srgb, var(--md-primary) 55%, var(--md-surface))); min-height: 3px; transition: height var(--dur-slow) var(--ease); }
 .chart-col span { font-size: 9px; color: var(--md-on-surface-variant); white-space: nowrap; }
 @media (max-width: 700px) { .chart-col span { display: none; } }
 
@@ -264,6 +264,7 @@ table.data tbody tr:nth-child(4) { animation-delay: 60ms; }
 .storage-pref-item:hover { background: var(--md-surface-container); }
 .storage-pref-item input { margin-top: 4px; accent-color: var(--md-primary); width: 18px; height: 18px; flex: none; }
 .storage-pref-item:has(input:checked) { border-color: var(--md-primary); background: color-mix(in srgb, var(--md-primary) 8%, var(--md-surface-container-low)); }
+.storage-pref-item.is-selected { border-color: var(--md-primary); background: var(--md-primary-container); background: color-mix(in srgb, var(--md-primary) 8%, var(--md-surface-container-low)); }
 .storage-pref-body { display: flex; flex-direction: column; gap: 2px; }
 .storage-pref-body b { font-size: 14px; }
 .storage-pref-body small { font-size: 12px; line-height: 1.7; color: var(--md-on-surface-variant); }
@@ -476,6 +477,11 @@ table.data tbody tr:nth-child(4) { animation-delay: 60ms; }
 }
 .reset-option:has(input:checked) {
   border-color: var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary-container) 34%, transparent);
+}
+.reset-option.is-selected {
+  border-color: var(--md-primary);
+  background: var(--md-primary-container);
   background: color-mix(in srgb, var(--md-primary-container) 34%, transparent);
 }
 .reset-option input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--md-primary); }
@@ -761,6 +767,7 @@ table.data tbody tr:nth-child(4) { animation-delay: 60ms; }
 .card[hidden] { display: none !important; }
 
 .role-select {
+  -webkit-appearance: none;
   appearance: none;
   padding: 6px 26px 6px 12px;
   border-radius: var(--r-full);
@@ -810,6 +817,7 @@ table.data tbody tr:nth-child(4) { animation-delay: 60ms; }
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
 }
 .seg-btn {
+  -webkit-appearance: none;
   appearance: none;
   border: 0;
   background: transparent;
@@ -1163,6 +1171,10 @@ table.data { max-width: none; }
   }
   .editor-pane textarea { line-height: 1.6; }
   .editor-title-input { font-size: 20px; }
+  .slug-input { font-size: 16px; }
+  #siteTitle { font-size: 16px; }
+  .role-select { font-size: 16px; }
+  #siteOriginCertPem, #siteOriginCertKeyPem { font-size: 16px; }
 
   .btn-row { justify-content: stretch; }
   .btn-row .btn,
@@ -1178,11 +1190,11 @@ table.data { max-width: none; }
   .session-row .btn { margin-left: auto; }
 
   .dialog-scrim { padding: 12px; }
-  .dialog { padding: 20px; border-radius: 24px; max-height: calc(100dvh - 24px); }
+  .dialog { padding: 20px; border-radius: 24px; max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
   .picker-scrim { padding: 12px; }
-  .picker-card { padding: 14px; border-radius: 20px; max-height: calc(100dvh - 24px); }
+  .picker-card { padding: 14px; border-radius: 20px; max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
   .migrate-scrim { padding: 14px; }
-  .migrate-card { padding: 20px; border-radius: 22px; max-height: calc(100dvh - 28px); overflow: auto; }
+  .migrate-card { padding: 20px; border-radius: 22px; max-height: calc(100vh - 28px); max-height: calc(100dvh - 28px); overflow: auto; }
 
   .snackbar {
     bottom: calc(18px + env(safe-area-inset-bottom));
@@ -1360,4 +1372,37 @@ table.data { max-width: none; }
 .btn[aria-busy="true"] { cursor: progress; }
 @media (prefers-reduced-motion: reduce) {
   .editor-dirty-dot { box-shadow: none; }
+}
+
+/* 证书 PEM 保持紧凑；手机上由 16px 规则覆盖，避免 iOS 聚焦放大 */
+#siteOriginCertPem, #siteOriginCertKeyPem { font-size: 11px; line-height: 1.55; }
+@media (max-width: 640px) {
+  #siteOriginCertPem, #siteOriginCertKeyPem { font-size: 16px; }
+}
+
+/* iOS Safari（iPhone 横屏 / iPad）仍会因输入框 <16px 自动放大页面；
+   只在 iOS 上把可输入控件统一到 16px（标题输入框单独保持 20px）。 */
+@supports (-webkit-touch-callout: none) {
+  .field-box input,
+  .field-box textarea,
+  .field-box select,
+  .search-inline input,
+  .tag-editor input,
+  .ad-field input,
+  .ad-rotate-row input,
+  #siteCard select,
+  #siteCard .field-box select,
+  #postCss,
+  #postJs,
+  #frameCss,
+  #blockBulkText,
+  #aiPrompt,
+  .editor-pane textarea,
+  .slug-input,
+  #siteTitle,
+  .role-select,
+  #siteOriginCertPem,
+  #siteOriginCertKeyPem {
+    font-size: 16px;
+  }
 }

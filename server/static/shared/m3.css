@@ -41,12 +41,14 @@
   --md-scrim: rgba(32, 33, 36, .40);
   --md-shadow: 0 1px 2px rgba(60,64,67,.10), 0 2px 8px rgba(60,64,67,.08);
   --md-shadow-lg: 0 6px 16px rgba(60,64,67,.12), 0 16px 40px rgba(60,64,67,.14);
-  /* —— 毛玻璃拟态：半透明底色 + 高光边 + 柔和阴影 —— */
-  --glass-card-top: color-mix(in srgb, var(--md-surface) 80%, transparent);
-  --glass-card-bottom: color-mix(in srgb, var(--md-surface-container-low) 66%, transparent);
-  --glass-border: color-mix(in srgb, #FFFFFF 58%, var(--md-outline-variant) 42%);
-  --glass-highlight: color-mix(in srgb, #FFFFFF 72%, transparent);
-  --glass-sheen: color-mix(in srgb, #FFFFFF 36%, transparent);
+  /* —— 毛玻璃拟态：半透明底色 + 高光边 + 柔和阴影 ——
+     先给不支持 color-mix() 的 Safari 16.1 / Firefox 112 等一个实底 rgba，
+     下面 @supports 里再用 color-mix 覆盖；否则整张卡片会变透明。 */
+  --glass-card-top: rgba(255, 255, 255, .86);
+  --glass-card-bottom: rgba(248, 250, 253, .76);
+  --glass-border: rgba(214, 220, 229, .82);
+  --glass-highlight: rgba(255, 255, 255, .72);
+  --glass-sheen: rgba(255, 255, 255, .36);
   --glass-shadow: 0 1px 2px rgba(16,24,40,.04), 0 22px 50px -32px rgba(16,24,40,.46);
   --glass-blur: 20px;
   color-scheme: light;
@@ -95,17 +97,35 @@
   --md-scrim: rgba(0, 0, 0, .60);
   --md-shadow: 0 1px 2px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.40);
   --md-shadow-lg: 0 6px 14px rgba(0,0,0,.50), 0 16px 40px rgba(0,0,0,.45);
-  --glass-card-top: color-mix(in srgb, var(--md-surface-container-high) 82%, transparent);
-  --glass-card-bottom: color-mix(in srgb, var(--md-surface-container) 66%, transparent);
-  --glass-border: color-mix(in srgb, var(--md-outline-variant) 52%, transparent);
+  --glass-card-top: rgba(53, 54, 58, .86);
+  --glass-card-bottom: rgba(45, 46, 49, .76);
+  --glass-border: rgba(95, 99, 104, .52);
   --glass-highlight: rgba(255,255,255,.08);
   --glass-sheen: rgba(255,255,255,.04);
   --glass-shadow: 0 1px 2px rgba(0,0,0,.28), 0 24px 54px -30px rgba(0,0,0,.68);
   color-scheme: dark;
 }
 
+/* color-mix() 支持时恢复带透明度的玻璃色；不支持时上面的 rgba 兜底可读性更好。 */
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  :root {
+    --glass-card-top: color-mix(in srgb, var(--md-surface) 80%, transparent);
+    --glass-card-bottom: color-mix(in srgb, var(--md-surface-container-low) 66%, transparent);
+    --glass-border: color-mix(in srgb, #FFFFFF 58%, var(--md-outline-variant) 42%);
+    --glass-highlight: color-mix(in srgb, #FFFFFF 72%, transparent);
+    --glass-sheen: color-mix(in srgb, #FFFFFF 36%, transparent);
+  }
+  [data-theme="dark"] {
+    --glass-card-top: color-mix(in srgb, var(--md-surface-container-high) 82%, transparent);
+    --glass-card-bottom: color-mix(in srgb, var(--md-surface-container) 66%, transparent);
+    --glass-border: color-mix(in srgb, var(--md-outline-variant) 52%, transparent);
+    --glass-highlight: rgba(255,255,255,.08);
+    --glass-sheen: rgba(255,255,255,.04);
+  }
+}
+
 /* ============ 基础 ============ */
-* { box-sizing: border-box; margin: 0; padding: 0; }
+* { box-sizing: border-box; margin: 0; padding: 0; scrollbar-width: thin; scrollbar-color: var(--md-outline-variant) transparent; }
 html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
 body {
   font-family: var(--font);
@@ -120,12 +140,14 @@ body {
   color: var(--md-on-surface);
   line-height: 1.6;
   min-height: 100vh;
+  min-height: 100dvh;
   overflow-x: hidden;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 ::selection { background: var(--md-primary-container); color: var(--md-on-primary-container); }
 :focus-visible { outline: 3px solid var(--md-primary); outline-offset: 2px; border-radius: var(--r-xs); }
-button { font-family: inherit; cursor: pointer; }
+button { font-family: inherit; cursor: pointer; -webkit-appearance: none; appearance: none; }
+button, a, label, [role="button"], .tag-chip, .filter-chip { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 input, textarea, select { font-family: inherit; font-size: inherit; color: inherit; max-width: 100%; }
 img, video { max-width: 100%; }
 
@@ -137,6 +159,7 @@ img, video { max-width: 100%; }
 .icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 44px; height: 44px; border: none; border-radius: var(--r-full);
+  -webkit-appearance: none; appearance: none;
   background: transparent; color: var(--md-on-surface-variant);
   transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   position: relative; -webkit-tap-highlight-color: transparent; user-select: none;
@@ -157,6 +180,7 @@ img, video { max-width: 100%; }
 .btn {
   display: inline-flex; align-items: center; gap: 8px;
   min-height: 40px; padding: 0 24px; border: none; border-radius: var(--r-full);
+  -webkit-appearance: none; appearance: none;
   font-size: 14px; font-weight: 500; letter-spacing: .1px; white-space: nowrap;
   transition: box-shadow var(--dur) var(--ease), background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease), opacity var(--dur-fast);
   -webkit-tap-highlight-color: transparent; text-decoration: none; position: relative; overflow: hidden;
@@ -239,7 +263,7 @@ input[type="text"], input[type="password"], input[type="search"], input[type="ur
 
 /* ============ 复选框 ============ */
 .check { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; font-size: 14px; color: var(--md-on-surface); }
-.check input { appearance: none; width: 20px; height: 20px; border: 2px solid var(--md-on-surface-variant); border-radius: 4px; background: transparent; cursor: pointer; position: relative; transition: background var(--dur-fast), border-color var(--dur-fast); flex: none; }
+.check input { -webkit-appearance: none; appearance: none; width: 20px; height: 20px; border: 2px solid var(--md-on-surface-variant); border-radius: 4px; background: transparent; cursor: pointer; position: relative; transition: background var(--dur-fast), border-color var(--dur-fast); flex: none; }
 .check input:checked { background: var(--md-primary); border-color: var(--md-primary); }
 .check input:checked::after { content: ""; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid var(--md-on-primary); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 
@@ -262,6 +286,7 @@ input[type="text"], input[type="password"], input[type="search"], input[type="ur
 .top-bar {
   position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 8px;
   height: 64px; padding: 0 16px;
+  background: var(--md-surface);
   background:
     linear-gradient(180deg, var(--glass-sheen), transparent 70%),
     color-mix(in srgb, var(--md-surface) 72%, transparent);
@@ -284,7 +309,7 @@ input[type="text"], input[type="password"], input[type="search"], input[type="ur
   border: 1px solid var(--glass-border);
   -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 6px)) saturate(160%);
   backdrop-filter: blur(calc(var(--glass-blur) + 6px)) saturate(160%);
-  border-radius: var(--r-xl); max-width: 560px; width: 100%; max-height: min(84vh, 760px); overflow: auto; padding: 28px; transform: translateY(14px) scale(.96); transition: transform var(--dur) var(--ease);
+  border-radius: var(--r-xl); max-width: 560px; width: 100%; max-height: min(84vh, 760px); max-height: min(84dvh, 760px); overflow: auto; padding: 28px; transform: translateY(14px) scale(.96); transition: transform var(--dur) var(--ease);
   box-shadow: inset 0 1px 0 var(--glass-highlight), var(--md-shadow-lg); }
 .dialog-scrim.open .dialog { transform: none; }
 .dialog h2 { font-size: 20px; font-weight: 500; margin-bottom: 14px; }
@@ -583,3 +608,18 @@ body.ts-gate-open { overflow: hidden; }
 /* 后台登录页里的验证组件 */
 .login-ts { margin: 2px 0 8px; display: flex; justify-content: center; min-height: 65px; }
 .login-ts-hint { margin-bottom: 8px; font-size: 12px; line-height: 1.7; color: var(--md-on-surface-variant); text-align: center; }
+
+
+/* ============================================================
+   跨浏览器 / 手机端兼容补丁
+   ============================================================ */
+@media (hover: none), (max-width: 700px) {
+  /* iOS Safari 对 background-attachment: fixed 的合成很贵，滚动时会抖 */
+  body { background-attachment: scroll; }
+}
+@media (max-width: 640px) {
+  /* 手机 GPU 上少一点实时模糊，滚动更稳 */
+  :root { --glass-blur: 13px; }
+  /* 提示条避开 iPhone 底部 Home 指示条 */
+  .snackbar { bottom: calc(18px + env(safe-area-inset-bottom)); }
+}

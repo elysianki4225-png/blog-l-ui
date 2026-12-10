@@ -1640,10 +1640,21 @@ async function loadSettings() {
     if (myCaps.has('site')) loadFrontendInfo();
     const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
+    syncChoiceCards();
   } catch (e) { snack(e.message); }
   loadStorageInfo();
   loadPasskeys();
 }
+
+function syncChoiceCards() {
+  // Firefox < 121 / 旧 Safari 不支持 :has()，用 class 兜底选中卡片的高亮
+  $$('.storage-pref-item').forEach((el) => el.classList.toggle('is-selected', !!el.querySelector('input:checked')));
+  $$('.reset-option').forEach((el) => el.classList.toggle('is-selected', !!el.querySelector('input:checked')));
+}
+$$('input[name="mediaStoragePref"], input[name="resetScope"]').forEach((el) => {
+  el.addEventListener('change', syncChoiceCards);
+});
+syncChoiceCards();
 
 /* ---------- 媒体存储位置：用量 / 选择 / 迁移 ---------- */
 async function loadStorageInfo() {
