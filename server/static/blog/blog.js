@@ -37,7 +37,7 @@ function mediaURL(id) { return apiURL('/media/' + encodeURIComponent(String(id))
 // 导出到 Cloudflare Pages 时正文里的 /media/… 也要指回后端；站内 API_BASE 为空，原文不变。
 function absoluteMediaInHtml(html) {
   if (!API_BASE) return html;
-  return String(html).replace(/(\s(?:src|href)=")\/media\//g, (_, attr) => attr + API_BASE + '/media/');
+  return String(html).replace(/(\s(?:src|href)=["'])\/media\//gi, (_, attr) => attr + API_BASE + '/media/');
 }
 
 const listView = $('#viewHome');
@@ -886,7 +886,8 @@ function applyIcp(icp) {
 /* 把一段 HTML 插进容器；其中的 <script> 重新创建一遍才会执行（管理员自己填的内容） */
 function injectHtmlWithScripts(target, html) {
   if (!target) return;
-  target.innerHTML = html || '';
+  // 静态导出到 Cloudflare Pages 时，旧版 HTML 广告里的 /media/… 也要指回后端
+  target.innerHTML = absoluteMediaInHtml(html || '');
   Array.from(target.querySelectorAll('script')).forEach((old) => {
     const fresh = document.createElement('script');
     Array.from(old.attributes).forEach((attr) => fresh.setAttribute(attr.name, attr.value));
@@ -908,12 +909,24 @@ function clearAdTimer(key) {
 
 function safeAdLink(link) {
   const v = String(link || '').trim();
-  return /^(https?:\/\/|\/(?!\/))/i.test(v) ? v : '';
+  if (!v) return '';
+  // 反斜杠会被浏览器当成斜杠，可能把站内路径变成站外跳转；控制字符也不接受
+  if (/[\\\u0000-\u001f\u007f]/.test(v)) return '';
+  if (v.startsWith('//')) return '';
+  if (v.startsWith('/')) return v;
+  try {
+    const u = new URL(v);
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? v : '';
+  } catch (e) {
+    return '';
+  }
 }
 
 function buildAdNode(item) {
   const text = item && item.kind === 'text';
-  const href = safeAdLink(item && item.link);
+  let href = safeAdLink(item && item.link);
+  // 静态托管时站内媒体链接要指回后端；普通站内文章链接仍留在当前站
+  if (href && API_BASE && href.startsWith('/media/')) href = API_BASE + href;
   const node = document.createElement(href ? 'a' : 'div');
   node.className = 'ad-slide ' + (text ? 'ad-item-text' : 'ad-item-image');
   if (href) {
@@ -969,12 +982,25 @@ function renderAdSlot(slot, key, items, rotate) {
   }
   slot.appendChild(wrap);
   slot.hidden = false;
-  if (wrap.children.length < 2) return;
+  const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if (wrap.children.length < 2 || reduceMotion) return;
   const ms = Math.max(3, Math.min(60, Number(rotate) || 6)) * 1000;
   let index = 0;
+  let paused = false;
+  // 鼠标停在广告上、键盘焦点在广告里、当前视图被切走时都不要换图，
+  // 避免用户正要点击时广告突然变成另一条。鼠标和焦点分开记，避免互相覆盖。
+  let hovered = false;
+  let focused = false;
+  const syncPaused = () => { paused = hovered || focused; };
+  wrap.addEventListener('mouseenter', () => { hovered = true; syncPaused(); });
+  wrap.addEventListener('mouseleave', () => { hovered = false; syncPaused(); });
+  wrap.addEventListener('focusin', () => { focused = true; syncPaused(); });
+  wrap.addEventListener('focusout', (e) => {
+    if (!wrap.contains(e.relatedTarget)) { focused = false; syncPaused(); }
+  });
   adTimers[key] = setInterval(() => {
-    // 标签页在后台时不空转，回来继续轮换
-    if (document.hidden) return;
+    if (paused || document.hidden) return;
+    if (slot.closest && slot.closest('section[hidden]')) return;
     const nodes = wrap.children;
     if (nodes.length < 2) return;
     nodes[index].classList.remove('is-active');
@@ -986,6 +1012,7 @@ function renderAdSlot(slot, key, items, rotate) {
 }
 
 function loadAdsScript(script) {
+  script = String(script || '').trim();
   if (!script || adsScriptLoaded) return;
   adsScriptLoaded = true;
   try {
@@ -994,6 +1021,8 @@ function loadAdsScript(script) {
     host.hidden = true;
     document.body.appendChild(host);
     injectHtmlWithScripts(host, script);
+    // injectHtmlWithScripts 会按内容取消 hidden；脚本宿主必须始终不可见
+    host.hidden = true;
   } catch (e) { /* 第三方脚本失败不影响阅读 */ }
 }
 
@@ -1002,6 +1031,7 @@ function applyAds(ads) {
   const homeItems = enabled && Array.isArray(ads.home_ads) ? ads.home_ads : [];
   const postItems = enabled && Array.isArray(ads.post_ads) ? ads.post_ads : [];
   const rotate = ads ? ads.rotate : 6;
+  const hasHtml = (v) => typeof v === 'string' && !!v.trim();
 
   const top = $('#adTopSlot');
   if (top) {
@@ -1009,7 +1039,7 @@ function applyAds(ads) {
       renderAdSlot(top, 'top', homeItems, rotate);
     } else {
       clearAdTimer('top');
-      if (enabled && ads.top) injectHtmlWithScripts(top, ads.top);
+      if (enabled && hasHtml(ads.top)) injectHtmlWithScripts(top, ads.top);
       else { top.hidden = true; top.innerHTML = ''; }
     }
   }
@@ -1020,32 +1050,59 @@ function applyAds(ads) {
       renderAdSlot(post, 'post', postItems, rotate);
     } else {
       clearAdTimer('post');
-      if (enabled && ads.post) injectHtmlWithScripts(post, ads.post);
+      if (enabled && hasHtml(ads.post)) injectHtmlWithScripts(post, ads.post);
       else { post.hidden = true; post.innerHTML = ''; }
     }
   }
 
-  const hasAds = enabled && (homeItems.length || postItems.length || ads.top || ads.post || ads.script);
+  const hasAds = enabled && (homeItems.length || postItems.length ||
+    hasHtml(ads.top) || hasHtml(ads.post) || hasHtml(ads.script));
+  // 让旧的「检测到广告 / 跟踪器拦截」提示知道：广告拦截守卫是否已经接管，
+  // 避免两个全屏提示叠在一起。
+  const guard = enabled && hasAds && !!ads.block_adblock;
+  window.__MYBLOG_ADBLOCK_STATE__ = { ready: true, enabled: enabled, block: guard };
   if (hasAds) loadAdsScript(ads.script);
   // 只有真的放了广告才检测拦截；否则开关开着也不会骚扰正常访客
-  if (hasAds && ads.block_adblock) checkAdblock();
+  if (guard) checkAdblock();
   else showAdblockLock(false);
 }
 
 function detectAdblock() {
   return new Promise((resolve) => {
+    if (!document.body || document.hidden) { resolve(false); return; }
     const bait = document.createElement('div');
-    bait.className = 'adsbox ad-banner ad-placement adsbygoogle ad-slot-bait';
+    // 不要带 adsbygoogle：AdSense 自己的脚本可能会隐藏/接管这类节点，
+    // 会误判成“访客装了拦截器”。只用最通用的广告类名做 cosmetic 探测。
+    bait.className = 'adsbox ad-banner ad-placement';
     bait.setAttribute('aria-hidden', 'true');
     bait.style.cssText = 'position:absolute;left:-9999px;top:-9999px;width:12px;height:12px;pointer-events:none';
+    const control = document.createElement('div');
+    control.setAttribute('aria-hidden', 'true');
+    control.style.cssText = 'position:absolute;left:-9999px;top:-9999px;width:12px;height:12px;pointer-events:none';
     document.body.appendChild(bait);
+    document.body.appendChild(control);
     setTimeout(() => {
-      let blocked = bait.offsetHeight === 0 || bait.clientHeight === 0;
+      let blocked = false;
+      if (document.hidden) {
+        if (bait.parentNode) bait.parentNode.removeChild(bait);
+        if (control.parentNode) control.parentNode.removeChild(control);
+        resolve(false);
+        return;
+      }
       try {
         const cs = getComputedStyle(bait);
-        blocked = blocked || cs.display === 'none' || cs.visibility === 'hidden';
-      } catch (e) { /* ignore */ }
-      bait.remove();
+        const ccs = getComputedStyle(control);
+        // 如果连没有广告类名的对照节点都量不到（例如页面被隐藏），
+        // 就不能据此判断访客装了广告拦截器，否则会把正常阅读者锁在门外。
+        const measurable = control.offsetHeight > 0 && ccs.display !== 'none' && ccs.visibility !== 'hidden';
+        blocked = measurable && (bait.offsetHeight === 0 || bait.clientHeight === 0 ||
+          cs.display === 'none' || cs.visibility === 'hidden');
+      } catch (e) {
+        blocked = false;
+      } finally {
+        if (bait.parentNode) bait.parentNode.removeChild(bait);
+        if (control.parentNode) control.parentNode.removeChild(control);
+      }
       resolve(blocked);
     }, 320);
   });

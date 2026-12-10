@@ -366,9 +366,9 @@ def get_ads() -> dict:
         post_ads = ads.for_public(s["ads_post"], image_ok)
     return {
         "enabled": True,
-        "top": s["ads_slot_top"] or "",
-        "post": s["ads_slot_post"] or "",
-        "script": s["ads_script"] or "",
+        "top": (s["ads_slot_top"] or "").strip(),
+        "post": (s["ads_slot_post"] or "").strip(),
+        "script": (s["ads_script"] or "").strip(),
         "block_adblock": s["adblock_block"] == "1",
         "home_ads": home_ads,
         "post_ads": post_ads,

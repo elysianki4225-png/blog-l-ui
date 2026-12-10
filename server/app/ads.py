@@ -27,6 +27,10 @@ def _clean_link(raw) -> str:
         return ""
     if len(link) > MAX_LINK:
         raise AdError(f"广告链接最多 {MAX_LINK} 个字")
+    # 反斜杠会被浏览器当成斜杠，可能把站内链接悄悄变成站外跳转；
+    # 控制字符也一并拒掉。
+    if "\\" in link or any(ord(ch) < 32 or ord(ch) == 127 for ch in link):
+        raise AdError("广告链接里不能有反斜杠或控制字符")
     if link.startswith("//"):
         # 协议相对地址看起来像站内路径，实际会跳到别的域名，直接拒掉
         raise AdError("站内链接请以单个 / 开头")

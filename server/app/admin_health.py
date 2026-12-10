@@ -95,10 +95,16 @@ def build_health() -> dict:
         structured_ads = bool(
             ads.for_public(s["ads_home"], _ad_image_ok) or ads.for_public(s["ads_post"], _ad_image_ok)
         )
-    if ads_on and not (structured_ads or s["ads_slot_top"] or s["ads_slot_post"] or s["ads_script"]):
+    has_extra_ads = any(bool((v or "").strip()) for v in (
+        s["ads_slot_top"], s["ads_slot_post"], s["ads_script"],
+    ))
+    has_any_ads = bool(structured_ads or has_extra_ads)
+    if ads_on and not has_any_ads:
         add("warn", "广告开关开着，但广告位是空的", "至少填一个广告位或第三方脚本，否则开关不起作用。", "ads")
     if s["adblock_block"] == "1" and not ads_on:
         add("info", "阻止广告拦截器不会生效", "广告总开关是关的，这项设置在广告打开后才有意义。", "ads")
+    elif s["adblock_block"] == "1" and not has_any_ads:
+        add("info", "阻止广告拦截器没有可拦截的广告", "当前没有可展示的广告，拦截守卫不会启动，访客不会看到提示。", "ads")
     if s["icp_enabled"] == "1" and not s["icp_number"]:
         add("warn", "备案开关开着但没有备案号", "填上备案号后页脚才会显示；没填时前台不会出现备案信息。", "ads")
     if s["maintenance_enabled"] == "1":

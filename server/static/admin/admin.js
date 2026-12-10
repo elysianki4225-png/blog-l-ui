@@ -2691,29 +2691,45 @@ function collectAds(slot, label) {
 async function saveAds() {
   const btn = $('#adsSaveBtn');
   const hint = $('#adsHint');
-  const home = collectAds('home', '首页');
-  if (!home) return;
-  const post = collectAds('post', '文章页');
-  if (!post) return;
+  if (hint) { hint.textContent = ''; hint.style.color = ''; }
+  const enabled = !!$('#adsEnabled')?.checked;
+  let home = null;
+  let post = null;
+  // 关闭广告时不再校验卡片：否则一张半填的图片广告会把「关闭广告」也卡住，
+  // 用户想关都关不掉。此时保留库里的广告位内容，只保存开关和进阶代码。
+  if (enabled) {
+    home = collectAds('home', '首页');
+    if (!home) return;
+    post = collectAds('post', '文章页');
+    if (!post) return;
+  }
   const rotate = Math.min(60, Math.max(3, Number($('#adsRotateSeconds')?.value) || 6));
   if (btn) btn.disabled = true;
   try {
-    await api('/api/admin/settings', { method: 'PUT', body: {
+    const body = {
       verify: false,
-      ads_enabled: !!$('#adsEnabled')?.checked,
-      ads_home: home,
-      ads_post: post,
+      ads_enabled: enabled,
       ads_rotate_seconds: rotate,
       ads_slot_top: $('#adsSlotTop')?.value || '',
       ads_slot_post: $('#adsSlotPost')?.value || '',
       ads_script: $('#adsScript')?.value || '',
       adblock_block: !!$('#adblockBlock')?.checked,
-    } });
-    adsState.home = home.map(normalizeAd);
-    adsState.post = post.map(normalizeAd);
+    };
+    if (home !== null) {
+      body.ads_home = home;
+      body.ads_post = post;
+    }
+    await api('/api/admin/settings', { method: 'PUT', body });
+    if (home !== null) {
+      adsState.home = home.map(normalizeAd);
+      adsState.post = post.map(normalizeAd);
+    }
     adsState.rotate = rotate;
     renderAdsEditor();
-    if (hint) { hint.textContent = '已保存，刷新博客就能看到'; hint.style.color = ''; }
+    if (hint) {
+      hint.textContent = enabled ? '已保存，刷新博客就能看到' : '已保存，广告已关闭（广告卡片内容保留）';
+      hint.style.color = '';
+    }
     snack('广告设置已保存');
   } catch (e) {
     if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
@@ -2722,6 +2738,13 @@ async function saveAds() {
   if (btn) btn.disabled = false;
 }
 $('#adsSaveBtn')?.addEventListener('click', saveAds);
+// 一改设置就把上次的「已保存 / 报错」提示清掉，避免误以为新改动已经保存
+['input', 'change', 'click'].forEach((evt) => {
+  $('#adsCard')?.addEventListener(evt, () => {
+    const hint = $('#adsHint');
+    if (hint && hint.textContent) { hint.textContent = ''; hint.style.color = ''; }
+  });
+});
 $('#adsRotateSeconds')?.addEventListener('change', () => {
   adsState.rotate = Math.min(60, Math.max(3, Number($('#adsRotateSeconds').value) || 6));
   $('#adsRotateSeconds').value = String(adsState.rotate);

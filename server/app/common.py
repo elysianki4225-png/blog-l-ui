@@ -98,12 +98,19 @@ def get_setting(key: str, default: str = "") -> str:
 
 
 def set_setting(key: str, value: str) -> None:
+    set_settings({key: value})
+
+
+def set_settings(values: dict[str, str]) -> None:
+    """一次事务写入多项设置；广告配置这种「要么全生效、要么全不生效」的场景用。"""
+    if not values:
+        return
     now = security.iso_now()
     with db.connect() as conn:
-        conn.execute(
+        conn.executemany(
             "INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            (key, str(value), now),
+            [(key, str(value), now) for key, value in values.items()],
         )
         conn.commit()
 
