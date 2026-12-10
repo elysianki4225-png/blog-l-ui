@@ -6,10 +6,10 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from . import ads, common, db, security
-from .config import CONFIG, LOCAL_MEDIA_DIR, PROXY_CACHE_DIR
+from .config import PROXY_CACHE_DIR
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()

@@ -304,17 +304,17 @@
           <div class="post-custom-body">
             <p class="field-hint">
               自定义 <b>CSS</b> 会自动限定在正文里（直接写 <code class="mono">&</code> 或 <code class="mono">& .类名</code>），不会影响整站。
-              自定义 <b>JS</b> 只有管理员能保存，且禁止 <code class="mono">document.cookie</code>、<code class="mono">localStorage</code>、<code class="mono">fetch</code> 等会带走访客数据的 API；保存时会校验。
+              自定义 <b>JS</b> 只有管理员能保存，且禁止 <code class="mono">document.cookie</code>、<code class="mono">localStorage</code>、<code class="mono">fetch</code> 等会带走访客数据的 API；保存时会校验。JS 会直接在访客浏览器里执行，只放你信任的代码。
             </p>
             <div class="field">
               <label for="postCss">自定义 CSS</label>
               <div class="field-box"><textarea id="postCss" rows="5" maxlength="8000" spellcheck="false" placeholder="& .callout { padding: 12px 16px; border-radius: 12px; background: #E8F0FE; }"></textarea></div>
               <span class="field-hint">最多 8000 字符</span>
             </div>
-            <div class="field">
+            <div class="field" data-needs-cap="accounts">
               <label for="postJs">自定义 JS</label>
               <div class="field-box"><textarea id="postJs" rows="5" maxlength="20000" spellcheck="false" placeholder="// 例如：& 里的代码块加一键复制按钮"></textarea></div>
-              <span class="field-hint" id="postJsHint">最多 20000 字符；编辑员账号保存会被拒绝</span>
+              <span class="field-hint" id="postJsHint">最多 20000 字符；仅管理员可修改，编辑员保存时会保留原内容</span>
             </div>
           </div>
         </details>
@@ -915,7 +915,7 @@
           <div class="card panel" data-pane="site" id="siteGuardCard">
             <h2><span data-icon="shield" data-icon-class="sm"></span>防扒站与互联网档案馆</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
-              防扒站会挡住常见的下载 / 镜像工具和站外盗链，Google、Bing、百度等搜索引擎与互联网档案馆正常放行。网页必须下载到浏览器才能显示，所以这项功能只能提高扒站成本，不能保证源码绝对看不到。
+              挡常见下载 / 镜像工具和站外盗链；Google、Bing、百度与互联网档案馆放行。网页终究要下载到浏览器，源码没法绝对藏住。
             </p>
             <div class="setting-row">
               <div class="lbl"><b>开启防扒站</b><span>挡 curl / wget / HTTrack / 爬虫框架等批量抓取，以及别的站点盗链 CSS、JS</span></div>
@@ -965,10 +965,10 @@
           <div class="card panel" data-pane="site" id="maintenanceCard">
             <h2><span data-icon="alert" data-icon-class="sm"></span>维护模式（熔断）</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
-              站点出问题时打开，博客域名下的所有页面和接口都会返回 503，访客只看到维护提示。管理域名、<code class="mono">/admin</code> 和 <code class="mono">/api/admin</code> 仍然可用，方便你随时关掉。
+              打开后博客域名下的页面和接口返回 503，访客只看到维护提示；管理域名、<code class="mono">/admin</code> 和 <code class="mono">/api/admin</code> 仍可用，方便随时关掉。
             </p>
             <div class="setting-row">
-              <div class="lbl"><b>打开维护模式</b><span>搜索引擎和互联网档案馆也会看到维护页；恢复后它们会重新抓取</span></div>
+              <div class="lbl"><b>打开维护模式</b><span>搜索引擎和互联网档案馆也会看到维护页</span></div>
               <label class="switch"><input type="checkbox" id="maintenanceEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
             </div>
             <div class="field" style="margin-top:12px">

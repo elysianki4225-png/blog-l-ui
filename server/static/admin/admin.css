@@ -104,6 +104,7 @@
 /* —— 访问与 IP —— */
 .ban-toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
 .mono { font-family: var(--mono); font-size: 12px; }
+#archiveTarget { word-break: break-all; text-align: right; }
 .tag-ip { display: inline-flex; align-items: center; gap: 6px; }
 .reason-cell { max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 

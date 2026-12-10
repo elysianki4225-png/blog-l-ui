@@ -9,7 +9,7 @@
     不依赖反代配置，nip.io / 自定义域名 / HTTP 本机开发都能工作；
   · sign_count 递减或克隆检测：counters 不递增时写日志（不阻断登录，兼容不维护计数器的平台）。
 """
-from typing import Any, Optional
+from typing import Optional
 import json
 import sqlite3
 

@@ -18,8 +18,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, common, cors, db, frontend_export, geo, public, security, site_guard, turnstile, xray
-from .config import CONFIG, CONFIG_FILE, DATA_DIR, DEV_MODE
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, common, cors, db, geo, public, security, site_guard, turnstile, xray
+from .config import CONFIG, DEV_MODE, refresh as refresh_config
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
 BLOG_DIR = APP_DIR / "blog"
@@ -52,11 +52,13 @@ h1{font-size:22px;margin:0 0 12px}p{margin:0;color:#cac4d0;line-height:1.7;font-
 
 ADMIN_CSP = (
     "default-src 'self'; "
-    "img-src 'self' data: blob:; "
+    # 登录失败较多时后台会加载 Cloudflare Turnstile；它的脚本、iframe 和回调都不在本站
+    "img-src 'self' data: blob: https://challenges.cloudflare.com; "
     "style-src 'self' 'unsafe-inline'; "
-    "script-src 'self' 'unsafe-inline'; "
-    "connect-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; "
+    "connect-src 'self' https://challenges.cloudflare.com; "
     "font-src 'self' data:; "
+    "frame-src https://challenges.cloudflare.com; "
     "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
 
@@ -419,6 +421,8 @@ class SiteGuardMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
+        # root 助手改完 config.json 不会重启进程；这里按 mtime 热加载域名 / HTTPS 设置
+        refresh_config()
         path = scope.get("path", "") or ""
         headers = {}
         for k, v in scope.get("headers", []):
@@ -427,9 +431,12 @@ class SiteGuardMiddleware:
             except Exception:
                 continue
         host_scope = _host_scope(headers.get("host", ""))
+        # Turnstile 是后台登录可能用到的组件；单域名部署时它不在 /api/admin 下面，
+        # 维护模式必须放行，否则开启人机验证后管理员会被锁在登录页外面。
+        turnstile_api = path.startswith("/api/turnstile/")
         admin_surface = (
             host_scope == "admin" or path == "/admin" or path.startswith("/admin/")
-            or path.startswith("/api/admin")
+            or path.startswith("/api/admin") or turnstile_api
         )
         # 同机部署时后台也走 /static/shared，维护模式下要保证后台还能正常显示
         admin_asset = path.startswith("/static/admin/") or path.startswith("/static/shared/")
@@ -522,7 +529,9 @@ class RiskGuardMiddleware:
                 headers[k.decode("latin-1").lower()] = v.decode("latin-1")
             except Exception:
                 continue
-        if path.startswith(self.SKIP_PREFIXES) or _host_scope(headers.get("host", "")) == "admin":
+        if (path.startswith(self.SKIP_PREFIXES)
+                or path == "/admin" or path.startswith("/admin/")
+                or _host_scope(headers.get("host", "")) == "admin"):
             await self.app(scope, receive, send)
             return
 
@@ -572,7 +581,9 @@ class TurnstileMiddleware:
                 headers[k.decode("latin-1").lower()] = v.decode("latin-1")
             except Exception:
                 continue
-        if _host_scope(headers.get("host", "")) == "admin" or path.startswith("/api/admin"):
+        if (_host_scope(headers.get("host", "")) == "admin"
+                or path == "/admin" or path.startswith("/admin/")
+                or path.startswith("/api/admin")):
             await self.app(scope, receive, send)
             return
 
@@ -749,16 +760,10 @@ def _seed_from_config() -> None:
 
 
 async def _config_loop() -> None:
-    """每 10 秒重读 config.json：站点域名由 root 助手应用成功后即可无重启生效。"""
+    """每 3 秒检查一次 config.json：root 助手应用成功后无重启生效，后台任务也能看到新域名。"""
     while True:
         try:
-            if CONFIG_FILE.is_file():
-                data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-                for key in ("blog_host", "admin_host"):
-                    if key in data:
-                        CONFIG[key] = (data.get(key) or "").strip()
-                if "https" in data:
-                    CONFIG["https"] = bool(data["https"])
+            refresh_config()
         except Exception:
             pass
         await asyncio.sleep(3)

@@ -17,6 +17,7 @@ import ipaddress
 import json
 import os
 import re
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -71,6 +72,48 @@ def _defaults() -> SiteConfig:
     return cfg
 
 
+def _atomic_write(path: Path, text: str, default_mode: int = 0o600) -> None:
+    """原子写文件，并保留原文件的权限 / 属主；文件不存在时按父目录属主创建。
+
+    这些文件有的由 root 助手写（config.json 里含 Telegram / CF Token），如果 replace 后
+    变成 root:root 0644，应用重启就再也读不到自己的配置了。
+    """
+    # mkstemp 用 O_EXCL + 随机名，避免 root 助手被诱导写穿固定名字的 .tmp 符号链接
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        try:
+            st = path.stat()
+            os.chmod(tmp, st.st_mode & 0o777)
+            try:
+                os.chown(tmp, st.st_uid, st.st_gid)
+            except OSError:
+                # 非 root 时 chown 可能被拒；至少退回父目录属主，别把文件留成别的用户
+                try:
+                    parent = path.parent.stat()
+                    os.chown(tmp, parent.st_uid, parent.st_gid)
+                except OSError:
+                    pass
+        except OSError:
+            try:
+                os.chmod(tmp, default_mode)
+                parent = path.parent.stat()
+                try:
+                    os.chown(tmp, parent.st_uid, parent.st_gid)
+                except OSError:
+                    pass
+            except OSError:
+                pass
+        tmp.replace(path)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def load() -> SiteConfig:
     base = _defaults()
     if STATE_FILE.is_file():
@@ -88,7 +131,9 @@ def save(cfg: SiteConfig) -> None:
     """只写 desired state；等 Caddy 真正应用成功后，root 助手才会改 config.json。"""
     cfg.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2), encoding="utf-8")
+    # systemd path 会监听这个文件；直接 write_text 可能让 root 助手读到半截 JSON，
+    # 这里用临时文件 + 原子 replace，保证它看到的永远是完整配置
+    _atomic_write(STATE_FILE, json.dumps(asdict(cfg), ensure_ascii=False, indent=2), 0o600)
     try:
         from . import cors
         cors.invalidate_cache()   # 域名变了，同源判断要立刻用新域名
@@ -328,6 +373,18 @@ def request_apply(requested_by: str = "admin") -> dict:
     """写一个应用请求；systemd path 单元会以 root 跑 site_apply.sh。"""
     payload = {"requested_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "by": requested_by}
     REQUEST_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    # path 单元监听的是 site_config.json，而上面的 save() 用原子 replace 写入（inotify 事件是
+    # MOVED_TO，老版本 PathModified 不一定认）。这里把同样的内容原地重写一遍：文件从头到尾
+    # 都是完整 JSON，同时产生 IN_MODIFY，保证「只重新应用、配置没变」也能触发 root 助手。
+    try:
+        data = STATE_FILE.read_bytes()
+        with STATE_FILE.open("r+b") as fh:
+            fh.seek(0)
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        pass
     return payload
 
 
@@ -369,7 +426,9 @@ def apply_hosts_to_config(cfg: SiteConfig) -> None:
     except Exception:
         raw = {}
     raw.update({"blog_host": cfg.blog_host, "admin_host": cfg.admin_host, "https": https})
-    CONFIG_FILE.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 原子替换：应用进程会按 mtime 热加载 config.json，不能让它读到写了一半的文件；
+    # 同时保留原来的 0600 / myblog:myblog，避免把 Token 暴露给其他用户
+    _atomic_write(CONFIG_FILE, json.dumps(raw, ensure_ascii=False, indent=2), 0o600)
 
 
 def write_status(state: str, detail: str, cfg: Optional[SiteConfig] = None) -> None:
@@ -379,7 +438,7 @@ def write_status(state: str, detail: str, cfg: Optional[SiteConfig] = None) -> N
         "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "config": asdict(cfg) if cfg else None,
     }
-    STATUS_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write(STATUS_FILE, json.dumps(payload, ensure_ascii=False, indent=2), 0o644)
 
 
 def _main(argv: list[str]) -> int:

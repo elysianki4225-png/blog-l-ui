@@ -73,7 +73,8 @@ def _headers_text(base: str) -> str:
         "  X-Frame-Options: SAMEORIGIN\n"
         "  Permissions-Policy: camera=(), microphone=(), geolocation=()\n"
         "  Content-Security-Policy: default-src 'self'; img-src 'self' data: blob: https:; "
-        "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https:; "
+        # 文章自定义 JS 用 new Function 执行沙箱，静态托管的 CSP 必须放行 unsafe-eval
+        "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; "
         f"connect-src {connect} https:; font-src 'self' data:; frame-src https:; base-uri 'self'\n"
     )
 

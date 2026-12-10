@@ -55,10 +55,17 @@ const views = [listView, readerView, aboutView];
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function safeDecode(v) { try { return decodeURIComponent(v); } catch (e) { return v; } }
 function fmtNum(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+function parseISODate(iso) {
+  const s = String(iso || '').trim().replace(' ', 'T');
+  if (!s) return null;
+  // 只有日期时按本地日期处理，避免 UTC 偏移把日期差一天；带时间的按自带时区解析（没写时区就当 UTC）
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(s + 'T00:00:00');
+  return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s) ? s : s + 'Z');
+}
 function fmtDate(iso) {
   if (!iso) return '';
-  const d = new Date(iso.replace(' ', 'T') + (iso.includes('Z') || iso.includes('+') ? '' : 'Z'));
-  if (isNaN(d)) return iso.slice(0, 10);
+  const d = parseISODate(iso);
+  if (!d || isNaN(d)) return String(iso).slice(0, 10);
   return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 const HTTP_HINT = {
@@ -128,7 +135,10 @@ function applySiteInfo(s) {
   setText('authorBio', bio);
   setText('aboutName', state.authorName);
   setText('aboutBio', bio);
-  const avatar = (author.avatar || '').trim() || DEFAULT_AVATAR;
+  const avatarRaw = (author.avatar || '').trim() || DEFAULT_AVATAR;
+  // 静态托管（Cloudflare Pages）时，头像在后端 /media，必须换成 API 地址
+  const mediaMatch = avatarRaw.match(/^\/media\/(\d+)(?:[?#].*)?$/);
+  const avatar = mediaMatch ? mediaURL(mediaMatch[1]) : avatarRaw;
   ['authorAvatar', 'aboutAvatar'].forEach((id) => {
     const img = document.getElementById(id);
     if (!img) return;
@@ -211,6 +221,10 @@ async function loadPosts(page, options) {
   state.page = Math.max(1, Number(page) || 1);
   const key = state.page + '|' + state.q + '|' + state.tag;
   if (!opts.force && listCache.has(key)) {
+    // 命中缓存也要取消在飞的旧请求，否则晚到的旧结果会盖掉刚渲染的列表
+    if (postsAbort) { postsAbort.abort(); postsAbort = null; }
+    postsSeq++;
+    listStatus.textContent = '';
     renderList(listCache.get(key));
     return;
   }
@@ -299,6 +313,8 @@ async function openPost(slug) {
   postAbort = ctrl;
   showView(readerView);
   setActiveNav(null);
+  // 先撤掉上一篇的自定义 CSS / JS，避免加载失败或切换文章时残留在页面上
+  applyPostCustom('', '');
   window.scrollTo(0, 0);
   $('#readerTitle').textContent = '加载中…';
   $('#readerBody').innerHTML = '<div class="skeleton" style="height:240px;border-radius:16px"></div>';
@@ -370,17 +386,23 @@ function postJsSandbox() {
   const safeDocument = new Proxy(document, {
     get(t, k) {
       if (k === 'cookie') deny('cookie');
+      if (k === 'location') return safeLocation;
       if (k === 'defaultView') return safeWindow;
       return bind(t, Reflect.get(t, k));
     },
     set(t, k, v) {
       if (k === 'cookie') deny('cookie');
+      if (k === 'location') deny('页面跳转');
+      if (k === 'domain') deny('document.domain');
       return Reflect.set(t, k, v);
     },
   });
   const safeWindow = new Proxy(window, {
     get(t, k) {
       if (k === 'document') return safeDocument;
+      if (k === 'location') return safeLocation;
+      if (k === 'navigator') return safeNavigator;
+      if (k === 'window' || k === 'self' || k === 'top' || k === 'parent' || k === 'frames' || k === 'globalThis') return safeWindow;
       if (k === 'localStorage' || k === 'sessionStorage' || k === 'indexedDB' || k === 'caches') deny(k);
       if (k === 'fetch' || k === 'XMLHttpRequest' || k === 'WebSocket' || k === 'EventSource') deny(k);
       if (k === 'open' || k === 'eval' || k === 'Function') deny(k);
@@ -582,8 +604,16 @@ if (isMobileNav()) setDrawer(false);
 /* ---------- 导航按钮 ---------- */
 $('#navHome').addEventListener('click', () => {
   setDrawer(false);
+  // 首页按钮统一回到「无筛选 + 第一页」，否则从搜索结果 / 标签 / 文章页回来会保留旧条件
+  setTagState('');
+  state.q = '';
+  searchInput.value = '';
+  searchClear.style.display = 'none';
   if (location.hash && location.hash !== '#/') location.hash = '#/';
-  else { setTagState(''); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  else {
+    loadPosts(1);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 });
 $('#navSearch').addEventListener('click', () => {
   setDrawer(false);
@@ -617,10 +647,10 @@ searchInput.addEventListener('input', () => {
   searchClear.style.display = searchInput.value ? 'inline-flex' : 'none';
   state.searchTimer = setTimeout(() => {
     state.q = searchInput.value.trim();
-    // 搜索是全局的：正在看某个标签时输入关键词，先把标签清掉，避免结果莫名变少
-    if (state.tag) {
-      state.tag = '';
-      renderTagBar();
+    // 搜索是全局的：正在看某个标签或第 N 页时输入关键词，先把地址收敛回首页，
+    // 否则刷新后又会回到旧的筛选 / 页码
+    if (state.tag || (location.hash && location.hash !== '#/')) {
+      if (state.tag) { state.tag = ''; renderTagBar(); }
       try { history.replaceState(null, '', '#/'); } catch (e) { /* ignore */ }
     }
     loadPosts(1);

@@ -72,7 +72,7 @@ def recent_targets(base: str) -> list[str]:
         for row in rows:
             slug = str(row["slug"] or "").strip()
             if slug:
-                targets.append(f"{base}/post/{quote(slug)}")
+                targets.append(f"{base}/post/{quote(slug, safe='')}")
     except Exception:
         pass
     return targets

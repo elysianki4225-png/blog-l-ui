@@ -110,7 +110,7 @@ def build_health() -> dict:
     except (TypeError, ValueError):
         retain = site_guard.DEFAULT_LOG_RETENTION_HOURS
     if retain > 24 * 90:
-        add("info", "访客日志保留时间较长", f"当前保留 {retain} 小时，日志表会一直变大；小磁盘建议 48–720 小时。", "ip")
+        add("info", "访客日志保留时间较长", f"当前保留 {retain} 小时，日志表会一直变大；小磁盘建议 48–720 小时。", "site")
 
     tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
     storage = (s["media_storage"] or "auto").lower()

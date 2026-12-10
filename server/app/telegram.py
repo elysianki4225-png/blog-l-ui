@@ -28,7 +28,6 @@ def proxy_from_settings() -> str:
 
 def normalize_proxy_url(raw: str) -> str:
     """校验并规范化代理地址：http(s):// 或 socks5(h)://[user:pass@]host:port。空串 = 直连。"""
-    import re
     from urllib.parse import urlsplit
     url = (raw or "").strip()
     if not url:

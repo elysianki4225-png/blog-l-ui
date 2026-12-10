@@ -2,8 +2,6 @@
 from typing import Optional
 import json
 import re
-import secrets
-import string
 from datetime import date, timedelta
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
@@ -11,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import ads, archive_sync, common, cors, db, security, site_guard, turnstile
-from .config import CONFIG, DEV_MODE
+from .config import CONFIG
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
@@ -308,16 +306,11 @@ def clean_frame_css(css: str) -> str:
         raise HTTPException(status_code=400, detail=f"自定义头像框 CSS 最多 {FRAME_CSS_MAX} 个字符")
     if "</" in css:
         raise HTTPException(status_code=400, detail="CSS 里不能出现「</」")
-    if "@import" in css:
+    if "@import" in css.lower():
         raise HTTPException(status_code=400, detail="不支持 @import，请把样式直接写在下面")
-    depth = 0
-    for ch in css:
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth < 0:
-                raise HTTPException(status_code=400, detail="花括号不匹配：多了一个 }")
+    depth, bad = common.css_brace_scan(css)
+    if bad is not None:
+        raise HTTPException(status_code=400, detail="花括号不匹配：多了一个 }")
     if depth != 0:
         raise HTTPException(status_code=400, detail=f"花括号不匹配：还差 {depth} 个 }}")
     if "avatar-frame-host" not in css:
@@ -864,6 +857,14 @@ def restore_from_bundle(raw: bytes) -> dict:
             conn.rollback()
             raise HTTPException(status_code=400, detail=f"导入失败，已回滚（快照：{snapshot}）：{e}") from e
     security.invalidate_blocklist()
+    # 整站备份里的设置是直接写库的，绕过 put_settings；相关进程内缓存要一起失效
+    changed_keys = {k for k in settings if isinstance(k, str)} - IMPORT_PROTECTED
+    if changed_keys & {"antiscrape_enabled", "maintenance_enabled", "maintenance_message"}:
+        site_guard.invalidate_cache()
+    if any(k.startswith("turnstile_") or k in ("risk_scan_block", "risk_preview_block") for k in changed_keys):
+        turnstile.invalidate_cache()
+    if changed_keys & {"cors_enabled", "cors_mode", "cors_origins"}:
+        cors.invalidate_cache()
     return {
         "ok": True,
         "snapshot": snapshot,
@@ -1018,6 +1019,10 @@ def restore_settings_bundle(raw: bytes) -> dict:
         applied.append(key)
     if any(k.startswith("turnstile_") or k in ("risk_scan_block", "risk_preview_block") for k in applied):
         turnstile.invalidate_cache()
+    if any(k in ("antiscrape_enabled", "maintenance_enabled", "maintenance_message") for k in applied):
+        site_guard.invalidate_cache()
+    if any(k in ("cors_enabled", "cors_mode", "cors_origins") for k in applied):
+        cors.invalidate_cache()
     note = ""
     if fmt == "myblog-backup":
         note = "这是整站备份文件，本次只导入了其中的设置部分（文章、媒体、账号没动）"
@@ -1138,6 +1143,10 @@ RESET_GROUPS = {
         "turnstile_enabled", "turnstile_site_key", "turnstile_secret", "turnstile_login",
         "turnstile_blog_gate", "turnstile_api_guard", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
+        # 站点防护 / 维护 / 归档 / 日志保留
+        "antiscrape_enabled", "maintenance_enabled", "maintenance_message",
+        "log_retention_hours", "archive_enabled", "archive_interval_hours",
+        "archive_last_at", "archive_last_result", "archive_last_target",
         # 网络出口：恢复默认 = 回到直连、Xray 不再自启（已装的程序不自动删除）
         "tg_proxy_url", "xray_download_url", "xray_autostart",
         # Cloudflare 绑定用的 Token 也属于凭据，恢复默认时一并清掉
@@ -1171,4 +1180,5 @@ async def reset_settings(payload: ResetPayload, request: Request):
         )
         conn.commit()
     turnstile.invalidate_cache()
+    site_guard.invalidate_cache()
     return {"ok": True, "scope": scope, "cleared": keys}

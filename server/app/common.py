@@ -1,6 +1,6 @@
 """公共助手：设置读写、客户端真实 IP、管理员会话鉴权"""
-import json
 from datetime import datetime, timezone
+from typing import Optional
 
 from fastapi import HTTPException, Request
 
@@ -44,6 +44,47 @@ ROLE_CAPS = {
     "viewer": frozenset(),
 }
 ROLES = tuple(ROLE_CAPS)
+
+
+def css_brace_scan(css: str) -> tuple[int, Optional[int]]:
+    """扫描 CSS 花括号：忽略字符串和 /* */ 注释里的括号，返回 (净深度, 第一次多出来的 } 的位置)。
+
+    直接用 str.count 会把 content: "}" / /* } */ 也当成结构括号，导致正常 CSS 被拒。
+    """
+    depth = 0
+    i = 0
+    n = len(css or "")
+    while i < n:
+        ch = css[i]
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            while i < n:
+                if css[i] == "\\":
+                    i += 2
+                    continue
+                if css[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            if end == -1:
+                break
+            i = end + 2
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return depth, i
+        i += 1
+    return depth, None
 
 
 def get_setting(key: str, default: str = "") -> str:

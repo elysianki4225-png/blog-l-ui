@@ -12,10 +12,16 @@ const fmtBytes = (n) => {
   if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' MB';
   return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
 };
+const parseISODate = (iso) => {
+  const s = String(iso || '').trim().replace(' ', 'T');
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(s + 'T00:00:00');
+  return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s) ? s : s + 'Z');
+};
 const fmtDateTime = (iso) => {
   if (!iso) return '–';
-  const d = new Date(String(iso).replace(' ', 'T') + (String(iso).includes('Z') || String(iso).includes('+') ? '' : 'Z'));
-  if (isNaN(d)) return String(iso).replace('T', ' ').slice(0, 16);
+  const d = parseISODate(iso);
+  if (!d || isNaN(d)) return String(iso).replace('T', ' ').slice(0, 16);
   return d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
 const fmtDayShort = (isoDay) => { const [, m, d] = String(isoDay).split('-'); return `${Number(m)}/${Number(d)}`; };
@@ -31,7 +37,7 @@ async function api(path, options = {}) {
   delete opts.timeout;
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
   if (opts.body && typeof opts.body === 'string') opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers);
-  // 12 秒硬超时：任何悬挂的请求都会被中止并抛出可读错误，不会永远停在转圈/骨架页
+  // 默认 12 秒硬超时（调用方可传 timeout）：任何悬挂的请求都会被中止并抛出可读错误，不会永远停在转圈/骨架页
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   opts.signal = ctrl.signal;
@@ -40,7 +46,7 @@ async function api(path, options = {}) {
     return handleApiResponse(res);
   } catch (e) {
     if (e && (e.name === 'AbortError' || /aborted/i.test(String(e.message || '')))) {
-      throw new ApiError('请求超时：12 秒没有响应，检查网络后重试', 0);
+      throw new ApiError(`请求超时：${Math.round(timeoutMs / 1000)} 秒没有响应，检查网络后重试`, 0);
     }
     if (e instanceof ApiError) throw e;
     throw new ApiError('网络好像断了，检查一下连接再重试', 0);
@@ -539,7 +545,7 @@ function updatePostJsHint() {
   const el = $('#postJsHint');
   if (!el) return;
   const n = editorPostJs().length;
-  el.textContent = n ? `${n} / 20000 字符 · 只有管理员能保存自定义 JS` : '最多 20000 字符；编辑员账号保存会被拒绝';
+  el.textContent = n ? `${n} / 20000 字符 · 仅管理员可修改，编辑员保存时会保留原内容` : '最多 20000 字符；仅管理员可修改，编辑员保存时会保留原内容';
 }
 
 if ($('#postCss')) $('#postCss').addEventListener('input', applyPreviewCss);
@@ -1334,9 +1340,7 @@ $('#storageSaveBtn').addEventListener('click', async () => {
 });
 
 let migratePollTimer = null;
-let migrateDirection = null;
-function openMigrateOverlay(direction) {
-  migrateDirection = direction;
+function openMigrateOverlay() {
   $('#migrateScrim').hidden = false;
   $('#migrateTitle').textContent = '正在迁移媒体…';
   $('#migrateSub').textContent = '准备中…';
@@ -1853,7 +1857,7 @@ async function loadSite() {
   try {
     const site = await api('/api/admin/site');
     fillSiteForm(site);
-    if (site.origin_cert) renderOriginCert(site.origin_cert);
+    renderOriginCert(site.origin_cert || null);
   } catch (e) { /* 忽略：设置页其它卡片照常可用 */ }
 }
 
@@ -2111,7 +2115,7 @@ let archivePollTimer = 0;
 let archivePollCount = 0;
 
 function fmtRetention(hours) {
-  const h = Math.max(1, Number(hours) || 48);
+  const h = Math.max(1, Math.round(Number(hours) || 48));
   return h % 24 === 0 ? `${h / 24} 天` : `${h} 小时`;
 }
 
@@ -2138,26 +2142,43 @@ function applyArchiveStatus(d) {
 
 function scheduleArchivePoll() {
   clearTimeout(archivePollTimer);
-  if (archivePollCount++ > 60) return;
+  if (archivePollCount++ > 60) {
+    // 同步超过 3 分钟还在跑：停止轮询，但不能把按钮永久锁死
+    const btn = $('#archiveSyncBtn');
+    if (btn) btn.disabled = false;
+    if ($('#archiveHint')) $('#archiveHint').textContent = '同步还在后台进行，可稍后点「刷新状态」查看';
+    return;
+  }
   archivePollTimer = setTimeout(async () => {
-    try { applyArchiveStatus(await api('/api/admin/archive/status')); } catch (e) { /* 下次刷新再看 */ }
+    try {
+      applyArchiveStatus(await api('/api/admin/archive/status'));
+    } catch (e) {
+      // 状态轮询失败不能把「立即同步」永久锁住；用户可以手动刷新或再点一次
+      const btn = $('#archiveSyncBtn');
+      if (btn) btn.disabled = false;
+      if ($('#archiveHint')) $('#archiveHint').textContent = '状态刷新失败：' + e.message;
+    }
   }, 3000);
 }
 
 async function loadArchiveStatus() {
+  clearTimeout(archivePollTimer);
+  archivePollTimer = 0;
   archivePollCount = 0;
   try {
     applyArchiveStatus(await api('/api/admin/archive/status'));
   } catch (e) {
     if ($('#archiveHint')) $('#archiveHint').textContent = e.message;
+    const btn = $('#archiveSyncBtn');
+    if (btn) btn.disabled = false;
   }
 }
 
 async function saveSiteGuard() {
   const btn = $('#siteGuardSaveBtn');
   const hint = $('#siteGuardHint');
-  const hours = Math.min(8760, Math.max(1, Number($('#logRetentionHours').value) || 48));
-  const interval = Math.min(720, Math.max(1, Number($('#archiveIntervalHours').value) || 24));
+  const hours = Math.min(8760, Math.max(1, Math.round(Number($('#logRetentionHours').value) || 48)));
+  const interval = Math.min(720, Math.max(1, Math.round(Number($('#archiveIntervalHours').value) || 24)));
   if (btn) btn.disabled = true;
   try {
     await api('/api/admin/settings', { method: 'PUT', body: {
@@ -2440,13 +2461,6 @@ function renderOriginCert(info) {
   }
 }
 
-async function loadOriginCert() {
-  if (!$('#siteOriginCertStatus')) return;
-  try {
-    renderOriginCert(await api('/api/admin/site/origin-cert'));
-  } catch (e) { /* 忽略 */ }
-}
-
 if ($('#siteTlsMode')) {
   $('#siteTlsMode').addEventListener('change', () => renderOriginCert(lastOriginCert));
 }
@@ -2693,6 +2707,7 @@ if ($('#importFile')) {
     const hint = $('#importHint');
     const btn = $('#importFile');
     try {
+      if (btn) btn.disabled = true;
       if (hint) hint.textContent = '正在导入…';
       const fd = new FormData();
       fd.append('file', file, file.name);
@@ -2704,6 +2719,8 @@ if ($('#importFile')) {
     } catch (err) {
       if (hint) hint.textContent = '导入失败：' + err.message;
       snack(err.message);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 }
@@ -2990,7 +3007,7 @@ function renderGeo(d) {
     rows.push(`<div class="geo-rank-row geo-rank-rest">
       <span class="geo-rank-idx">…</span>
       <span class="geo-rank-flag">🌐</span>
-      <span class="geo-rank-name">其余 ${rest.length} 个国家/地区</span>
+      <span class="geo-rank-name">其余 ${rest.length} 个国家/地区${restMal > 0 ? `（恶意 ${fmtNum(restMal)}）` : ''}</span>
       <span class="geo-rank-bar"><span style="width:${max > 0 ? Math.round((restReq / max) * 100) : 0}%"></span></span>
       <span class="geo-rank-num mono">${fmtNum(restReq)}</span>
     </div>`);
@@ -3097,14 +3114,14 @@ async function loadPasskeys() {
       </div>`).join('');
   } catch (e) { /* 列表加载失败不阻塞设置页 */ }
 }
-$('#passkeyList')?.addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-pk-del]');
+$('#passkeyList')?.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-pk-del]');
   if (!btn) return;
   const id = btn.closest('.passkey-item').dataset.id;
   const ok = await confirmDialog({ title: '删除安全密钥', bodyHTML: '删除后该密钥将无法用于登录和重置密码。确定？', confirmLabel: '删除', danger: true });
   if (!ok) return;
   try { await api(`/api/admin/passkeys/${id}`, { method: 'DELETE' }); snack('已删除'); loadPasskeys(); }
-  catch (e) { snack(e.message); }
+  catch (err) { snack(err.message); }
 });
 $('#passkeyAddBtn')?.addEventListener('click', async () => {
   if (!passkeySupported) { snack('此浏览器不支持安全密钥'); return; }
