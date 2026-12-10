@@ -20,9 +20,9 @@
 })();
 </script>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
-<link rel="stylesheet" href="/static/shared/m3.css">
-<link rel="stylesheet" href="/static/shared/avatar-frame.css">
-<link rel="stylesheet" href="/static/admin/admin.css">
+<link rel="stylesheet" href="/static/shared/m3.css?v=20261210a">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261210a">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261210a">
 </head>
 <body>
 
@@ -1058,7 +1058,7 @@
               <span class="field-hint">改小后下一次清理就会删掉更早的明细；聚合的每日访问量不受影响。</span>
             </div>
 
-            <div class="ad-editor-section">
+            <div class="listing-editor-section">
               <div class="setting-row" style="padding-top:0">
                 <div class="lbl"><b>定时同步到互联网档案馆</b><span>按间隔把首页和最近两篇文章提交给 Wayback Machine</span></div>
                 <label class="switch"><input type="checkbox" id="archiveEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
@@ -1297,35 +1297,35 @@
               <label class="switch"><input type="checkbox" id="adsEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
             </div>
 
-            <div class="ad-editor-section">
-              <div class="ad-editor-head">
+            <div class="listing-editor-section">
+              <div class="listing-editor-head">
                 <div>
                   <b>首页顶部</b>
                   <span>放在文章列表上方，多条按顺序轮换；图片广告只放图，写文字请点「文字广告」</span>
                 </div>
-                <div class="ad-add-row">
-                  <button class="btn btn-outlined btn-sm" type="button" data-ad-add="home:image"><span data-icon="image" data-icon-class="sm"></span>图片广告</button>
-                  <button class="btn btn-text btn-sm" type="button" data-ad-add="home:text"><span data-icon="edit" data-icon-class="sm"></span>文字广告</button>
+                <div class="listing-add-row">
+                  <button class="btn btn-outlined btn-sm" type="button" data-listing-add="home:image"><span data-icon="image" data-icon-class="sm"></span>图片广告</button>
+                  <button class="btn btn-text btn-sm" type="button" data-listing-add="home:text"><span data-icon="edit" data-icon-class="sm"></span>文字广告</button>
                 </div>
               </div>
-              <div class="ad-list" id="adsHomeList"></div>
+              <div class="listing-list" id="adsHomeList"></div>
             </div>
 
-            <div class="ad-editor-section">
-              <div class="ad-editor-head">
+            <div class="listing-editor-section">
+              <div class="listing-editor-head">
                 <div>
                   <b>文章页</b>
                   <span>放在正文下方，同样支持图片或文字；图片广告只放图，写文字请点「文字广告」</span>
                 </div>
-                <div class="ad-add-row">
-                  <button class="btn btn-outlined btn-sm" type="button" data-ad-add="post:image"><span data-icon="image" data-icon-class="sm"></span>图片广告</button>
-                  <button class="btn btn-text btn-sm" type="button" data-ad-add="post:text"><span data-icon="edit" data-icon-class="sm"></span>文字广告</button>
+                <div class="listing-add-row">
+                  <button class="btn btn-outlined btn-sm" type="button" data-listing-add="post:image"><span data-icon="image" data-icon-class="sm"></span>图片广告</button>
+                  <button class="btn btn-text btn-sm" type="button" data-listing-add="post:text"><span data-icon="edit" data-icon-class="sm"></span>文字广告</button>
                 </div>
               </div>
-              <div class="ad-list" id="adsPostList"></div>
+              <div class="listing-list" id="adsPostList"></div>
             </div>
 
-            <div class="ad-rotate-row">
+            <div class="listing-rotate-row">
               <label for="adsRotateSeconds">轮换间隔</label>
               <input id="adsRotateSeconds" type="number" min="3" max="60" step="1" value="6" inputmode="numeric">
               <span>秒一张</span>
@@ -1456,12 +1456,12 @@
   </div>
 </div>
 
-<script src="/static/shared/icons.js"></script>
-<script src="/static/shared/theme.js"></script>
-<script src="/static/shared/md.js"></script>
-<script src="/static/shared/geo-names.js"></script>
-<script src="/static/shared/avatar-frame.js"></script>
-<script src="/static/shared/turnstile.js"></script>
-<script src="/static/admin/admin.js"></script>
+<script src="/static/shared/icons.js?v=20261210a"></script>
+<script src="/static/shared/theme.js?v=20261210a"></script>
+<script src="/static/shared/md.js?v=20261210a"></script>
+<script src="/static/shared/geo-names.js?v=20261210a"></script>
+<script src="/static/shared/avatar-frame.js?v=20261210a"></script>
+<script src="/static/shared/turnstile.js?v=20261210a"></script>
+<script src="/static/admin/admin.js?v=20261210a"></script>
 </body>
 </html>

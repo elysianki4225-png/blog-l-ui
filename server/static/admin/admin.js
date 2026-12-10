@@ -2553,25 +2553,25 @@ function adItemHTML(item, index, total, slot) {
   const thumb = item.media_id
     ? `<img src="/media/${Number(item.media_id)}" alt="" loading="lazy">`
     : '<span>还没选图</span>';
-  return `<div class="ad-item" data-ad-slot="${slot}" data-ad-index="${index}">
-    <div class="ad-item-head">
+  return `<div class="listing-item" data-listing-slot="${slot}" data-listing-index="${index}">
+    <div class="listing-item-head">
       <span class="chip outline">${isImage ? '图片' : '文字'}</span>
-      <span class="ad-item-order">第 ${index + 1} 条</span>
-      <div class="ad-item-tools">
-        <button class="icon-btn small" type="button" data-ad-move="-1" title="上移" aria-label="上移" ${index === 0 ? 'disabled' : ''}>${icon('arrowUp', 'sm')}</button>
-        <button class="icon-btn small" type="button" data-ad-move="1" title="下移" aria-label="下移" ${index === total - 1 ? 'disabled' : ''}>${icon('chevronDown', 'sm')}</button>
-        <button class="icon-btn small danger" type="button" data-ad-remove title="删除" aria-label="删除这条广告">${icon('trash', 'sm')}</button>
+      <span class="listing-item-order">第 ${index + 1} 条</span>
+      <div class="listing-item-tools">
+        <button class="icon-btn small" type="button" data-listing-move="-1" title="上移" aria-label="上移" ${index === 0 ? 'disabled' : ''}>${icon('arrowUp', 'sm')}</button>
+        <button class="icon-btn small" type="button" data-listing-move="1" title="下移" aria-label="下移" ${index === total - 1 ? 'disabled' : ''}>${icon('chevronDown', 'sm')}</button>
+        <button class="icon-btn small danger" type="button" data-listing-remove title="删除" aria-label="删除这条广告">${icon('trash', 'sm')}</button>
       </div>
     </div>
-    <div class="ad-item-body${isImage ? '' : ' text-only'}">
-      ${isImage ? `<div class="ad-thumb-col">
-        <div class="ad-thumb${item.media_id ? '' : ' empty'}">${thumb}</div>
-        <button class="btn btn-outlined btn-sm" type="button" data-ad-pick>${item.media_id ? '更换图片' : '选择图片'}</button>
+    <div class="listing-item-body${isImage ? '' : ' text-only'}">
+      ${isImage ? `<div class="listing-thumb-col">
+        <div class="listing-thumb${item.media_id ? '' : ' empty'}">${thumb}</div>
+        <button class="btn btn-outlined btn-sm" type="button" data-listing-pick>${item.media_id ? '更换图片' : '选择图片'}</button>
       </div>` : ''}
-      <div class="ad-fields">
-        ${isImage ? '' : `<label class="ad-field"><span>广告文字（必填，最多 120 字）</span><textarea rows="2" maxlength="120" data-ad-field="text" placeholder="例如：独立博客，记录折腾过程">${esc(item.text)}</textarea></label>`}
-        <label class="ad-field"><span>链接（可选）</span><input maxlength="500" data-ad-field="link" value="${esc(item.link)}" placeholder="https://example.com"></label>
-        ${isImage ? `<label class="ad-field"><span>图片说明（可选，给读屏用）</span><input maxlength="100" data-ad-field="alt" value="${esc(item.alt)}"></label>` : ''}
+      <div class="listing-fields">
+        ${isImage ? '' : `<label class="listing-field"><span>广告文字（必填，最多 120 字）</span><textarea rows="2" maxlength="120" data-listing-field="text" placeholder="例如：独立博客，记录折腾过程">${esc(item.text)}</textarea></label>`}
+        <label class="listing-field"><span>链接（可选）</span><input maxlength="500" data-listing-field="link" value="${esc(item.link)}" placeholder="https://example.com"></label>
+        ${isImage ? `<label class="listing-field"><span>图片说明（可选，给读屏用）</span><input maxlength="100" data-listing-field="alt" value="${esc(item.alt)}"></label>` : ''}
       </div>
     </div>
   </div>`;
@@ -2584,7 +2584,7 @@ function renderAdsEditor() {
     const items = adsState[slot];
     list.innerHTML = items.length
       ? items.map((item, i) => adItemHTML(item, i, items.length, slot)).join('')
-      : '<div class="ad-empty">还没有广告：点右上角「图片广告」或「文字广告」添加，文字广告会出现输入框；不加也能正常保存</div>';
+      : '<div class="listing-empty">还没有广告：点右上角「图片广告」或「文字广告」添加，文字广告会出现输入框；不加也能正常保存</div>';
   });
   const rotate = $('#adsRotateSeconds');
   if (rotate) rotate.value = String(adsState.rotate || 6);
@@ -2594,45 +2594,45 @@ function wireAdList(slot) {
   const list = adListEl(slot);
   if (!list) return;
   list.addEventListener('click', (e) => {
-    const card = e.target.closest ? e.target.closest('.ad-item') : null;
+    const card = e.target.closest ? e.target.closest('.listing-item') : null;
     if (!card) return;
-    const index = Number(card.dataset.adIndex);
+    const index = Number(card.dataset.listingIndex);
     const item = adsState[slot][index];
     if (!item) return;
-    if (e.target.closest('[data-ad-remove]')) {
+    if (e.target.closest('[data-listing-remove]')) {
       adsState[slot].splice(index, 1);
       renderAdsEditor();
       return;
     }
-    const move = e.target.closest('[data-ad-move]');
+    const move = e.target.closest('[data-listing-move]');
     if (move) {
-      const step = Number(move.dataset.adMove) || 0;
+      const step = Number(move.dataset.listingMove) || 0;
       const next = index + step;
       if (!step || next < 0 || next >= adsState[slot].length) return;
       [adsState[slot][index], adsState[slot][next]] = [adsState[slot][next], adsState[slot][index]];
       renderAdsEditor();
       return;
     }
-    if (e.target.closest('[data-ad-pick]')) {
+    if (e.target.closest('[data-listing-pick]')) {
       openCoverPicker((mediaId) => {
         if (mediaId) { item.media_id = mediaId; renderAdsEditor(); }
       }, { title: '选择广告图片' });
     }
   });
   list.addEventListener('input', (e) => {
-    const input = e.target.closest ? e.target.closest('[data-ad-field]') : null;
+    const input = e.target.closest ? e.target.closest('[data-listing-field]') : null;
     if (!input) return;
-    const card = input.closest('.ad-item');
-    const item = card && adsState[slot][Number(card.dataset.adIndex)];
-    if (item) item[input.dataset.adField] = input.value;
+    const card = input.closest('.listing-item');
+    const item = card && adsState[slot][Number(card.dataset.listingIndex)];
+    if (item) item[input.dataset.listingField] = input.value;
   });
 }
 
 ['home', 'post'].forEach(wireAdList);
 
-document.querySelectorAll('[data-ad-add]').forEach((btn) => {
+document.querySelectorAll('[data-listing-add]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const parts = String(btn.dataset.adAdd || '').split(':');
+    const parts = String(btn.dataset.listingAdd || '').split(':');
     const slot = parts[0] === 'post' ? 'post' : 'home';
     const kind = parts[1] === 'text' ? 'text' : 'image';
     if (adsState[slot].length >= 8) {
@@ -2650,9 +2650,9 @@ document.querySelectorAll('[data-ad-add]').forEach((btn) => {
     if (kind === 'image') {
       // 不自动弹出媒体库：弹窗会挡住「文字广告」按钮，用户连点两次都加不上文字广告。
       // 卡片里已经有「选择图片」按钮，点它再打开媒体库。
-      list?.querySelector('.ad-item:last-child [data-ad-pick]')?.focus();
+      list?.querySelector('.listing-item:last-child [data-listing-pick]')?.focus();
     } else {
-      list?.querySelector('.ad-item:last-child [data-ad-field="text"]')?.focus();
+      list?.querySelector('.listing-item:last-child [data-listing-field="text"]')?.focus();
     }
   });
 });
