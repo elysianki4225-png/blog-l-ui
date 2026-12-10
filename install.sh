@@ -953,6 +953,15 @@ with open(path, "w", encoding="utf-8") as f:
 PY
   chmod 600 "$INSTALL_DIR/config.json"
   chown myblog:myblog "$INSTALL_DIR/config.json"
+
+  # root 助手监听的是 data/site_config.json。这个文件如果安装时不存在，
+  # systemd PathModified 可能没有建立监听，之后后台第一次保存也无法触发应用；
+  # 先写一个最小的 app_port，既让面板显示真实端口，也让 path 单元始终有文件可监听。
+  if [ ! -f "$INSTALL_DIR/data/site_config.json" ]; then
+    printf '{\n  "app_port": %s\n}\n' "$APP_PORT" > "$INSTALL_DIR/data/site_config.json"
+    chown myblog:myblog "$INSTALL_DIR/data/site_config.json"
+    chmod 600 "$INSTALL_DIR/data/site_config.json"
+  fi
 fi
 
 if [ "$DRY_RUN" != "1" ]; then
