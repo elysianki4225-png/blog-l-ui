@@ -1008,7 +1008,9 @@ table.data tbody tr:nth-child(4) { animation-delay: 60ms; }
 .ad-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ad-field > span { font-size: 11px; color: var(--md-on-surface-variant); }
 .ad-field input { width: 100%; height: 36px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--md-outline-variant) 75%, transparent); border-radius: 10px; background: var(--md-surface-container); color: var(--md-on-surface); font: inherit; font-size: 13px; }
-.ad-field input:focus { outline: 2px solid var(--md-primary); outline-offset: -1px; }
+.ad-field textarea { width: 100%; min-height: 66px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--md-outline-variant) 75%, transparent); border-radius: 10px; background: var(--md-surface-container); color: var(--md-on-surface); font: inherit; font-size: 13px; line-height: 1.6; resize: vertical; }
+.ad-field input:focus,
+.ad-field textarea:focus { outline: 2px solid var(--md-primary); outline-offset: -1px; }
 .ad-rotate-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent); font-size: 13px; }
 .ad-rotate-row label { font-weight: 600; }
 .ad-rotate-row input { width: 76px; height: 36px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--md-outline-variant) 75%, transparent); border-radius: 10px; background: var(--md-surface-container); color: var(--md-on-surface); font: inherit; font-size: 13px; }
@@ -1144,6 +1146,7 @@ table.data { max-width: none; }
   .search-inline input,
   .tag-editor input,
   .ad-field input,
+  .ad-field textarea,
   .ad-rotate-row input,
   #siteCard select,
   #postCss,
@@ -1374,6 +1377,7 @@ table.data { max-width: none; }
   .search-inline input,
   .tag-editor input,
   .ad-field input,
+  .ad-field textarea,
   .ad-rotate-row input,
   #siteCard select,
   #siteCard .field-box select,
