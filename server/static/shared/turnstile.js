@@ -24,7 +24,13 @@
       s.async = true;
       s.defer = true;
       s.onload = function () {
-        window.turnstile ? resolve(window.turnstile) : reject(new Error('验证组件没有正确加载'));
+        if (window.turnstile) {
+          resolve(window.turnstile);
+        } else {
+          // 允许用户点「重新加载验证」再试一次，别被 rejected 的 promise 永久卡住。
+          loading = null;
+          reject(new Error('验证组件没有正确加载'));
+        }
       };
       s.onerror = function () {
         loading = null;
@@ -68,7 +74,7 @@
     gateEl.className = 'ts-gate';
     gateEl.hidden = true;
     gateEl.innerHTML =
-      '<div class="ts-gate-card" role="dialog" aria-modal="true" aria-labelledby="tsGateTitle">' +
+      '<div class="ts-gate-card" role="dialog" aria-modal="true" aria-labelledby="tsGateTitle" tabindex="-1">' +
         '<div class="ts-gate-badge" aria-hidden="true">' +
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
             '<path d="M12 3l7 3v6c0 4.2-2.8 7.5-7 9-4.2-1.5-7-4.8-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/>' +
@@ -87,6 +93,11 @@
 
   function renderWidget(container, siteKey, onToken, onError) {
     return loadScript().then(function (ts) {
+      // 重试 / 过期重新验证前先清掉旧 widget，避免旧回调还往同一块 DOM 里写状态。
+      if (widgetId != null && window.turnstile && typeof window.turnstile.remove === 'function') {
+        try { window.turnstile.remove(widgetId); } catch (e) { /* 已移除就算了 */ }
+      }
+      widgetId = null;
       container.innerHTML = '';
       widgetId = ts.render(container, {
         sitekey: siteKey,
@@ -125,6 +136,11 @@
     var retryBtn = el.querySelector('.ts-gate-retry');
     el.hidden = false;
     document.body.classList.add('ts-gate-open');
+    // 把焦点送进验证卡片，键盘 / 读屏用户不会还停在被遮住的页面上。
+    var card = el.querySelector('.ts-gate-card');
+    if (card && typeof card.focus === 'function') {
+      try { card.focus({ preventScroll: true }); } catch (e) { card.focus(); }
+    }
 
     return new Promise(function (resolve) {
       resolveGate = resolve;
@@ -146,15 +162,25 @@
               if (resolveGate) { resolveGate(true); resolveGate = null; }
             })
             .catch(function (err) { fail(err.message || '验证失败'); });
-        }, fail);
+        }, fail).catch(function () { /* fail 已经显示过错误，这里吞掉避免未处理的 Promise */ });
       }
 
       retryBtn.onclick = function () {
         config().then(function (cfg) { start(opts.siteKey || cfg.site_key, cfg.pass_minutes); });
       };
 
-      if (opts.siteKey) start(opts.siteKey, opts.passMinutes);
-      else config().then(function (cfg) { start(cfg.site_key, cfg.pass_minutes); });
+      if (opts.siteKey) {
+        start(opts.siteKey, opts.passMinutes);
+        // 从接口 403 弹层进来时拿不到 pass_minutes，用配置里的真实时长校正文案。
+        if (!opts.passMinutes) {
+          config().then(function (cfg) {
+            var minutes = el.querySelector('.ts-gate-minutes');
+            if (minutes && cfg && cfg.pass_minutes) minutes.textContent = String(cfg.pass_minutes);
+          });
+        }
+      } else {
+        config().then(function (cfg) { start(cfg.site_key, cfg.pass_minutes); });
+      }
     });
   }
 

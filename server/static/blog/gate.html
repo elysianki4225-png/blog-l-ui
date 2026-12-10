@@ -106,7 +106,7 @@
   <p class="sub">本站使用安全服务防护恶意自动程序。在验证您不是自动程序期间，将显示此页面。</p>
 
   <div class="ts-box" id="tsBox"></div>
-  <p class="msg" id="tsMsg" hidden></p>
+  <p class="msg" id="tsMsg" role="status" aria-live="polite" hidden></p>
   <button class="retry" id="tsRetry" type="button" hidden>重新验证</button>
 </main>
 <p class="foot">验证通过后会自动进入本站 · 不会收集你的隐私数据</p>
@@ -135,11 +135,26 @@
       s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
       s.async = true;
       s.defer = true;
-      s.onload = function () { window.turnstile ? resolve(window.turnstile) : reject(new Error('验证组件加载异常')); };
+      s.onload = function () {
+        if (window.turnstile) {
+          resolve(window.turnstile);
+        } else {
+          // 脚本请求成功但全局对象没出来时也要允许「重新验证」重新加载，
+          // 否则 scriptPromise 会永远停在 rejected，重试按钮点了也没用。
+          scriptPromise = null;
+          reject(new Error('验证组件加载异常'));
+        }
+      };
       s.onerror = function () { scriptPromise = null; reject(new Error('验证组件加载失败，请检查网络后重试')); };
       document.head.appendChild(s);
     });
     return scriptPromise;
+  }
+
+  function safeNext() {
+    // 服务端已经只种单斜杠路径；这里再挡一层，防止 //evil.com 之类的开放重定向。
+    if (typeof NEXT !== 'string' || NEXT.charAt(0) !== '/' || NEXT.charAt(1) === '/' || NEXT.indexOf('\\') !== -1) return '/';
+    return NEXT;
   }
 
   function verify(token) {
@@ -153,7 +168,7 @@
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (body) {
         if (!res.ok) throw new Error(body && body.detail ? body.detail : '验证没有通过，请重试');
-        location.replace(NEXT);
+        location.replace(safeNext());
       });
     }).catch(function (err) { showMsg(err.message || '验证失败，请重试'); });
   }

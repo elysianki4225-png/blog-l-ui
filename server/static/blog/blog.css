@@ -1547,3 +1547,36 @@ body.blog-body .palette-dot {
   border-radius: 3px;
   box-shadow: inset 0 0 0 1px var(--paper-line-strong), 0 2px 5px rgba(112, 81, 42, .12);
 }
+
+/* —— Turnstile 进站验证弹层：和整页验证页一样是暖纸，不用玻璃圆角 —— */
+body.blog-body .ts-gate {
+  background:
+    radial-gradient(680px 460px at 50% 18%, color-mix(in srgb, var(--md-primary) 12%, transparent), transparent 72%),
+    rgba(35, 25, 17, .58);
+}
+body.blog-body .ts-gate-card {
+  border: 1px solid var(--paper-line);
+  border-top: 3px solid color-mix(in srgb, var(--md-primary) 62%, var(--paper-line));
+  border-radius: 4px;
+  background: var(--paper-card);
+  color: var(--paper-ink);
+  box-shadow: var(--paper-shadow-lift);
+}
+body.blog-body .ts-gate-card:focus { outline: none; }
+body.blog-body .ts-gate-badge {
+  width: 50px; height: 50px; border: 1px solid var(--paper-line); border-radius: 2px;
+  background: var(--paper-bg-warm); color: var(--md-primary);
+}
+body.blog-body .ts-gate h2 {
+  margin: 0; color: var(--paper-ink); font-size: 22px; font-weight: 600; letter-spacing: .5px;
+}
+body.blog-body .ts-gate-sub { color: var(--paper-soft); font-size: 13px; line-height: 1.9; }
+body.blog-body .ts-gate-err { color: var(--md-error); }
+body.blog-body .ts-gate-retry {
+  border: 1px solid var(--paper-line); border-radius: 2px;
+  background: var(--paper-bg); color: var(--md-primary); font-weight: 500;
+}
+body.blog-body .ts-gate-retry:hover {
+  border-color: var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary) 7%, var(--paper-bg));
+}

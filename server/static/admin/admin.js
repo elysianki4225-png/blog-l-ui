@@ -43,7 +43,7 @@ async function api(path, options = {}) {
   opts.signal = ctrl.signal;
   try {
     const res = await fetch(path, opts);
-    return handleApiResponse(res);
+    return handleApiResponse(res, path);
   } catch (e) {
     if (e && (e.name === 'AbortError' || /aborted/i.test(String(e.message || '')))) {
       throw new ApiError(`请求超时：${Math.round(timeoutMs / 1000)} 秒没有响应，检查网络后重试`, 0);
@@ -175,8 +175,13 @@ const HTTP_HINT = {
   502: '服务器暂时连不上，稍后再试',
   503: '服务正在重启，稍等几秒再刷新',
 };
-async function handleApiResponse(res) {
-  if (res.status === 401) { enterLogin('登录已过期，请重新登录'); throw new ApiError('登录已过期，请重新登录', 401); }
+async function handleApiResponse(res, path = '') {
+  // 登录接口的 401 是「用户名或密码错误」，不能当成会话过期把登录页重刷一遍，
+  // 否则用户永远看不到后端返回的真实提示。
+  if (res.status === 401 && path !== '/api/admin/login') {
+    enterLogin('登录已过期，请重新登录');
+    throw new ApiError('登录已过期，请重新登录', 401);
+  }
   if (!res.ok) {
     let msg = HTTP_HINT[res.status] || '请求没有成功，稍后再试';
     try {
@@ -502,7 +507,7 @@ function showLoginTurnstile() {
       box, cfg.site_key,
       (token) => { loginTsToken = token; },
       (msg) => { hint.textContent = msg; loginTsToken = ''; }
-    );
+    ).catch(() => { /* 错误已通过 hint 展示 */ });
   });
 }
 
