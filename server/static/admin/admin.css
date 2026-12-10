@@ -1655,9 +1655,9 @@ table.data tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--md-pr
   }
 }
 
-/* 桌面端让“重表单 / 宽表格 / 危险区”卡片占两列：个人资料、域名、代理、审计日志、重置。
+/* 桌面端让“重表单 / 宽表格 / 危险区 / 公告”卡片占两列：个人资料、域名、代理、审计日志、重置、公告。
    这样每个设置面板的卡片都能两两成行，不会在末尾留下半格空位。 */
 @media (min-width: 1081px) {
   .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #siteCard, #netCard, #auditCard, #profileCard, #resetCard { grid-column: span 2; }
+  #siteCard, #netCard, #auditCard, #profileCard, #resetCard, #announcementCard { grid-column: span 2; }
 }

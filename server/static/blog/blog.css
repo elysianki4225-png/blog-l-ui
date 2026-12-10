@@ -736,3 +736,47 @@ body {
 @media (max-width: 640px) {
   .tag-chip { height: 38px; }
 }
+
+/* ============================================================
+   个人资料 · 性别标签 / 首页公告
+   保持灰白、低对比，不做额外装饰
+   ============================================================ */
+.profile-gender {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 23px; padding: 0 9px; margin-top: 7px;
+  border-radius: var(--r-full); border: 1px solid var(--glass-border);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+  font-size: 11px; font-weight: 600; letter-spacing: .2px; line-height: 1;
+}
+.profile-gender[hidden] { display: none !important; }
+.about-head-text .profile-gender { margin-top: 6px; }
+
+.announcement {
+  display: flex; align-items: flex-start; gap: 12px;
+  margin: 0 0 16px; padding: 13px 14px;
+  border-radius: 20px;
+  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 12px 28px -26px rgba(16, 24, 40, .48);
+}
+.announcement[hidden] { display: none !important; }
+.announcement-icon {
+  width: 32px; height: 32px; flex: none; display: grid; place-items: center;
+  border-radius: 10px; background: var(--md-primary-container); color: var(--md-on-primary-container);
+}
+.announcement-icon .icon { width: 18px; height: 18px; }
+.announcement-body { flex: 1; min-width: 0; }
+.announcement-label {
+  display: block; font-size: 10.5px; font-weight: 700; letter-spacing: 1.2px;
+  color: var(--md-primary); text-transform: uppercase;
+}
+.announcement-text {
+  margin-top: 3px; font-size: 13px; line-height: 1.7;
+  color: var(--md-on-surface); white-space: pre-line; overflow-wrap: anywhere;
+}
+.announcement-close { margin: -6px -6px 0 0; color: var(--md-on-surface-variant); }
+@media (max-width: 640px) {
+  .announcement { gap: 10px; padding: 12px; border-radius: 18px; }
+  .announcement-icon { width: 30px; height: 30px; border-radius: 9px; }
+  .announcement-icon .icon { width: 17px; height: 17px; }
+  .announcement-text { font-size: 12.5px; }
+}
