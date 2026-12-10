@@ -1664,3 +1664,32 @@ table.data tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--md-pr
 
 /* 「希望被称呼」只在非二元时出现；.field 自带 display:flex，必须显式压掉 */
 #profileGenderCustomField[hidden] { display: none !important; }
+
+/* 非二元时出现的一句私密话：只在后台，不进公开资料 */
+#profileGenderCustomField .gender-quote {
+  position: relative; margin-top: 10px; padding: 14px 16px 16px;
+  border: 1px solid var(--md-outline-variant); border-radius: 14px;
+  background: var(--md-surface-container); overflow: hidden;
+}
+#profileGenderCustomField .gender-quote::before {
+  content: "“"; position: absolute; top: 4px; left: 11px;
+  font-family: Georgia, "Times New Roman", serif; font-size: 34px; line-height: 1;
+  color: var(--md-primary); opacity: .32;
+}
+#profileGenderCustomField .gender-quote::after {
+  content: ""; position: absolute; left: 16px; right: 16px; bottom: 0; height: 2px;
+  background: linear-gradient(90deg, #E40303, #FF8C00, #FFED00, #008026, #004DFF, #750787);
+  opacity: .4;
+}
+#profileGenderCustomField .gender-quote p {
+  position: relative; margin: 0; padding-left: 19px;
+  font-size: 12.5px; line-height: 1.9; color: var(--md-on-surface);
+}
+#profileGenderCustomField .gender-quote small {
+  display: block; margin-top: 8px; padding-left: 19px;
+  font-size: 11px; line-height: 1.6; color: var(--md-on-surface-variant);
+}
+@media (max-width: 640px) {
+  #profileGenderCustomField .gender-quote { padding: 13px 14px 15px; border-radius: 12px; }
+  #profileGenderCustomField .gender-quote p { font-size: 12px; }
+}
