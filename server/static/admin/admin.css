@@ -43,7 +43,20 @@
 .admin-content { flex: 1; padding: 20px clamp(14px, 3vw, 32px) 48px; max-width: 1240px; width: 100%; margin: 0 auto; }
 
 .admin-page { display: none; }
-.admin-page.active { display: block; animation: fade-up var(--dur-slow) var(--ease) both; }
+/* 页面切换只做很轻的淡入，避免整页 18px 位移造成的“跳一下” */
+.admin-page.active { display: block; animation: admin-page-in 180ms var(--ease) both; }
+@keyframes admin-page-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* 设置里的卡片是一组一组切换的：按面板淡入 + 轻微上浮，错开一点点 */
+.settings-grid .card[data-pane]:not([hidden]) {
+  animation: admin-pane-in 240ms var(--ease) backwards;
+}
+.settings-grid .card[data-pane]:not([hidden]):nth-child(2) { animation-delay: 30ms; }
+.settings-grid .card[data-pane]:not([hidden]):nth-child(3) { animation-delay: 60ms; }
+@keyframes admin-pane-in {
+  from { opacity: 0; translate: 0 8px; }
+  to { opacity: 1; translate: 0 0; }
+}
 
 /* —— 仪表盘 —— */
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
@@ -91,7 +104,24 @@
 
 /* —— 媒体库 —— */
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-.media-item { display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.media-item { display: flex; flex-direction: column; overflow: hidden; position: relative; animation: admin-media-in 240ms var(--ease) backwards; }
+.media-grid .media-item:nth-child(2) { animation-delay: 30ms; }
+.media-grid .media-item:nth-child(3) { animation-delay: 60ms; }
+.media-grid .media-item:nth-child(4) { animation-delay: 90ms; }
+@keyframes admin-media-in {
+  from { opacity: 0; translate: 0 8px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+/* 表格内容加载出来时，行也轻轻淡入；选择框操作不会重绘表格，因此不会反复播放 */
+table.data tbody tr { animation: admin-row-in 200ms var(--ease) backwards; }
+table.data tbody tr:nth-child(2) { animation-delay: 20ms; }
+table.data tbody tr:nth-child(3) { animation-delay: 40ms; }
+table.data tbody tr:nth-child(4) { animation-delay: 60ms; }
+@keyframes admin-row-in {
+  from { opacity: 0; translate: 0 4px; }
+  to { opacity: 1; translate: 0 0; }
+}
 .media-thumb { width: 100%; height: 120px; object-fit: cover; background: var(--md-surface-container-high); display: grid; place-items: center; color: var(--md-on-surface-variant); }
 .media-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .media-meta { padding: 10px 12px 12px; }
@@ -327,6 +357,11 @@
     transition: transform var(--dur-slow) var(--ease), visibility 0s linear var(--dur-slow);
   }
   .sidenav.open { visibility: visible; box-shadow: var(--md-shadow-lg); transition: transform var(--dur-slow) var(--ease), visibility 0s; }
+  .sidenav.open .nav-item { animation: admin-nav-in 240ms var(--ease) backwards; }
+  .sidenav.open .nav-item:nth-of-type(2) { animation-delay: 25ms; }
+  .sidenav.open .nav-item:nth-of-type(3) { animation-delay: 50ms; }
+  .sidenav.open .nav-item:nth-of-type(4) { animation-delay: 75ms; }
+  .sidenav.open .nav-item:nth-of-type(5) { animation-delay: 100ms; }
   .sidenav .nav-item { height: 50px; }
   .nav-scrim { display: block; }
   body.nav-open { overflow: hidden; }
@@ -1171,4 +1206,11 @@ table.data { max-width: none; }
   /* iOS 聚焦小于 16px 会放大页面；这里覆盖 .field-box select 的 15px */
   #siteCard .field-box select { font-size: 16px; }
   .domain-card { padding: 12px; }
+}
+
+
+/* 手机抽屉里的菜单项：从左轻轻滑入，错开一点，不是整块硬出现 */
+@keyframes admin-nav-in {
+  from { opacity: 0; translate: -8px 0; }
+  to { opacity: 1; translate: 0 0; }
 }
