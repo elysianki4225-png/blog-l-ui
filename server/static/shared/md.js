@@ -74,6 +74,29 @@
       '</button></div>';
   }
 
+  /* ---------- 音频文件 ---------- */
+  var AUDIO_RE = /^@audio\(\s*([^)\s]+)\s*(?:"([^"]*)")?\s*\)\s*$/i;
+
+  function parseAudioLine(line) {
+    var m = String(line || '').trim().match(AUDIO_RE);
+    if (!m) return null;
+    var src = sanitizeUrl(m[1]);
+    if (src === '#') return null;
+    return { src: src, title: m[2] || '' };
+  }
+
+  function audioCardHTML(a) {
+    var title = a.title || '音频';
+    return '<figure class="embed-audio">' +
+      '<div class="embed-audio-head">' +
+        '<span class="embed-audio-badge">音频</span>' +
+        '<span class="embed-audio-title">' + escapeHtml(title) + '</span>' +
+        '<a class="embed-audio-dl" href="' + escapeHtml(a.src) + '" download rel="noopener noreferrer">下载</a>' +
+      '</div>' +
+      '<audio controls preload="metadata" playsinline src="' + escapeHtml(a.src) + '"></audio>' +
+      '</figure>';
+  }
+
   function playerSrc(kind, id) {
     if (kind === 'bilibili') {
       return AV_RE.test(id)
@@ -145,6 +168,12 @@
         html.push(videoCardHTML(video));
         i++; continue;
       }
+      const audio = parseAudioLine(trimmed);
+      if (audio) {
+        flushAll();
+        html.push(audioCardHTML(audio));
+        i++; continue;
+      }
       if ((m = trimmed.match(/^(#{1,6})\s+(.*)$/))) {
         flushAll();
         const level = m[1].length;
@@ -186,7 +215,7 @@
 
   if (typeof document !== 'undefined') bindEmbeds();
 
-  const api = { renderMarkdown, escapeHtml, sanitizeUrl, parseVideoLine, playerSrc };
+  const api = { renderMarkdown, escapeHtml, sanitizeUrl, parseVideoLine, playerSrc, parseAudioLine };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.MyBlogMarkdown = api;
 })(typeof window !== 'undefined' ? window : globalThis);

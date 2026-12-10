@@ -978,24 +978,56 @@ if ($('#insertYtBtn')) $('#insertYtBtn').addEventListener('click', () => {
   snack('把括号里的视频 ID 填上，例如 @youtube(dQw4w9WgXcQ)');
   renderPreview();
 });
-$('#editorFileInput').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
+function isAudioUpload(file) {
+  if (/^video\//i.test(file.type || '')) return false;
+  return /^audio\//i.test(file.type || '') || /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|weba|webm)$/i.test(file.name || '');
+}
+
+function isImageUpload(file) {
+  return /^image\//i.test(file.type || '') || /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i.test(file.name || '');
+}
+
+function audioMarkdown(url, filename) {
+  const title = String(filename || '').replace(/"/g, '“').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return title ? `\n@audio(${url} "${title}")\n` : `\n@audio(${url})\n`;
+}
+
+async function uploadEditorMedia(file, expect) {
   if (!file) return;
+  if (expect === 'audio' && !isAudioUpload(file)) { snack('请选择音频文件'); return; }
   const fd = new FormData();
   fd.append('file', file);
-  snack('正在上传…');
+  snack('正在上传，大文件可能需要一会儿…');
   try {
-    const r = await api('/api/admin/media', { method: 'POST', body: fd });
-    const insert = (file.type.startsWith('image/'))
-      ? `![${file.name}](${r.url})`
-      : `[${file.type.startsWith('video/') ? '视频' : '文件'}：${file.name}](${r.url})`;
+    // 音频 / 视频可能很大，不能用默认 12 秒超时
+    const r = await api('/api/admin/media', { method: 'POST', body: fd, timeout: 600000 });
+    const url = r.url || (r.id ? `/media/${r.id}` : '');
+    if (!url) throw new Error('上传成功但没有拿到文件地址，刷新媒体库后再试');
+    let insert;
+    if (isImageUpload(file)) insert = `![${file.name}](${url})`;
+    else if (isAudioUpload(file)) insert = audioMarkdown(url, file.name);
+    else insert = `[${/^video\//i.test(file.type || '') ? '视频' : '文件'}：${file.name}](${url})`;
     insertAtCursor(editorBody, insert);
     renderPreview();
     updateWordCount();
-    if (r.warning) snack(r.warning); else snack(r.via === 'parts' ? `已上传到 Telegram（${r.parts || ''} 个分片）` : r.storage === 'telegram' ? '已上传到 Telegram 存储' : '已上传到服务器磁盘');
+    if (r.warning) snack(r.warning);
+    else snack(r.via === 'parts' ? `已上传到 Telegram（${r.parts || ''} 个分片）` : r.storage === 'telegram' ? '已上传到 Telegram 存储' : '已上传到服务器磁盘');
   } catch (err) { snack(err.message); }
+}
+
+$('#editorFileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
   e.target.value = '';
+  await uploadEditorMedia(file);
 });
+if ($('#insertAudioBtn') && $('#editorAudioInput')) {
+  $('#insertAudioBtn').addEventListener('click', () => $('#editorAudioInput').click());
+  $('#editorAudioInput').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    await uploadEditorMedia(file, 'audio');
+  });
+}
 function insertAtCursor(textarea, text) {
   const start = textarea.selectionStart ?? textarea.value.length;
   const end = textarea.selectionEnd ?? textarea.value.length;
@@ -1019,9 +1051,10 @@ async function loadMedia(page) {
     }
     grid.innerHTML = d.items.map(m => {
       const isImage = (m.mime || '').startsWith('image/');
+      const isAudio = (m.mime || '').startsWith('audio/');
       const thumb = isImage
         ? `<img class="media-thumb-img" src="${esc(m.url)}" alt="${esc(m.filename)}" loading="lazy" style="width:100%;height:120px;object-fit:cover">`
-        : `<div class="media-thumb">${icon(m.mime.startsWith('video/') ? 'eye' : 'fileText', 'lg')}</div>`;
+        : `<div class="media-thumb">${icon(isAudio ? 'music' : (m.mime || '').startsWith('video/') ? 'eye' : 'fileText', 'lg')}</div>`;
       return `<div class="card media-item" data-id="${m.id}">
         ${thumb}
         <div class="media-meta">

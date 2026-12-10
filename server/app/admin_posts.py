@@ -1,17 +1,17 @@
 """管理后台 API（二）：文章 CRUD（FTS 秒搜索）、媒体上传（Telegram 落盘）"""
 from typing import List, Optional
+import mimetypes
+import os
 import re
-import time
 import secrets
+import tempfile
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from . import common, db, security
-import os
-import tempfile
-
 from . import parts as parts_mod
 from .config import LOCAL_MEDIA_DIR
 from .telegram import MAX_BOT_DOWNLOAD, TelegramClient, TelegramError, upload_to_storage
@@ -387,7 +387,11 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
         if size == 0:
             raise HTTPException(status_code=400, detail="这个文件是空的，换一个再试")
         filename = (file.filename or "file").replace("/", "_").replace("\\", "_")[:120] or "file"
-        mime = file.content_type or "application/octet-stream"
+        mime = (file.content_type or "").strip()
+        # 有些浏览器 / 客户端上传音频时 content_type 是空的或 octet-stream，
+        # 这样 <audio> 拿不到 audio/* 会拒绝播放；按扩展名补一次。
+        if not mime or mime == "application/octet-stream":
+            mime = mimetypes.guess_type(filename)[0] or mime or "application/octet-stream"
         s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
         tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
         pref = (common.get_setting("media_storage", "auto").strip().lower() or "auto")

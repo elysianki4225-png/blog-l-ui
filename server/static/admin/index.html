@@ -243,8 +243,10 @@
             </div>
           </div>
           <div class="editor-actions">
-            <button class="btn btn-outlined" id="editorUploadBtn"><span data-icon="image"></span>插入图片/视频</button>
+            <button class="btn btn-outlined" id="editorUploadBtn"><span data-icon="image"></span>插入图片/视频/音频</button>
             <input type="file" id="editorFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden>
+            <button class="btn btn-text btn-sm" id="insertAudioBtn" type="button" title="上传音频并插入播放器"><span data-icon="music" data-icon-class="sm"></span>音频</button>
+            <input type="file" id="editorAudioInput" accept="audio/*" hidden>
             <button class="btn btn-text btn-sm" id="insertLinkBtn" type="button" title="把选中的文字变成链接"><span data-icon="link" data-icon-class="sm"></span>链接</button>
             <button class="btn btn-text btn-sm" id="insertBiliBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>B站</button>
             <button class="btn btn-text btn-sm" id="insertYtBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>YouTube</button>
@@ -257,7 +259,7 @@
         <div class="editor-layout">
           <div class="card editor-pane">
             <div class="pane-head"><span data-icon="edit" data-icon-class="sm"></span>Markdown</div>
-            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 内嵌链接（选中文字点「链接」）&#10;视频：单独一行贴 B站 / YouTube 链接，点图上的播放按钮即可内嵌播放" spellcheck="false"></textarea>
+            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 内嵌链接（选中文字点「链接」）&#10;视频：单独一行贴 B站 / YouTube 链接，点图上的播放按钮即可内嵌播放&#10;音频：点上方「音频」上传，自动插入 @audio(/media/ID) 播放器；也可以单独一行写 @audio(音频地址 &quot;标题&quot;)" spellcheck="false"></textarea>
           </div>
           <div class="card editor-pane">
             <div class="pane-head"><span data-icon="eye" data-icon-class="sm"></span>实时预览</div>
@@ -876,12 +878,12 @@
               <button class="btn btn-filled" id="siteSaveBtn" type="button"><span data-icon="globe" data-icon-class="sm"></span>保存并应用</button>
             </div>
             <p class="field-hint" id="siteStatusHint">正在读取当前配置…</p>
-            <p class="field-hint" id="siteDirtyHint" hidden style="color:#b3261e;font-weight:600">⚠️ 表单有未保存修改：Caddy 仍在使用旧域名/端口，点「保存并应用」后才生效。</p>
+            <p class="field-hint" id="siteDirtyHint" hidden style="color:var(--md-error);font-weight:600">⚠️ 表单有未保存修改：Caddy 仍在使用旧域名/端口，点「保存并应用」后才生效。</p>
 
             <div class="site-test" id="siteTestResult" hidden></div>
 
             <details class="site-caddy">
-              <summary>查看将要写入的 Caddyfile</summary>
+              <summary>查看当前已保存的 Caddyfile（改表单后需保存并应用）</summary>
               <pre id="siteCaddyfile">（加载中…）</pre>
             </details>
           </div>
