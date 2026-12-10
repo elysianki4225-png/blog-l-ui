@@ -59,11 +59,18 @@ if ! "$PY" -m app.site_config --render "$NEW" >>"$LOG" 2>&1; then
   note "render failed"
   exit 1
 fi
-if ! "$CADDY_BIN" validate --config "$NEW" --adapter caddyfile >>"$LOG" 2>&1; then
-  status fail "Caddy 校验未通过，没有做任何改动"
+VALIDATE_LOG="$(mktemp)"
+if ! "$CADDY_BIN" validate --config "$NEW" --adapter caddyfile >"$VALIDATE_LOG" 2>&1; then
+  cat "$VALIDATE_LOG" >>"$LOG" 2>/dev/null || true
+  # 把 caddy 的原始报错带回面板，别只显示一句“校验未通过”。
+  detail="$(tail -n 2 "$VALIDATE_LOG" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
+  rm -f "$VALIDATE_LOG"
+  status fail "Caddy 校验未通过：${detail:-没有输出}"
   note "caddy validate failed"
   exit 1
 fi
+cat "$VALIDATE_LOG" >>"$LOG" 2>/dev/null || true
+rm -f "$VALIDATE_LOG"
 
 BACKUP="/etc/caddy/Caddyfile.bak.$(date +%s)"
 cp -a /etc/caddy/Caddyfile "$BACKUP" 2>/dev/null || true

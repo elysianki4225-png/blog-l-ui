@@ -831,7 +831,7 @@
                 <b>Cloudflare「Full (strict)」</b> → 该域名选 ④ 源站证书（推荐），或 ③ Let's Encrypt<br>
                 <b>不套 CF、DNS 直接解析到本机</b> → 该域名选 ③，并把它的「套了小黄云」关掉<br>
                 <b>其它</b>：橙云的「支持端口」只限制<b>访客</b>从哪些端口进来（<a href="https://developers.cloudflare.com/fundamentals/reference/network-ports/" target="_blank" rel="noopener">白名单端口</a>）；<b>回源端口</b>不受这张表限制，可以在 Cloudflare 的 <b>Origin Rules</b> 里把该域名的回源端口改成任意 1–65535 端口。面板允许你填任意回源端口，但改完记得去 CF 配这条回源规则，并在服务器防火墙 / 云安全组放行该端口，否则访客走标准 443 / 80 时会连不上。
-                只要任意一个域名套了小黄云，Caddy 就会全局信任 CF 的 IP 段并从 <code>CF-Connecting-IP</code> 还原访客真实 IP（这是 Caddy 的全局选项，无法按站点块拆开）。
+                套了小黄云时，应用会按 CF 官方 IP 段识别并还原 <code>CF-Connecting-IP</code> 里的访客真实 IP（不依赖旧版 Caddy 不支持的全局选项，限流 / 封禁 / 日志不会只看到 CF 边缘 IP）。
               </div>
             </details>
 

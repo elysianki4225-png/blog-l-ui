@@ -598,15 +598,11 @@ def build_caddyfile(cfg: SiteConfig) -> str:
     """按每个域名自己的 TLS / 端口生成 Caddyfile（和 install.sh 保持同一套安全头）。"""
     app = f"127.0.0.1:{cfg.app_port}"
     domains = cfg.domains()
+    # 不用 Caddy 的 trusted_proxies / client_ip_headers：这两个全局选项在
+    # 部分发行版自带的旧 Caddy（< 2.7）会直接让 validate 失败，而安装器可能
+    # 复用了系统包。真实访客 IP 改由应用层解析（common.client_ip）：
+    # Caddy 在 127.0.0.1 反代，XFF 末段是 CF 边缘时再看 CF-Connecting-IP。
     lines: list[str] = ["# 我的博客 —— 由后台「站点与访问」生成（root 助手应用）", "{", "\tadmin localhost:2019"]
-    if any(domain.cf_proxy for _key, _label, domain in domains):
-        # trusted_proxies / client_ip_headers 是 Caddy 的全局选项，无法按站点块拆开：
-        # 只要任意一个域名套了小黄云，就全局信任 CF 出口 IP。由于只对 CF 网段生效，
-        # 另一个直连域名不会被伪造的 CF-Connecting-IP 影响。
-        lines.append("\tservers {")
-        lines.append("\t\ttrusted_proxies static " + " ".join(CF_IPV4 + CF_IPV6))
-        lines.append("\t\tclient_ip_headers CF-Connecting-IP")
-        lines.append("\t}")
 
     def site_block(domain: DomainConfig) -> str:
         if domain.tls_mode == "off":

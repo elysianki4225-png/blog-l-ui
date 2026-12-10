@@ -649,17 +649,9 @@ class TurnstileMiddleware:
 
 
 def _client_ip(scope, headers: dict) -> str:
-    peer = ""
     client = scope.get("client")
-    if client:
-        peer = client[0] if isinstance(client, (list, tuple)) else str(client)
-    if peer in ("127.0.0.1", "::1"):
-        xff = headers.get("x-forwarded-for", "")
-        if xff:
-            candidate = xff.split(",")[-1].strip()
-            if candidate:
-                return candidate
-    return peer or "0.0.0.0"
+    peer = client[0] if isinstance(client, (list, tuple)) else (str(client) if client else "")
+    return common.client_ip_from_parts(peer, headers)
 
 
 def create_app() -> FastAPI:
