@@ -1320,3 +1320,26 @@ table.data { max-width: none; }
   from { opacity: 0; translate: -8px 0; }
   to { opacity: 1; translate: 0 0; }
 }
+
+
+/* ---------- 上传进度 ---------- */
+.upload-progress {
+  position: fixed; left: 50%; bottom: 86px; transform: translateX(-50%);
+  z-index: 121; width: min(92vw, 420px);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 16px;
+  box-shadow: var(--md-shadow-lg);
+  padding: 14px 16px 12px;
+}
+.upload-progress[hidden] { display: none; }
+.upload-progress-head { display: flex; align-items: baseline; gap: 12px; justify-content: space-between; }
+.upload-progress-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.upload-progress-pct { font-size: 13px; color: var(--md-primary); font-variant-numeric: tabular-nums; flex: none; }
+.upload-progress-track { height: 8px; border-radius: 999px; background: var(--md-surface-container-highest); overflow: hidden; margin: 10px 0 8px; }
+.upload-progress-bar { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--md-primary) 0%, var(--md-tertiary) 100%); transition: width .2s var(--ease, cubic-bezier(.2,.8,.2,1)); }
+.upload-progress-hint { font-size: 12px; color: var(--md-on-surface-variant); line-height: 1.5; min-height: 18px; }
+@media (max-width: 640px) {
+  .upload-progress { bottom: 78px; width: calc(100vw - 24px); }
+}

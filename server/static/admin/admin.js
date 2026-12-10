@@ -52,6 +52,97 @@ async function api(path, options = {}) {
     throw new ApiError('网络好像断了，检查一下连接再重试', 0);
   } finally { clearTimeout(timer); }
 }
+function uploadWithProgress(path, formData, options = {}) {
+  const timeout = Number(options.timeout || 600000);
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path, true);
+    xhr.withCredentials = true;
+    xhr.timeout = timeout;
+    xhr.setRequestHeader('Accept', 'application/json');
+    if (xhr.upload && onProgress) {
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          try { onProgress(e.loaded, e.total); } catch (err) { /* 进度 UI 出错不影响上传 */ }
+        }
+      };
+    }
+    xhr.onload = () => {
+      let data = null;
+      try {
+        const ct = xhr.getResponseHeader('content-type') || '';
+        data = ct.includes('application/json') ? JSON.parse(xhr.responseText || 'null') : xhr.responseText;
+      } catch (e) { /* 非 JSON 响应 */ }
+      if (xhr.status === 401) {
+        enterLogin('登录已过期，请重新登录');
+        reject(new ApiError('登录已过期，请重新登录', 401));
+        return;
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        let msg = HTTP_HINT[xhr.status] || '上传没有成功，稍后再试';
+        if (data && typeof data.detail === 'string' && data.detail.trim()) msg = data.detail;
+        else if (data && Array.isArray(data.detail) && data.detail.length) {
+          const fields = data.detail.slice(0, 3).map((d) => (d.loc || []).filter((x) => !['body', 'query', 'path'].includes(x)).join('.')).filter(Boolean);
+          msg = fields.length ? `这些字段要检查一下：${fields.join('、')}` : (HTTP_HINT[422] || msg);
+        }
+        reject(new ApiError(msg, xhr.status));
+        return;
+      }
+      resolve(data);
+    };
+    xhr.onerror = () => reject(new ApiError('网络好像断了，检查一下连接再重试', 0));
+    xhr.ontimeout = () => reject(new ApiError(`上传超时：${Math.round(timeout / 1000)} 秒没有完成，检查网络或换个小一点的文件`, 0));
+    xhr.onabort = () => reject(new ApiError('上传已取消', 0));
+    xhr.send(formData);
+  });
+}
+
+let uploadProgressTimer = null;
+function showUploadProgress(name) {
+  clearTimeout(uploadProgressTimer);
+  uploadProgressTimer = null;
+  const box = $('#uploadProgress');
+  if (!box) return;
+  $('#uploadProgressName').textContent = name || '正在上传…';
+  $('#uploadProgressPct').textContent = '0%';
+  $('#uploadProgressBar').style.width = '0%';
+  $('#uploadProgressHint').textContent = '准备上传…';
+  box.hidden = false;
+}
+function setUploadProgress(loaded, total) {
+  const bar = $('#uploadProgressBar');
+  if (!bar) return;
+  const hasTotal = Number(total) > 0;
+  const pct = hasTotal ? Math.max(0, Math.min(100, Math.round((Number(loaded) / Number(total)) * 100))) : 0;
+  bar.style.width = pct + '%';
+  $('#uploadProgressPct').textContent = hasTotal ? pct + '%' : '上传中';
+  $('#uploadProgressHint').textContent = hasTotal
+    ? (pct >= 100 ? '文件已传完，服务器正在处理…' : `${fmtBytes(loaded)} / ${fmtBytes(total)}`)
+    : '正在上传…';
+}
+function hideUploadProgress(delay = 0) {
+  clearTimeout(uploadProgressTimer);
+  const box = $('#uploadProgress');
+  if (!box) return;
+  const doHide = () => { box.hidden = true; };
+  if (delay > 0) uploadProgressTimer = setTimeout(doHide, delay);
+  else doHide();
+}
+async function uploadFormWithProgress(path, formData, label, timeout = 600000) {
+  showUploadProgress(label);
+  try {
+    const r = await uploadWithProgress(path, formData, { timeout, onProgress: setUploadProgress });
+    setUploadProgress(1, 1);
+    $('#uploadProgressHint').textContent = '上传完成';
+    hideUploadProgress(700);
+    return r;
+  } catch (e) {
+    hideUploadProgress(0);
+    throw e;
+  }
+}
+
 const HTTP_HINT = {
   400: '填写的内容有点问题，检查一下再保存',
   401: '登录已过期，请重新登录',
@@ -555,7 +646,7 @@ $('#postsNext').addEventListener('click', () => { if (postsState.page < postsSta
 $('#newPostBtn').addEventListener('click', () => openEditor(null));
 
 /* ---------- 编辑器 ---------- */
-const editorState = { postId: null, previewTimer: null, coverId: null, tags: [] };
+const editorState = { postId: null, previewTimer: null, coverId: null, tags: [], saving: false, uploading: 0 };
 const TAG_LIMIT = 8;
 const TAG_MAX_LEN = 20;
 const editorBody = $('#editorBody');
@@ -867,8 +958,7 @@ if ($('#coverUploadBtn')) {
     const fd = new FormData();
     fd.append('file', file, file.name || 'cover.png');
     try {
-      snack('正在上传封面…');
-      const up = await api('/api/admin/media', { method: 'POST', body: fd, timeout: 60000 });
+      const up = await uploadFormWithProgress('/api/admin/media', fd, `正在上传封面 ${file.name}`, 300000);
       let mediaId = up.id || null;
       if (!mediaId) {
         const m = String(up.url || '').match(/\/media\/(\d+)/);
@@ -927,6 +1017,8 @@ async function openEditor(postId) {
 $('#editorBackBtn').addEventListener('click', () => activatePage('posts'));
 
 async function savePost(status) {
+  if (editorState.saving) { snack('正在保存，请稍候…'); return; }
+  if (editorState.uploading > 0) { snack('媒体还在上传，等上传完成再发布'); return; }
   const title = editorTitle.value.trim();
   if (!title) { snack('请先填写标题'); editorTitle.focus(); return; }
   addTags(tagInput ? tagInput.value : '');
@@ -941,15 +1033,38 @@ async function savePost(status) {
     post_css: editorPostCss(),
     post_js: editorPostJs(),
   };
+  const draftBtn = $('#saveDraftBtn');
+  const publishBtn = $('#publishBtn');
+  const stateChip = $('#editorStateChip');
+  const draftHTML = draftBtn ? draftBtn.innerHTML : '';
+  const publishHTML = publishBtn ? publishBtn.innerHTML : '';
+  const oldChip = stateChip ? stateChip.textContent : '';
+  editorState.saving = true;
+  if (draftBtn) draftBtn.disabled = true;
+  if (publishBtn) {
+    publishBtn.disabled = true;
+    publishBtn.textContent = status === 'published' ? '发布中…' : '保存中…';
+  }
+  if (stateChip) stateChip.textContent = status === 'published' ? '正在发布…' : '正在保存…';
   try {
     let r;
-    if (editorState.postId) r = await api(`/api/admin/posts/${editorState.postId}`, { method: 'PUT', body: payload });
-    else r = await api('/api/admin/posts', { method: 'POST', body: payload });
+    // 发布接口可能顺带做 Telegram 自动备份，12 秒默认超时不够；按钮保持“发布中”，
+    // 成功/失败都会恢复，不会出现点了没反应、又不知道发没发出去的情况。
+    const opts = { method: editorState.postId ? 'PUT' : 'POST', body: payload, timeout: 120000 };
+    if (editorState.postId) r = await api(`/api/admin/posts/${editorState.postId}`, opts);
+    else r = await api('/api/admin/posts', opts);
     if (r.warning) snack(r.warning); else snack(status === 'published' ? '已发布' : '草稿已保存');
     editorSlug.value = r.slug || editorSlug.value;
     tagPool = null; // 下次进编辑器重新拿标签建议（刚加的标签要出现在里面）
     activatePage('posts');
-  } catch (e) { snack(e.message); }
+  } catch (e) {
+    snack(e.message);
+  } finally {
+    editorState.saving = false;
+    if (draftBtn) { draftBtn.disabled = false; draftBtn.innerHTML = draftHTML; }
+    if (publishBtn) { publishBtn.disabled = false; publishBtn.innerHTML = publishHTML; }
+    if (stateChip) stateChip.textContent = oldChip;
+  }
 }
 $('#saveDraftBtn').addEventListener('click', () => savePost('draft'));
 $('#publishBtn').addEventListener('click', () => savePost('published'));
@@ -1006,10 +1121,10 @@ async function uploadEditorMedia(file, expect) {
   if (expect === 'audio' && !isAudioUpload(file)) { snack('请选择音频文件'); return; }
   const fd = new FormData();
   fd.append('file', file);
-  snack('正在上传，大文件可能需要一会儿…');
+  editorState.uploading += 1;
   try {
-    // 音频 / 视频可能很大，不能用默认 12 秒超时
-    const r = await api('/api/admin/media', { method: 'POST', body: fd, timeout: 600000 });
+    // 音频 / 视频可能很大，不能用默认 12 秒超时；用 XHR 才能拿到真实上传进度
+    const r = await uploadFormWithProgress('/api/admin/media', fd, `正在上传 ${file.name}`, 600000);
     const url = r.url || (r.id ? `/media/${r.id}` : '');
     if (!url) throw new Error('上传成功但没有拿到文件地址，刷新媒体库后再试');
     let insert;
@@ -1022,6 +1137,7 @@ async function uploadEditorMedia(file, expect) {
     if (r.warning) snack(r.warning);
     else snack(r.via === 'parts' ? `已上传到 Telegram（${r.parts || ''} 个分片）` : r.storage === 'telegram' ? '已上传到 Telegram 存储' : '已上传到服务器磁盘');
   } catch (err) { snack(err.message); }
+  finally { editorState.uploading = Math.max(0, editorState.uploading - 1); }
 }
 
 $('#editorFileInput').addEventListener('change', async (e) => {
@@ -1077,13 +1193,15 @@ async function loadMedia(page) {
 $('#mediaUploadBtn').addEventListener('click', () => $('#mediaFileInput').click());
 $('#mediaFileInput').addEventListener('change', async (e) => {
   const files = Array.from(e.target.files || []);
-  for (const file of files) {
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
     const fd = new FormData();
     fd.append('file', file);
-    snack(`正在上传 ${file.name}…`);
+    const label = files.length > 1 ? `第 ${i + 1}/${files.length} 个：${file.name}` : `正在上传 ${file.name}`;
     try {
-      const r = await api('/api/admin/media', { method: 'POST', body: fd });
+      const r = await uploadFormWithProgress('/api/admin/media', fd, label, 600000);
       if (r.warning) snack(r.warning);
+      else snack(files.length > 1 ? `已上传第 ${i + 1}/${files.length} 个：${file.name}` : `已上传：${file.name}`);
     } catch (err) { snack(`${file.name}：${err.message}`); }
   }
   e.target.value = '';
@@ -1914,7 +2032,7 @@ $('#profileAvatarFile').addEventListener('change', async (e) => {
   try {
     const fd = new FormData();
     fd.append('file', file, file.name || 'avatar.png');
-    const up = await api('/api/admin/media', { method: 'POST', body: fd, timeout: 60000 });
+    const up = await uploadFormWithProgress('/api/admin/media', fd, `正在上传头像 ${file.name}`, 300000);
     await api('/api/admin/settings', { method: 'PUT', body: { author_avatar: up.url } });
     profileAvatarUrl = up.url;
     const img = $('#profileAvatarPreview');
