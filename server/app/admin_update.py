@@ -37,6 +37,9 @@ REPO_URL = f"https://github.com/{REPO}"
 REQUEST_FILE = DATA_DIR / "update_request.json"
 STATUS_FILE = DATA_DIR / "update_status.json"
 COMMIT_FILE = DATA_DIR / "app_commit.json"
+# 强制禁用：后台设置 + 标记文件。root 助手只认标记文件，所以两边要同步。
+DISABLED_FLAG = DATA_DIR / "update_disabled"
+DISABLED_SETTING = "update_disabled"
 
 HELPER_UNITS = (
     Path("/etc/systemd/system/myblog-update.path"),
@@ -51,6 +54,58 @@ STATE_VALUES = {"running", "success", "failed"}
 def helper_installed() -> bool:
     """root 助手是否已经由 install.sh 注册。老安装需要重跑一次 install.sh。"""
     return all(p.exists() for p in HELPER_UNITS) and HELPER_BIN.exists()
+
+
+def _env_disabled() -> bool:
+    """部署级硬禁用：systemd 里设置 MYBLOG_UPDATE_DISABLED=1 后，面板无法解除。"""
+    return os.environ.get("MYBLOG_UPDATE_DISABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def update_disabled_state() -> dict:
+    """返回当前禁用状态及来源。
+
+    只要后台设置、标记文件、环境变量任意一个生效，就拒绝检查 / 更新。
+    标记文件让 root 助手也能看到同一个开关，不依赖应用进程。
+    """
+    by_env = _env_disabled()
+    by_flag = DISABLED_FLAG.exists()
+    try:
+        by_setting = common.get_setting(DISABLED_SETTING, "0") == "1"
+    except Exception:
+        by_setting = False
+    # 后台设置 / 环境变量已禁用但标记文件丢了（例如从旧版本升级）时补写，
+    # 保证 root 助手也认同一个开关。
+    if (by_setting or by_env) and not by_flag:
+        try:
+            DISABLED_FLAG.parent.mkdir(parents=True, exist_ok=True)
+            DISABLED_FLAG.write_text("1\n", encoding="utf-8")
+            by_flag = True
+        except OSError:
+            pass
+    return {
+        "disabled": by_env or by_flag or by_setting,
+        "by_env": by_env,
+        "by_flag": by_flag,
+        "by_setting": by_setting,
+    }
+
+
+def _write_disabled_flag(disabled: bool) -> None:
+    """标记文件必须由应用写、由 root 助手读；写失败就让接口报错，避免假禁用。"""
+    if disabled:
+        DISABLED_FLAG.parent.mkdir(parents=True, exist_ok=True)
+        DISABLED_FLAG.write_text("1\n", encoding="utf-8")
+    else:
+        DISABLED_FLAG.unlink(missing_ok=True)
+
+
+def _clear_queued_request_if_idle() -> None:
+    """禁用时清掉还没被助手接手的请求；正在跑的任务不强行打断。"""
+    try:
+        if _read_status().get("state") != "running":
+            REQUEST_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _read_json(path: Path) -> dict:
@@ -153,10 +208,43 @@ class ApplyPayload(BaseModel):
     target_commit: str = Field(default="", max_length=40)
 
 
+class UpdateSettingsPayload(BaseModel):
+    disabled: bool
+
+
+@router.put("/update/settings")
+async def update_settings(payload: UpdateSettingsPayload, request: Request):
+    """强制禁用 / 解除在线更新；禁用会同时写 root 助手能读到的标记文件。"""
+    common.require_full_admin(request)
+    state = update_disabled_state()
+    if state["by_env"] and not payload.disabled:
+        raise HTTPException(
+            status_code=409,
+            detail="环境变量 MYBLOG_UPDATE_DISABLED=1 已强制禁用在线更新，面板无法解除；请先修改 systemd 服务环境变量。",
+        )
+    try:
+        common.set_setting(DISABLED_SETTING, "1" if payload.disabled else "0")
+        _write_disabled_flag(payload.disabled)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="无法写入更新禁用标记，请检查 data/ 目录权限。") from exc
+    if payload.disabled:
+        _clear_queued_request_if_idle()
+    state = update_disabled_state()
+    return {
+        "ok": True,
+        "disabled": state["disabled"],
+        "by_env": state["by_env"],
+        "detail": "在线更新已强制禁用，服务端不会再检查或执行更新。" if state["disabled"] else "已解除强制禁用；请重新评估供应链风险后再检查更新。",
+    }
+
+
 @router.get("/update/check")
 async def check_update(request: Request):
     """检查 GitHub main 最新提交；不修改任何文件。"""
     common.require_full_admin(request)
+    disabled_state = update_disabled_state()
+    if disabled_state["disabled"]:
+        raise HTTPException(status_code=403, detail="在线更新已被强制禁用：面板和接口都不会检查或执行更新。")
     latest = await _latest_commit()
     local = _local_state()
     return {
@@ -169,6 +257,8 @@ async def check_update(request: Request):
         "update_available": (None if not local["commit"] else local["commit"] != latest["commit"]),
         "local_unknown": not local["commit"],
         "helper_installed": helper_installed(),
+        "update_disabled": disabled_state["disabled"],
+        "update_disabled_by_env": disabled_state["by_env"],
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
 
@@ -178,9 +268,12 @@ async def update_status(request: Request):
     """面板轮询用：当前版本 + 最近一次更新的进度 / 失败原因 / 备份位置。"""
     common.require_full_admin(request)
     status = _read_status()
+    disabled = update_disabled_state()
     return {
         "ok": True,
         "helper_installed": helper_installed(),
+        "update_disabled": disabled["disabled"],
+        "update_disabled_by_env": disabled["by_env"],
         "current": _local_state(),
         "status": status,
     }
@@ -190,6 +283,8 @@ async def update_status(request: Request):
 async def apply_update(payload: ApplyPayload, request: Request):
     """写更新请求，交给 systemd path 触发的 root 助手执行；返回后前端轮询状态。"""
     user = common.require_full_admin(request)
+    if update_disabled_state()["disabled"]:
+        raise HTTPException(status_code=403, detail="在线更新已被强制禁用，本次请求没有写入。请先在「系统更新」页解除强制禁用。")
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="更新会替换程序并重启服务，请先勾选确认")
     if not helper_installed():

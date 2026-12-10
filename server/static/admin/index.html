@@ -20,9 +20,9 @@
 })();
 </script>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/static/shared/m3.css?v=20261210e">
-<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261210e">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261210e">
+<link rel="stylesheet" href="/static/shared/m3.css?v=20261210g">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261210g">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261210g">
 </head>
 <body>
 
@@ -1428,6 +1428,10 @@
           <p>它只在开发环境和沙箱仿真里验证过，还没有在真实 VPS 上完整跑过一次“检查 → 更新 → 重启 → 回滚”流程。生产站请先不要用它自动升级，仍建议先备份 <code>data/</code>。</p>
           <p><b>供应链投毒风险：</b>更新助手以 root 从 GitHub <code>main</code> 下载代码并执行 <code>pip install</code>，依赖版本没有哈希锁定；如果 GitHub 账号 / 仓库、PyPI 包或下载链路被篡改，恶意代码可能在更新时以 root 执行。只在你理解并接受这个风险时试用。</p>
         </div>
+        <div class="update-callout" id="updateDisabledBanner" role="alert" hidden style="margin:0 0 14px">
+          <b>⛔ 在线更新已被强制禁用</b>
+          <p id="updateDisabledBannerText">服务端会拒绝检查与更新请求，root 助手也会跳过排队请求。取消下方勾选并保存可解除。</p>
+        </div>
         <div class="settings-grid">
           <div class="card panel" id="updateCard">
             <h2><span data-icon="refresh" data-icon-class="sm"></span>在线更新</h2>
@@ -1451,6 +1455,17 @@
               <button class="btn btn-text" id="updateReloadBtn" type="button" hidden>刷新页面</button>
             </div>
             <p class="field-hint" id="updateHint">先点「检查更新」对比 GitHub；检查不会改动任何文件。</p>
+            <div class="setting-row" style="margin-top:12px">
+              <div class="lbl">
+                <b>强制禁用在线更新</b>
+                <span>开启后服务端拒绝检查与更新，root 助手也会跳过排队请求；适合只用 SSH 手动升级的站点。</span>
+              </div>
+              <label class="switch"><input type="checkbox" id="updateDisabledToggle" aria-label="强制禁用在线更新" aria-describedby="updateDisabledHint"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="editor-actions" style="margin-top:4px">
+              <button class="btn btn-outlined" id="updateDisabledSaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存禁用设置</button>
+            </div>
+            <p class="field-hint" id="updateDisabledHint">当前未强制禁用。勾选后点保存；解除前请重新评估供应链风险。</p>
           </div>
 
           <div class="card panel">
@@ -1526,12 +1541,12 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
   </div>
 </div>
 
-<script src="/static/shared/icons.js?v=20261210e"></script>
-<script src="/static/shared/theme.js?v=20261210e"></script>
-<script src="/static/shared/md.js?v=20261210e"></script>
-<script src="/static/shared/geo-names.js?v=20261210e"></script>
-<script src="/static/shared/avatar-frame.js?v=20261210e"></script>
-<script src="/static/shared/turnstile.js?v=20261210e"></script>
-<script src="/static/admin/admin.js?v=20261210e"></script>
+<script src="/static/shared/icons.js?v=20261210g"></script>
+<script src="/static/shared/theme.js?v=20261210g"></script>
+<script src="/static/shared/md.js?v=20261210g"></script>
+<script src="/static/shared/geo-names.js?v=20261210g"></script>
+<script src="/static/shared/avatar-frame.js?v=20261210g"></script>
+<script src="/static/shared/turnstile.js?v=20261210g"></script>
+<script src="/static/admin/admin.js?v=20261210g"></script>
 </body>
 </html>

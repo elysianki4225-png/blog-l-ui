@@ -16,6 +16,8 @@ DATA_DIR="$INSTALL_DIR/data"
 REQUEST_FILE="$DATA_DIR/update_request.json"
 STATUS_FILE="$DATA_DIR/update_status.json"
 COMMIT_FILE="$DATA_DIR/app_commit.json"
+# 后台「强制禁用在线更新」会写这个标记；助手只认文件，避免数据库不可用时绕过。
+DISABLED_FLAG="$DATA_DIR/update_disabled"
 LOG_FILE="${MYBLOG_UPDATE_LOG:-/var/log/myblog-update.log}"
 HELPER_BIN="${MYBLOG_UPDATE_HELPER_BIN:-/usr/local/bin/myblog-update-apply}"
 VENV_DIR="$INSTALL_DIR/venv"
@@ -46,6 +48,13 @@ mkdir -p "$DATA_DIR" 2>/dev/null || true
 log() {
   printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG_FILE" 2>/dev/null || true
 }
+
+# 强制禁用优先于任何排队请求；在写状态 / 抢锁之前退出，避免误触发一次 root 更新。
+if [ "${MYBLOG_UPDATE_DISABLED:-0}" = "1" ] || [ -f "$DISABLED_FLAG" ]; then
+  log "在线更新已被强制禁用（$DISABLED_FLAG），跳过本次请求"
+  rm -f "$REQUEST_FILE" 2>/dev/null || true
+  exit 0
+fi
 
 write_status() {
   "$PYTHON" - "$STATUS_FILE" "$STATE" "$STEP" "$DETAIL" "$TARGET_COMMIT" "$TARGET_REF" \
