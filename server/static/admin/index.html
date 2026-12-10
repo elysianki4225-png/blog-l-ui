@@ -347,6 +347,7 @@
             <button class="filter-chip" id="visitsMalChip">仅恶意</button>
             <div class="spacer"></div>
             <span class="chip outline"><span data-icon="lock" data-icon-class="sm"></span>访客 IP 已脱敏展示（如 203.0.*.*）</span>
+            <span class="chip outline" title="本机自检、Caddy 健康检查和内网地址不写进访客日志，也不参与恶意评分 / 自动封禁"><span data-icon="server" data-icon-class="sm"></span>本机 / 内网 IP 不计入</span>
           </div>
           <div class="table-wrap">
             <table class="data">
@@ -385,7 +386,7 @@
             <aside class="card panel geo-side">
               <h2><span data-icon="chart" data-icon-class="sm"></span>访问最多的国家 / 地区</h2>
               <div id="geoRank"></div>
-              <p class="geo-note">口径：全站累计请求（不含后台自身、不含静态资源；按国家累计，不随访客日志清理）。同一 IP 只出境识别一次。</p>
+              <p class="geo-note">口径：全站累计请求（不含后台自身、本机 / 内网 IP 与静态资源；按国家累计，不随访客日志清理）。同一 IP 只出境识别一次。</p>
             </aside>
           </div>
         </div>

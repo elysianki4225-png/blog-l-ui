@@ -1,10 +1,15 @@
-"""安全工具：密码哈希（PBKDF2）、会话令牌、IP 脱敏/标记、IP/CIDR 解析与封禁匹配"""
+"""安全工具：密码哈希（PBKDF2）、会话令牌、IP 脱敏/标记、IP/CIDR 解析与封禁匹配、本机/内网地址识别"""
 from typing import Optional
 import hashlib
 import hmac
 import ipaddress
+import os
 import re
 import secrets
+import socket
+import struct
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 from .config import get_secret_key
@@ -143,6 +148,232 @@ def blocklist(db_connect) -> list[tuple[str, object]]:
 def invalidate_blocklist() -> None:
     global _block_loaded_at
     _block_loaded_at = 0.0
+
+
+# ---------- 本机 / 内网地址（服务器自己不算访客） ----------
+# 这些地址进来的请求只可能是本机自检、Caddy 健康检查、内网设备或代理回环，
+# 不该写进「访客日志」，更不该参与恶意评分 / 自动封禁。
+_SELF_TTL = 300.0
+_self_cache: dict = {"at": 0.0, "ips": set()}
+_self_extra: set[str] = set()
+_self_lock = threading.Lock()
+_SELF_ENV = "MYBLOG_SELF_IPS"
+
+
+def _iface_ips() -> set[str]:
+    """枚举本机网卡地址。VPS 的公网 IP 常常直接配在 eth0 上，必须算作「自己」。"""
+    out: set[str] = {"127.0.0.1", "::1"}
+    # IPv4：ioctl(SIOCGIFADDR)，不依赖 psutil / ip 命令
+    try:
+        import fcntl  # Linux / macOS；其它平台没有就跳过
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            for _idx, name in socket.if_nameindex():
+                try:
+                    ifreq = struct.pack("256s", name.encode("utf-8")[:15])
+                    res = fcntl.ioctl(sock.fileno(), 0x8915, ifreq)  # SIOCGIFADDR
+                    out.add(socket.inet_ntoa(res[20:24]))
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    # IPv6：Linux 的 /proc 比 ioctl 简单可靠
+    try:
+        with open("/proc/net/if_inet6", "r", encoding="ascii") as fh:
+            for line in fh:
+                raw = (line.split() or [""])[0]
+                if len(raw) == 32:
+                    out.add(socket.inet_ntop(socket.AF_INET6, bytes.fromhex(raw)))
+    except Exception:
+        pass
+    # 主机名解析兜底（部分系统的主网卡只体现在 hostname 里）
+    try:
+        for _family, _type, _proto, _canon, sockaddr in socket.getaddrinfo(socket.gethostname(), None):
+            if sockaddr and sockaddr[0]:
+                out.add(str(sockaddr[0]).split("%", 1)[0])
+    except Exception:
+        pass
+    for item in (os.environ.get(_SELF_ENV) or "").replace(";", ",").split(","):
+        item = item.strip()
+        if item:
+            try:
+                out.add(str(ipaddress.ip_address(item)))
+            except ValueError:
+                continue
+    return out
+
+
+def _setting_ips() -> set[str]:
+    """后台探测到的公网 IP 也记在这里（settings.server_public_ip），重启后仍然生效。"""
+    out: set[str] = set()
+    try:
+        from . import common
+        raw = common.get_setting("server_public_ip", "") or ""
+    except Exception:
+        raw = ""
+    for item in raw.replace(";", ",").split(","):
+        item = item.strip()
+        if item:
+            try:
+                out.add(str(ipaddress.ip_address(item)))
+            except ValueError:
+                continue
+    return out
+
+
+def self_ips() -> set[str]:
+    """本机地址 + 显式登记的公网出口 IP（缓存 5 分钟，避免每个请求都枚举网卡）。"""
+    now = time.time()
+    with _self_lock:
+        if _self_cache["ips"] and now - _self_cache["at"] < _SELF_TTL:
+            return set(_self_cache["ips"])
+    ips = _iface_ips() | _setting_ips()
+    with _self_lock:
+        ips |= set(_self_extra)
+        _self_cache["ips"] = set(ips)
+        _self_cache["at"] = now
+    return ips
+
+
+def remember_self_ip(ip: str) -> None:
+    """把探测到的服务器公网 IP 加进忽略名单（调用方最好同时写 settings 持久化）。"""
+    try:
+        addr = str(ipaddress.ip_address((ip or "").strip()))
+    except ValueError:
+        return
+    with _self_lock:
+        _self_extra.add(addr)
+        _self_cache["ips"].add(addr)
+        _self_cache["at"] = time.time()
+
+
+def _addr(ip: str):
+    """解析 IP；IPv4-mapped IPv6（::ffff:1.2.3.4）按 IPv4 处理，否则会误判成私网。"""
+    addr = ipaddress.ip_address((ip or "").strip().split("%", 1)[0])
+    if addr.version == 6 and addr.ipv4_mapped:
+        return addr.ipv4_mapped
+    return addr
+
+
+def is_internal_ip(ip: str) -> bool:
+    """回环 / 私网 / 链路本地 / 保留地址：都不是真正的公网访客。"""
+    try:
+        addr = _addr(ip)
+    except ValueError:
+        return False
+    if (addr.is_private or addr.is_loopback or addr.is_link_local
+            or addr.is_multicast or addr.is_reserved or addr.is_unspecified):
+        return True
+    # 部分 Python 版本不把 CGNAT 算进 is_private
+    if addr.version == 4 and addr in ipaddress.ip_network("100.64.0.0/10"):
+        return True
+    return False
+
+
+def is_self_ip(ip: str) -> bool:
+    """这个 IP 是不是本机自己（含本机公网 IP、回环和内网地址）。"""
+    if is_internal_ip(ip):
+        return True
+    try:
+        return str(_addr(ip)) in self_ips()
+    except ValueError:
+        return False
+
+
+def purge_self_visits() -> dict:
+    """清掉历史里误记的本机 / 内网记录，并撤回对应的自动封禁。
+
+    只删除「内网 / 本机」来源的明细和它贡献的统计，不影响真实访客；
+    同一 IP 的访问只减一次，重复启动不会把统计减成负数。
+    """
+    from . import db
+
+    result = {"ips": 0, "visits": 0, "pageviews": 0, "blocks": 0}
+    targets: list[str] = []
+    try:
+        with db.connect() as conn:
+            rows = conn.execute("SELECT DISTINCT ip_raw FROM visit_log").fetchall()
+        for row in rows:
+            ip = str(row["ip_raw"] or "")
+            if is_self_ip(ip):
+                targets.append(ip)
+    except Exception:
+        return result
+
+    for ip in targets:
+        try:
+            with db.connect() as conn:
+                pv = conn.execute(
+                    "SELECT day, COUNT(*) AS c FROM visit_log "
+                    "WHERE ip_raw = ? AND malicious = 0 AND (path = '/' OR path LIKE '/post/%') "
+                    "GROUP BY day", (ip,)).fetchall()
+                pageviews = 0
+                for row in pv:
+                    count = int(row["c"] or 0)
+                    pageviews += count
+                    conn.execute(
+                        "UPDATE stats_daily SET visits = MAX(0, visits - ?) WHERE day = ?",
+                        (count, row["day"]))
+                if pageviews:
+                    conn.execute(
+                        "UPDATE counters SET value = MAX(0, value - ?) WHERE key = 'total_visits'",
+                        (pageviews,))
+                # _log_blocked 写的「被拦」日志从来没有累计到 geo_daily，扣减时要排除，
+                # 否则会把同一天同国家的真实访客数一起扣少。
+                geo_rows = conn.execute(
+                    "SELECT v.day AS day, COALESCE(g.country_code, '') AS cc, "
+                    "       COUNT(*) AS c, COALESCE(SUM(v.malicious), 0) AS m "
+                    "FROM visit_log v LEFT JOIN visit_geo g ON g.ip_raw = v.ip_raw "
+                    "WHERE v.ip_raw = ? "
+                    "  AND COALESCE(v.reasons, '') NOT LIKE '防扒站：%' "
+                    "  AND COALESCE(v.reasons, '') NOT LIKE '扫描器 UA：%' "
+                    "  AND COALESCE(v.reasons, '') NOT LIKE '微信/QQ%' "
+                    "  AND COALESCE(v.reasons, '') NOT LIKE '链接预览抓取：%' "
+                    "GROUP BY v.day, COALESCE(g.country_code, '')",
+                    (ip,)).fetchall()
+                for row in geo_rows:
+                    if not row["cc"] or row["cc"] == "??":
+                        continue
+                    conn.execute(
+                        "UPDATE geo_daily SET requests = MAX(0, requests - ?), "
+                        "malicious = MAX(0, malicious - ?) "
+                        "WHERE day = ? AND country_code = ?",
+                        (int(row["c"] or 0), int(row["m"] or 0), row["day"], row["cc"]))
+                cur = conn.execute("DELETE FROM visit_log WHERE ip_raw = ?", (ip,))
+                conn.execute("DELETE FROM visit_geo WHERE ip_raw = ?", (ip,))
+                conn.commit()
+                result["ips"] += 1
+                result["visits"] += max(0, int(cur.rowcount or 0))
+                result["pageviews"] += pageviews
+        except Exception:
+            continue
+
+    # LAN 不是一个国家，地图上不该留这个桶；内网 / 本机明细已删，聚合也一起清掉
+    try:
+        with db.connect() as conn:
+            conn.execute("DELETE FROM geo_daily WHERE country_code = 'LAN'")
+            conn.commit()
+    except Exception:
+        pass
+
+    # 历史自动封禁里如果封到了本机 / 内网，一并撤回，避免修好日志后还被挡在门外
+    try:
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, cidr FROM ip_blocks WHERE created_by = 'auto'").fetchall()
+            for row in rows:
+                try:
+                    net = ipaddress.ip_network(str(row["cidr"]), strict=False)
+                except ValueError:
+                    continue
+                if is_self_ip(str(net.network_address)):
+                    conn.execute("DELETE FROM ip_blocks WHERE id = ?", (row["id"],))
+                    result["blocks"] += 1
+            conn.commit()
+        if result["blocks"]:
+            invalidate_blocklist()
+    except Exception:
+        pass
+    return result
 
 
 def ip_is_blocked(ip: str, db_connect) -> bool:

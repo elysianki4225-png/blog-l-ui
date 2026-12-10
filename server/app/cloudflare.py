@@ -176,6 +176,18 @@ async def origin_rules(token: str, zone_id: str) -> dict:
     return {"rules": rules, "error": ""}
 
 
+def _remember_self_ip(ip: str) -> None:
+    """探测到的公网出口 IP 就是服务器自己：记进访客日志的忽略名单。"""
+    if not ip:
+        return
+    try:
+        from . import common, security
+        security.remember_self_ip(ip)
+        common.set_setting("server_public_ip", ip)
+    except Exception:
+        pass
+
+
 async def detect_public_ip() -> str:
     """探测服务器公网出口 IP：先问 ipify，再退到 Cloudflare trace。"""
     try:
@@ -183,6 +195,7 @@ async def detect_public_ip() -> str:
             r = await client.get("https://api.ipify.org")
         ip = (r.text or "").strip()
         ipaddress.ip_address(ip)
+        _remember_self_ip(ip)
         return ip
     except Exception:
         pass
@@ -193,6 +206,7 @@ async def detect_public_ip() -> str:
             if line.startswith("ip="):
                 ip = line[3:].strip()
                 ipaddress.ip_address(ip)
+                _remember_self_ip(ip)
                 return ip
     except Exception:
         pass

@@ -80,6 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
   > ⚠️ **免责声明**：代理 / Xray 只用于在 Telegram 机器人 API 或部分网络被阻断时恢复你自己的正常访问。在部分国家和地区，使用代理、VPN 或类似工具可能**违反当地法律**或被限制；是否使用完全由你决定并自行承担全部后果。本项目不提供任何节点、不代理任何第三方流量，也不对因此产生的任何责任负责。
 - **IP 安全中心**（隐私优先）：
   - 访客 IP **脱敏展示**（IPv4 仅显示前两段如 `203.0.*.*`，IPv6 同理），外加每日轮换的匿名访客标记
+  - **本机 / 内网地址不算访客**：回环、私网、链路本地、本机网卡地址，以及探测到的服务器公网出口 IP（也可用环境变量 `MYBLOG_SELF_IPS` 手动追加）都不写访客日志、不评分、不自动封禁；升级后自动清掉历史里误记的本机记录
   - **访客日志**（含恶意评分、扫描特征、UA 指纹）默认保留 48 小时，后台可改 1 小时–365 天，到期自动删除
   - 一键封禁：单 IP（/32·/128）或所在网段（IPv4 /24 · IPv6 /48）
   - **支持 IPv4 / IPv6 / CIDR 段、单条或批量**（粘贴列表即批量封禁），可导出清单
@@ -124,6 +125,7 @@ curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin
 | `LE_EMAIL` | Let's Encrypt 通知邮箱 |
 | `TG_BOT_TOKEN` / `TG_CHAT_ID` | 安装时预绑定 Telegram 存储 |
 | `MYBLOG_PORT` | 后端端口（默认 `8080`） |
+| `MYBLOG_SELF_IPS` | 追加「服务器自己」的 IP（逗号分隔）；本机网卡、回环、私网和自动探测到的公网 IP 已默认忽略 |
 | `MYBLOG_STATUS_PORT` | 部署进度页端口（默认 `80`；切换到 Caddy 前自动迁移到 `8088`；设为 `0` 关闭进度页） |
 | `ZEROSSL_EAB_KID` / `ZEROSSL_EAB_HMAC_KEY` | 可选：追加 ZeroSSL 作为第三 ACME 签发源（需先在 ZeroSSL 免费注册获取 EAB） |
 | `MYBLOG_ASSUME_YES=1` | 跳过确认提示 |
