@@ -101,8 +101,10 @@ def _readme(base: str, host: str) -> str:
 
 def build_zip(base: str, host: str) -> tuple[bytes, str]:
     index = (BLOG_DIR / "index.html").read_text(encoding="utf-8")
-    index = index.replace('<link rel="icon" href="/favicon.ico" type="image/svg+xml">',
-                          '<link rel="icon" href="/static/shared/icon.svg" type="image/svg+xml">', 1)
+    # 站点图标允许后台自传；静态站指向后端 /favicon.ico，没配后端时退回内置图标
+    icon_href = (base.rstrip("/") + "/favicon.ico") if base else "/static/shared/icon.svg"
+    index = index.replace('<link rel="icon" href="/favicon.ico">',
+                          f'<link rel="icon" href="{icon_href}">', 1)
     if base:
         safe_base = json.dumps(base, ensure_ascii=False).replace("</", "<\\/")
         inject = '<script>window.MYBLOG_API_BASE = ' + safe_base + ';</script>'

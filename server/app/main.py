@@ -3,6 +3,7 @@
 """
 from typing import Optional
 import asyncio
+import hashlib
 import html as _html
 import json
 import logging
@@ -763,6 +764,21 @@ def create_app() -> FastAPI:
 
     @app.get("/favicon.ico")
     async def favicon():
+        # 后台可上传自定义站点图标；存成 /media/<id>（也兼容 /static/ 和 http(s)）
+        custom = (common.get_setting("favicon_url", "") or "").strip()
+        target = ""
+        if re.fullmatch(r"/media/\d+", custom):
+            with db.connect() as conn:
+                exists = conn.execute(
+                    "SELECT 1 FROM media WHERE id = ?", (int(custom.rsplit("/", 1)[1]),)
+                ).fetchone()
+            if exists:
+                target = custom
+        elif custom.startswith("/static/") or custom.startswith("http://") or custom.startswith("https://"):
+            target = custom
+        if target:
+            from fastapi.responses import RedirectResponse
+            return RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-cache"})
         icon = APP_DIR / "shared" / "icon.svg"
         if icon.is_file():
             return FileResponse(icon, media_type="image/svg+xml")
@@ -993,6 +1009,16 @@ def render_blog_index() -> HTMLResponse:
     boot_json = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
     extra += f'<script>window.__SITE_BOOT__ = {boot_json};</script>'
     page = page.replace("</head>", extra + "\n</head>", 1)
+    # 自定义站点图标：按地址生成版本号破缓存；最终仍由 /favicon.ico 决定实际图标
+    favicon_url = (common.get_setting("favicon_url", "") or "").strip()
+    if favicon_url.startswith(("/media/", "/static/", "http://", "https://")):
+        # 仍走 /favicon.ico，媒体被删时后端会退回默认图标；版本号只用来破缓存
+        ver = hashlib.sha1(favicon_url.encode("utf-8")).hexdigest()[:10]
+        page = page.replace(
+            '<link rel="icon" href="/favicon.ico">',
+            f'<link rel="icon" href="/favicon.ico?v={ver}">',
+            1,
+        )
     if icp.get("enabled"):
         link = (f'<a class="footer-icp-link" id="siteIcp" href="{public.ICP_LINK}" '
                 f'target="_blank" rel="noopener noreferrer nofollow">{_html.escape(icp["number"])}</a>')

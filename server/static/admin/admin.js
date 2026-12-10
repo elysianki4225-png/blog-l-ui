@@ -1998,7 +1998,25 @@ if ($('#tsSecretClear')) {
 
 /* ---------- 管理员信息（博客侧边栏展示） ---------- */
 const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
+const DEFAULT_FAVICON = '/favicon.ico';
 let profileAvatarUrl = '';
+
+function faviconCacheUrl(url) {
+  const base = String(url || DEFAULT_FAVICON);
+  return base + (base.includes('?') ? '&' : '?') + 'v=' + Date.now();
+}
+
+function applyFavicon(url) {
+  const current = String(url || '');
+  const preview = $('#siteIconPreview');
+  if (preview) {
+    preview.onerror = () => { preview.onerror = null; preview.src = faviconCacheUrl(DEFAULT_FAVICON); };
+    preview.src = faviconCacheUrl(current);
+  }
+  const link = document.querySelector('link[rel="icon"]');
+  // 标签图标始终走 /favicon.ico：媒体被删时后端能自动退回默认图标
+  if (link) link.href = faviconCacheUrl(DEFAULT_FAVICON);
+}
 
 function syncGenderCustom() {
   const field = $('#profileGenderCustomField');
@@ -2026,6 +2044,8 @@ function applyProfileForm(s) {
   img.onerror = () => { img.onerror = null; img.src = DEFAULT_AVATAR; };
   img.src = profileAvatarUrl || DEFAULT_AVATAR;
   $('#profileAvatarBadge').hidden = !profileAvatarUrl;
+  // 头像重置等局部更新不会带 favicon_url，不能因此把已上传的图标清掉
+  if (s && Object.prototype.hasOwnProperty.call(s, 'favicon_url')) applyFavicon(s.favicon_url);
   updateBioCount();
 }
 function updateBioCount() {
@@ -2177,6 +2197,52 @@ $('#profileAvatarReset').addEventListener('click', async () => {
     });
     snack('已恢复内置占位头像');
   } catch (e) { snack(e.message); }
+});
+
+$('#siteIconFile')?.addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const imageName = /\.(png|jpe?g|webp|gif|avif|ico|svg)$/i.test(file.name || '');
+  if (!/^image\//.test(file.type || '') && !imageName) { snack('请选择图片文件'); return; }
+  if (file.size > 2 * 1024 * 1024) { snack('站点图标不要超过 2MB'); return; }
+  const label = document.querySelector('label[for="siteIconFile"]');
+  const hint = $('#siteIconHint');
+  const oldHTML = label ? label.innerHTML : '';
+  if (label) { label.innerHTML = icon('refresh', 'sm') + '上传中…'; label.style.pointerEvents = 'none'; }
+  if (hint) hint.textContent = '';
+  try {
+    const fd = new FormData();
+    fd.append('file', file, file.name || 'favicon.png');
+    const up = await uploadFormWithProgress('/api/admin/media', fd, `正在上传站点图标 ${file.name}`, 300000);
+    if (!up || !up.url) throw new Error('上传成功，但没有拿到图片地址');
+    await api('/api/admin/settings', { method: 'PUT', body: { favicon_url: up.url } });
+    applyFavicon(up.url);
+    if (hint) hint.textContent = up.warning ? `已更新（${up.warning}）` : '已更新，刷新页面即可看到新图标';
+    snack(up.warning ? `站点图标已更新（${up.warning}）` : '站点图标已更新');
+  } catch (err) {
+    if (hint) hint.textContent = err.message || '上传失败';
+    snack(err.message || '上传失败');
+  } finally {
+    if (label) { label.innerHTML = oldHTML; label.style.pointerEvents = ''; hydrateIcons(label); }
+  }
+});
+
+$('#siteIconReset')?.addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  if (btn) btn.disabled = true;
+  const hint = $('#siteIconHint');
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: { favicon_url: '' } });
+    applyFavicon('');
+    if (hint) hint.textContent = '已恢复默认图标，刷新页面即可看到';
+    snack('已恢复默认站点图标');
+  } catch (err) {
+    if (hint) hint.textContent = err.message || '恢复失败';
+    snack(err.message || '恢复失败');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 });
 $('#profileSaveBtn').addEventListener('click', async () => {
   const done = setButtonBusy($('#profileSaveBtn'), '保存中…');
