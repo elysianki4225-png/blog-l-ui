@@ -1,16 +1,36 @@
 # 我的博客 · 一键部署系统
 
-> 一条命令，在你的 VPS 上部署一个完整的博客：HTTPS 自动签发、全自动配置、`Material 3` 双主题响应式 UI（博客前台 + 管理后台分离部署），支持把图片/视频/音频落到 Telegram 机器人存储，为小磁盘 VPS 而生。
+> 一条命令，在你的 VPS 上部署一个完整的博客：HTTPS 自动签发、全自动配置、`Material 3` 双主题响应式 UI（博客前台与管理后台使用两个独立域名、同一套后端），支持把图片 / 视频 / 音频落到 Telegram 机器人存储，为小磁盘 VPS 而生。
 
-仓库地址：<https://github.com/elysianki4225-png/blog-l-ui>
+仓库地址：<https://github.com/elysianki4225-png/blog-l-ui> · 许可：[MIT](LICENSE)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo bash
 ```
 
+> **⚠ 安全提示**
+>
+> 「系统更新」目前是实验性功能，尚未在真实 VPS 上完整验证，并且会以 root 从 GitHub `main` 下载代码、安装没有哈希锁定的依赖，存在供应链投毒风险。**生产站不建议使用**；可在后台「系统更新」里强制禁用，或在安装时设置 `MYBLOG_UPDATE_DISABLED=1`。详见 [管理后台](#管理后台) 与 [环境变量](#环境变量)。
+
+## 目录
+
+- [功能一览](#功能一览)
+  - [部署与证书](#部署与证书) · [博客前台](#博客前台用户界面) · [管理后台](#管理后台)
+- [一键安装](#一键安装)
+  - [交互式安装](#方式一交互式推荐) · [全自动安装](#方式二全自动非交互) · [环境变量](#环境变量)
+  - [部署进度页](#部署进度页断线也能看) · [l-ui 管理命令](#管理命令l-ui)
+- [安装完成后](#安装完成后)
+- [架构说明](#架构说明)
+  - [IP 与隐私模型](#ip-与隐私模型) · [恶意请求评分](#恶意请求评分)
+- [常见问题](#常见问题)
+- [目录结构](#目录结构)
+- [许可](#许可) · [第三方资源](#第三方资源)
+
 ---
 
 ## 功能一览
+
+> 下面是完整功能清单；只想先跑起来，可直接跳到 [一键安装](#一键安装)。
 
 ### 部署与证书
 - 支持 **Debian 11 / Debian 13（兼容 12）· Ubuntu 22.04（兼容 24.04 / 26.04）· Rocky Linux 8 / 9**
@@ -77,7 +97,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 - 手机端：侧边栏是**可开关的抽屉**（点左上角 ☰ 打开，点遮罩或按 Esc 关闭，背景锁滚动），不挤压、不溢出屏幕
 - **不会写也能开始**：编辑器工具栏有「AI 起草」，按当前标题、文章类型、篇幅、目标读者生成一段提示词，复制到任意 AI 里拿到 Markdown 草稿，再贴回编辑框自己改；提示词要求它先给标题、摘要、标签，正文不编造数据和链接
 - 文章管理：写、存草稿、发布下线、Markdown 实时预览、图片/视频/音频一键上传插入、选中文字一键加内嵌链接、**全文秒搜**、分页
-- 媒体库：上传/删，`TG`/`磁盘` 双存储徽标，大小统计；「设置 → 媒体存储位置」可选择<b>自动 / 始终 Telegram / 始终服务器磁盘</b>，并支持<b>一键互相迁移（含进度条）</b>：迁移成功后来源侧数据自动删除；TG→磁盘迁移前做磁盘空间检查，空间不够会明确提示无法迁移，并可<b>打包下载全部数据到设备</b>（媒体 + 文章 JSON，`.tar.gz` 流式导出，不占服务器磁盘）
+- 媒体库：上传/删，`TG`/`磁盘` 双存储徽标，大小统计；「设置 → 媒体存储位置」可选择**自动 / 始终 Telegram / 始终服务器磁盘**，并支持**一键互相迁移（含进度条）**：迁移成功后来源侧数据自动删除；TG→磁盘迁移前做磁盘空间检查，空间不够会明确提示无法迁移，并可**打包下载全部数据到设备**（媒体 + 文章 JSON，`.tar.gz` 流式导出，不占服务器磁盘）
 - **Telegram 机器人存储**：绑定 Bot Token + 存储会话（频道）后：
   - 图片/视频/音频/文件自动落到 TG（不占 VPS 磁盘）
   - 访客读取时由 VPS 代理中转，带 LRU 磁盘缓存（容量可设，默认 64MB）
@@ -98,12 +118,19 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
   - 命中封禁 → 博客返回 403 拦截页（管理后台不受影响，避免自锁）
   - 可选「恶意 IP 自动封禁」开关
 - **账号批量管理**：批量建号（`用户名` 或 `用户名:密码`，缺省自动生成随机密码）、批量禁用/启用/删除/重置密码、角色区分（管理员 / 副管理员 / 编辑 / 只读）
-- 登录：用户名+密码，可勾选<b>「保持登录」</b>（30 天免登录，浏览器关闭也有效）；支持<b>安全密钥（Passkey / WebAuthn）免密登录</b>——手机、电脑都能用（指纹 / 面容 / Windows Hello / USB 安全钥匙），登录页可直接「使用安全密钥登录」，无需先输用户名。服务器只存公钥，密钥不出你的设备，钓鱼也偷不走
-- 设置：Telegram 绑定与测试（>20MB 自动分片存 TG）、<b>媒体存储位置选择与互迁（TG ↔ 磁盘）</b>、<b>安全密钥管理（添加 / 删除）</b>、代理缓存容量、自动备份开关、自动封禁开关、博客名称、**个人资料（头像上传 / 名字 / 性别 / 非二元自定义称呼 / 简介）**、**首页公告（可开关，开启后才公开显示）**、<b>修改我的密码（支持「用安全密钥重置」——不需要旧密码）</b>。忘记密码但面板仍在登录时，用安全密钥即可重置账号密码。首次写文章且未绑定 TG 时会主动询问是否绑定（明确提示：不绑定则图片/视频/文件落服务器磁盘），点“不再提示”的继续写不会被打扰
+- 登录：用户名+密码，可勾选**「保持登录」**（30 天免登录，浏览器关闭也有效）；支持**安全密钥（Passkey / WebAuthn）免密登录**——手机、电脑都能用（指纹 / 面容 / Windows Hello / USB 安全钥匙），登录页可直接「使用安全密钥登录」，无需先输用户名。服务器只存公钥，密钥不出你的设备，钓鱼也偷不走
+- 设置：Telegram 绑定与测试（>20MB 自动分片存 TG）、**媒体存储位置选择与互迁（TG ↔ 磁盘）**、**安全密钥管理（添加 / 删除）**、代理缓存容量、自动备份开关、自动封禁开关、博客名称、**个人资料（头像上传 / 名字 / 性别 / 非二元自定义称呼 / 简介）**、**首页公告（可开关，开启后才公开显示）**、**修改我的密码（支持「用安全密钥重置」——不需要旧密码）**。忘记密码但面板仍在登录时，用安全密钥即可重置账号密码。首次写文章且未绑定 TG 时会主动询问是否绑定（明确提示：不绑定则图片/视频/文件落服务器磁盘），点“不再提示”的继续写不会被打扰
 
 ---
 
 ## 一键安装
+
+### 安装前检查
+
+- 一台有 root 权限的 VPS，80 / 443 端口可用；脚本会写入 `/opt/myblog`、Caddy 配置和 systemd 服务。
+- 建议先确认域名解析（或用 nip.io），并放行云安全组的 80 / 443。
+- 已有安装要重跑时，先备份 `data/`，再使用 `MYBLOG_ALLOW_REINSTALL=1`（见下方环境变量）。
+- 「系统更新」为实验性功能，安装完成后建议保持强制禁用；详见顶部安全提示。
 
 ### 方式一：交互式（推荐）
 
@@ -135,15 +162,20 @@ curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin
 | `BLOG_DOMAIN` / `ADMIN_DOMAIN` | 指定博客 / 管理后台域名（留空 = nip.io 自动分配） |
 | `LE_EMAIL` | Let's Encrypt 通知邮箱 |
 | `TG_BOT_TOKEN` / `TG_CHAT_ID` | 安装时预绑定 Telegram 存储 |
+| `MYBLOG_HOME` | 安装目录（默认 `/opt/myblog`） |
 | `MYBLOG_PORT` | 后端端口（默认 `8080`） |
 | `MYBLOG_SELF_IPS` | 追加「服务器自己」的 IP（逗号分隔）；本机网卡、回环、私网和自动探测到的公网 IP 已默认忽略 |
-| `MYBLOG_STATUS_PORT` | 部署进度页端口（默认 `80`；切换到 Caddy 前自动迁移到 `8088`；设为 `0` 关闭进度页） |
-| `ZEROSSL_EAB_KID` / `ZEROSSL_EAB_HMAC_KEY` | 可选：追加 ZeroSSL 作为第三 ACME 签发源（需先在 ZeroSSL 免费注册获取 EAB） |
+| `MYBLOG_STATUS_PORT` | 部署进度页端口（默认 `80`；占用时改用 `8081`，切换到 Caddy 前自动迁移到 `8088`；设为 `0` 关闭进度页） |
+| `MYBLOG_UPDATE_DISABLED=1` | 安装时硬禁用在线更新（写入 systemd，后台面板无法解除） |
 | `MYBLOG_ASSUME_YES=1` | 跳过确认提示 |
 | `MYBLOG_DRY_RUN=1` | 仅演练，不做任何系统改动 |
+| `MYBLOG_ALLOW_REINSTALL=1` | 允许在已有安装上重跑；保留 `data/` 与域名配置，并沿用已有更新禁用状态 |
+| `ZEROSSL_EAB_KID` / `ZEROSSL_EAB_HMAC_KEY` | 可选：追加 ZeroSSL 作为第三 ACME 签发源（需先在 ZeroSSL 免费注册获取 EAB） |
+| `CADDY_VERSION` | 强制指定 Caddy 版本（默认自动取最新版） |
 | `FORCE_PORTS=1` | 80/443 被占用时自动停用冲突服务（nginx/httpd/apache2/caddy） |
 | `PIP_INDEX_URL` | 自定义 PyPI 源（官方源失败时自动回退清华镜像） |
-| `REPO_TARBALL` | 自定义代码包地址（可指向 fork/分支） |
+| `REPO_TARBALL` | 自定义代码包地址（可指向 fork / 分支） |
+| `MYBLOG_RAW_URL` | 管道模式下缓存安装脚本的地址（默认本仓库 raw 地址） |
 
 ### 部署进度页（断线也能看）
 
@@ -226,7 +258,8 @@ journalctl -u myblog -f     # 后端实时日志
 systemctl reload caddy      # 重载 HTTPS 配置
 sudo bash scripts/uninstall.sh --keep    # 卸载（保留数据；--purge 连数据一起删）
 # 系统更新为实验性功能（未在真实服务器测试，存在供应链投毒风险）；生产站不建议使用
-# 更新助手本身或 systemd 单元需要修复时再重跑 install.sh
+# 老安装重跑安装（保留 data/ 与 config.json；先备份 data/）
+sudo MYBLOG_ALLOW_REINSTALL=1 bash /opt/myblog/install.sh
 # 重装不会删除 data/ 与 config.json（只有 uninstall.sh --purge 会连数据一起删）
 ```
 
@@ -289,30 +322,34 @@ sudo python3 /opt/myblog/scripts/reset_admin_password.py admin 你的新密码  
 （不带参数进入交互模式。工具会同时解除禁用并清空该账号的所有登录会话。）也可以登录任一仍可用的管理员，在「账号管理」里重置。
 
 **Q：能备份吗？**
-后台 → 设置 →「下载备份 JSON」或「发送到 TG」。开启「自动备份到 TG」后，每次发布/更新文章都会把全文备份推送进你的 TG 存储会话。需要把<b>媒体原文件</b>也带走时（例如 TG→磁盘迁移发现磁盘不够），用设置页的「打包下载」：得到的是 <code>myblog-export-日期.tar.gz</code>，含全部媒体文件 + <code>posts.json</code> + <code>media-index.json</code>，流式生成、不落服务器磁盘。
+后台 → 设置 →「下载备份 JSON」或「发送到 TG」。开启「自动备份到 TG」后，每次发布/更新文章都会把全文备份推送进你的 TG 存储会话。需要把**媒体原文件**也带走时（例如 TG→磁盘迁移发现磁盘不够），用设置页的「打包下载」：得到的是 `myblog-export-日期.tar.gz`，含全部媒体文件 + `posts.json` + `media-index.json`，流式生成、不落服务器磁盘。
 
 ---
 
 ## 目录结构
 
 ```
-install.sh            # 一键部署脚本（支持 apt / dnf 系）
-scripts/uninstall.sh  # 卸载（默认保留数据；--purge 连数据一起清空）
-scripts/l-ui.sh       # l-ui 管理命令（安装后可在 SSH 里直接输入 l-ui）
+install.sh              # 一键部署脚本（支持 apt / dnf 系）
+LICENSE                 # MIT 许可证
+scripts/uninstall.sh    # 卸载（默认保留数据；--purge 连数据一起清空）
+scripts/l-ui.sh         # l-ui 管理命令（安装后可在 SSH 里直接输入 l-ui）
 scripts/update_apply.sh # 在线更新 root 助手（实验性；未在真实服务器测试；存在供应链风险）
 server/
-  app/                # FastAPI 后端（public / admin_core / admin_posts / admin_sec）
+  app/                  # FastAPI 后端（public / admin_core / admin_posts / admin_update 等）
   static/
-    shared/           # M3 设计系统 CSS · 内联 SVG 图标库 · 安全 Markdown 渲染器
-                    # fonts/（霞鹜文楷子集 + OFL 许可）· world.svg（Simplemaps CC BY 4.0，世界地图）
-                    # geo-names.js（国家/地区中文名与国旗 emoji）
-    blog/             # 博客前台（UI + 逻辑）
-    admin/            # 管理后台（UI + 逻辑）
+    shared/             # M3 设计系统 CSS · 内联 SVG 图标库 · 安全 Markdown 渲染器
+                        # fonts/（霞鹜文楷子集 + OFL 许可）
+                        # world.svg（Simplemaps CC BY 4.0，世界地图）
+                        # geo-names.js（国家 / 地区中文名与国旗 emoji）
+    blog/               # 博客前台（UI + 逻辑）
+    admin/              # 管理后台（UI + 逻辑）
+data/                   # 运行时数据（数据库、媒体、备份、Xray；不要提交到 Git）
+config.json             # 域名 / 端口等站点配置（运行时生成）
 ```
 
 ## 许可
 
-MIT
+[MIT](LICENSE)。
 
 ## 第三方资源
 
