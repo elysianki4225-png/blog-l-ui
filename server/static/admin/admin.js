@@ -118,14 +118,14 @@ function closeDialog(result) {
   }, 240);
   if (dialogResolver) { const r = dialogResolver; dialogResolver = null; r(result); }
 }
-function confirmDialog({ title, bodyHTML = '', confirmLabel = '确定', danger = false }) {
+function confirmDialog({ title, bodyHTML = '', confirmLabel = '确定', cancelLabel = '取消', danger = false }) {
   return new Promise((resolve) => {
     dialogResolver = resolve;
     const box = openDialog(`
       <h2>${esc(title)}</h2>
       ${bodyHTML ? `<div style="font-size:14px;line-height:1.8;color:var(--md-on-surface-variant)">${bodyHTML}</div>` : ''}
       <div class="dialog-actions">
-        <button class="btn btn-text" data-dialog-cancel>取消</button>
+        <button class="btn btn-text" data-dialog-cancel>${esc(cancelLabel)}</button>
         <button class="btn ${danger ? 'btn-danger' : 'btn-filled'}" data-dialog-confirm>${esc(confirmLabel)}</button>
       </div>`);
     box.querySelector('[data-dialog-cancel]').addEventListener('click', () => closeDialog(false));
@@ -1914,6 +1914,26 @@ const SITE_DOMAINS = [
   { key: 'blog', prefix: 'siteBlog', label: '访客入口', bind: 'cfBindBlog' },
   { key: 'admin', prefix: 'siteAdmin', label: '管理员入口', bind: 'cfBindAdmin' },
 ];
+let siteDirty = false;
+const SITE_FIELD_IDS = [
+  'siteBlogHost', 'siteBlogHttpPort', 'siteBlogHttpsPort', 'siteBlogTlsMode',
+  'siteBlogCfProxy', 'siteBlogCfSsl', 'siteBlogCfHttps',
+  'siteAdminHost', 'siteAdminHttpPort', 'siteAdminHttpsPort', 'siteAdminTlsMode',
+  'siteAdminCfProxy', 'siteAdminCfSsl', 'siteAdminCfHttps',
+  'siteLeEmail',
+];
+
+function markSiteDirty() {
+  siteDirty = true;
+  const hint = $('#siteDirtyHint');
+  if (hint) hint.hidden = false;
+}
+
+function clearSiteDirty() {
+  siteDirty = false;
+  const hint = $('#siteDirtyHint');
+  if (hint) hint.hidden = true;
+}
 
 function siteDomainFromForm(prefix) {
   const val = (id) => ($(`#${prefix}${id}`) ? $(`#${prefix}${id}`).value : '');
@@ -2066,6 +2086,7 @@ function fillSiteForm(site) {
   if (pre) pre.textContent = site.caddyfile || '';
   cfBindSummary();
   renderSiteStatus(site);
+  clearSiteDirty();
 }
 
 async function loadSite() {
@@ -2076,6 +2097,11 @@ async function loadSite() {
     renderOriginCert(site.origin_cert || null);
   } catch (e) { /* 忽略：设置页其它卡片照常可用 */ }
 }
+
+$$(SITE_FIELD_IDS.map((id) => '#' + id).join(',')).forEach((el) => {
+  el.addEventListener('input', markSiteDirty);
+  el.addEventListener('change', markSiteDirty);
+});
 
 const SITE_TEST_LABELS = { blog: '访客入口', admin: '管理员入口' };
 
@@ -2090,11 +2116,71 @@ function renderSiteTests(result, only) {
   box.innerHTML = `<div class="site-test-head ${result.ok ? 'ok' : 'bad'}">${esc(prefix + (result.summary || ''))}</div>` + rows;
 }
 
+async function saveSite() {
+  const btn = $('#siteSaveBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/admin/site', { method: 'PUT', body: sitePayload() });
+    snack(r.helper_installed ? '已保存，正在应用…' : '已保存为待应用配置');
+    fillSiteForm(r.site);
+    loadArchiveStatus(); // 域名换了，归档地址也跟着刷新
+    if (r.helper_installed) {
+      // 只保留最后一次保存的刷新任务，连续点保存不会堆一堆定时器
+      siteTimers.forEach(clearTimeout);
+      siteTimers = [setTimeout(loadSite, 2500), setTimeout(loadSite, 6000)];
+    }
+    return r;
+  } catch (e) {
+    snack(e.message);
+    return null;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function waitSiteApplied(maxMs = 9000) {
+  const end = Date.now() + maxMs;
+  while (Date.now() < end) {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    try {
+      const site = await api('/api/admin/site', { timeout: 5000 });
+      const state = site && site.status && site.status.state;
+      if (state === 'ok' || state === 'fail') return site;
+    } catch (e) { /* 状态接口偶尔失败就继续等 */ }
+  }
+  return null;
+}
+
 async function runSiteTest(only, btn) {
   const targetBtn = btn || $('#siteTestBtn');
   if (targetBtn) targetBtn.disabled = true;
   const box = $('#siteTestResult');
   const label = only && SITE_TEST_LABELS[only] ? SITE_TEST_LABELS[only] : '两个域名';
+
+  // 表单有改动但还没保存时，测试连的还是旧 Caddy 配置。先问一次：
+  // 保存并应用后再测，或者明确只测草稿。这样不会再出现「测试失败但其实没保存」。
+  let draft = siteDirty;
+  if (draft) {
+    const saveFirst = await confirmDialog({
+      title: '测试前先保存并应用？',
+      bodyHTML: '当前表单有<b>未保存修改</b>，Caddy 还在用旧域名 / 端口；直接测试会连旧配置，结果一定是失败。<br><br>先保存并应用，再测试新配置吗？',
+      confirmLabel: '保存并测试',
+      cancelLabel: '仅测试草稿',
+    });
+    if (saveFirst) {
+      const saved = await saveSite();
+      if (!saved) {
+        if (targetBtn) targetBtn.disabled = false;
+        return;
+      }
+      draft = false;
+      if (saved.helper_installed) {
+        const applied = await waitSiteApplied();
+        if (!applied) snack('已保存，但还没等到 root 助手确认应用；测试可能仍连旧配置');
+      }
+    }
+  }
+
   if (box) {
     box.hidden = false;
     box.innerHTML = `<div class="site-test-head">正在测试${esc(label)}…（最多 30 秒）</div>`;
@@ -2104,6 +2190,9 @@ async function runSiteTest(only, btn) {
     const url = '/api/admin/site/test' + (only ? `?only=${encodeURIComponent(only)}` : '');
     const r = await api(url, { method: 'POST', body: sitePayload(), timeout: 40000 });
     renderSiteTests(r, only);
+    if (draft && box) {
+      box.insertAdjacentHTML('afterbegin', '<div class="site-test-head bad">⚠️ 这是未保存的草稿，Caddy 还没应用；先点「保存并应用」再测。</div>');
+    }
     snack(r.ok ? `${label}测试全部通过` : r.summary);
   } catch (e) {
     if (box) box.innerHTML = `<div class="site-test-head bad">${esc(e.message)}</div>`;
@@ -2128,20 +2217,7 @@ if ($('#siteSaveBtn')) {
       confirmLabel: '保存并应用',
     });
     if (!ok) return;
-    const btn = $('#siteSaveBtn');
-    btn.disabled = true;
-    try {
-      const r = await api('/api/admin/site', { method: 'PUT', body: sitePayload() });
-      snack(r.helper_installed ? '已保存，正在应用…' : '已保存为待应用配置');
-      fillSiteForm(r.site);
-      loadArchiveStatus(); // 域名换了，归档地址也跟着刷新
-      if (r.helper_installed) {
-        // 只保留最后一次保存的刷新任务，连续点保存不会堆一堆定时器
-        siteTimers.forEach(clearTimeout);
-        siteTimers = [setTimeout(loadSite, 2500), setTimeout(loadSite, 6000)];
-      }
-    } catch (e) { snack(e.message); }
-    btn.disabled = false;
+    await saveSite();
   });
 }
 
