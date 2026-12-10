@@ -2,16 +2,14 @@
 from typing import Optional
 import json
 import re
-import secrets
-import string
 from datetime import date, timedelta
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import common, cors, db, security, turnstile
-from .config import CONFIG, DEV_MODE
+from . import ads, archive_sync, common, cors, db, security, site_guard, turnstile
+from .config import CONFIG
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
@@ -258,8 +256,8 @@ async def dashboard(request: Request):
                            " (SELECT COUNT(*) FROM posts WHERE status='draft') AS drafts,"
                            " (SELECT COUNT(*) FROM media) AS media_count,"
                            " (SELECT COALESCE(SUM(size),0) FROM media) AS media_bytes,"
-                           " (SELECT COUNT(*) FROM visit_log WHERE malicious=1) AS malicious_48h,"
-                           " (SELECT COUNT(*) FROM visit_log) AS visits_48h,"
+                           " (SELECT COUNT(*) FROM visit_log WHERE malicious=1) AS malicious_recent,"
+                           " (SELECT COUNT(*) FROM visit_log) AS visits_recent,"
                            " (SELECT COUNT(*) FROM ip_blocks) AS blocked"
                            ).fetchone()
         chart_rows = conn.execute(
@@ -277,14 +275,16 @@ async def dashboard(request: Request):
         "drafts": row["drafts"],
         "media_count": row["media_count"],
         "media_bytes": row["media_bytes"],
-        "malicious_48h": row["malicious_48h"],
-        "visits_48h": row["visits_48h"],
+        "malicious_recent": row["malicious_recent"],
+        "visits_recent": row["visits_recent"],
         "blocked": row["blocked"],
         "total_visits": int(total["value"]) if total else 0,
         "today_visits": int(today_row["visits"]) if today_row else 0,
         "chart": days,
         "telegram_configured": bool(tg["tg_bot_token"] and tg["tg_chat_id"]),
         "proxy_cache_mb": tg["proxy_cache_mb"] or "64",
+        "retention_hours": site_guard.log_retention_hours(),
+        "maintenance_enabled": common.get_setting("maintenance_enabled", "0") == "1",
     }
 
 
@@ -306,16 +306,11 @@ def clean_frame_css(css: str) -> str:
         raise HTTPException(status_code=400, detail=f"自定义头像框 CSS 最多 {FRAME_CSS_MAX} 个字符")
     if "</" in css:
         raise HTTPException(status_code=400, detail="CSS 里不能出现「</」")
-    if "@import" in css:
+    if "@import" in css.lower():
         raise HTTPException(status_code=400, detail="不支持 @import，请把样式直接写在下面")
-    depth = 0
-    for ch in css:
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth < 0:
-                raise HTTPException(status_code=400, detail="花括号不匹配：多了一个 }")
+    depth, bad = common.css_brace_scan(css)
+    if bad is not None:
+        raise HTTPException(status_code=400, detail="花括号不匹配：多了一个 }")
     if depth != 0:
         raise HTTPException(status_code=400, detail=f"花括号不匹配：还差 {depth} 个 }}")
     if "avatar-frame-host" not in css:
@@ -362,7 +357,17 @@ class SettingsPayload(BaseModel):
     ads_slot_top: Optional[str] = None     # 首页列表顶部（自定义 HTML / 第三方广告位代码）
     ads_slot_post: Optional[str] = None    # 文章正文下方
     ads_script: Optional[str] = None       # 全站第三方脚本（如 AdSense loader）
+    ads_home: Optional[list] = None        # 首页结构化广告（图片 / 文字，可多条轮换）
+    ads_post: Optional[list] = None        # 文章页结构化广告
+    ads_rotate_seconds: Optional[int] = None
     adblock_block: Optional[bool] = None   # 检测到广告拦截器时阻止阅读
+    # ---- 站点防护 / 归档 / 维护 ----
+    antiscrape_enabled: Optional[bool] = None
+    archive_enabled: Optional[bool] = None
+    archive_interval_hours: Optional[int] = None
+    log_retention_hours: Optional[int] = None
+    maintenance_enabled: Optional[bool] = None
+    maintenance_message: Optional[str] = None
     # ---- 跨域（CORS）----
     cors_enabled: Optional[bool] = None
     cors_mode: Optional[str] = None        # whitelist | blacklist
@@ -384,6 +389,10 @@ async def get_settings(request: Request):
         "tg_backup_file_id", "tg_backup_at", "tg_backup_name",
         "icp_enabled", "icp_number",
         "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+        "ads_home", "ads_post", "ads_rotate_seconds",
+        "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
+        "archive_last_at", "archive_last_result", "archive_last_target",
+        "log_retention_hours", "maintenance_enabled", "maintenance_message",
         "cors_enabled", "cors_mode", "cors_origins",
     ])
     return {
@@ -420,7 +429,20 @@ async def get_settings(request: Request):
         "ads_slot_top": s["ads_slot_top"] or "",
         "ads_slot_post": s["ads_slot_post"] or "",
         "ads_script": s["ads_script"] or "",
+        "ads_home": ads.load_stored(s["ads_home"]),
+        "ads_post": ads.load_stored(s["ads_post"]),
+        "ads_rotate_seconds": ads.rotate_seconds(s["ads_rotate_seconds"] or ads.DEFAULT_ROTATE),
         "adblock_block": s["adblock_block"] == "1",
+        "antiscrape_enabled": (s["antiscrape_enabled"] or "1") == "1",
+        "archive_enabled": s["archive_enabled"] == "1",
+        "archive_interval_hours": archive_sync.interval_hours(s["archive_interval_hours"]),
+        "archive_last_at": s["archive_last_at"] or "",
+        "archive_last_result": s["archive_last_result"] or "",
+        "archive_target": archive_sync.public_base(),
+        "archive_running": archive_sync.running(),
+        "log_retention_hours": site_guard.log_retention_hours(),
+        "maintenance_enabled": s["maintenance_enabled"] == "1",
+        "maintenance_message": s["maintenance_message"] or site_guard.DEFAULT_MAINTENANCE_TEXT,
         "cors_enabled": s["cors_enabled"] == "1",
         "cors_mode": s["cors_mode"] or "whitelist",
         "cors_origins": s["cors_origins"] or "",
@@ -523,6 +545,54 @@ async def put_settings(payload: SettingsPayload, request: Request):
     if payload.icp_enabled is not None:
         common.set_setting("icp_enabled", "1" if payload.icp_enabled else "0")
     # ---- 博客广告 ----
+    # 先全部校验，再一起写入：避免首页存成功、文章页报错留下半套配置。
+    # 图片存在性在同一个连接里查，最多 16 次查询，不反复开关数据库。
+    cleaned_ads = {}
+    with db.connect() as conn:
+        def _ad_image_ok(media_id: int) -> bool:
+            row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+            return bool(row and str(row["mime"] or "").startswith("image/"))
+
+        for field, key, label in (
+            ("ads_home", "ads_home", "首页广告"),
+            ("ads_post", "ads_post", "文章页广告"),
+        ):
+            value = getattr(payload, field)
+            if value is None:
+                continue
+            try:
+                cleaned_ads[key] = ads.clean_items(value, image_ok=_ad_image_ok)
+            except ads.AdError as e:
+                raise HTTPException(status_code=400, detail=f"{label}：{e}") from e
+    for key, items in cleaned_ads.items():
+        common.set_setting(key, ads.serialize(items))
+    if payload.ads_rotate_seconds is not None:
+        common.set_setting("ads_rotate_seconds", str(ads.rotate_seconds(payload.ads_rotate_seconds)))
+    # ---- 防扒站 / 归档 / 日志保留 / 维护模式 ----
+    guard_changed = False
+    if payload.antiscrape_enabled is not None:
+        common.set_setting("antiscrape_enabled", "1" if payload.antiscrape_enabled else "0")
+        guard_changed = True
+    if payload.archive_enabled is not None:
+        common.set_setting("archive_enabled", "1" if payload.archive_enabled else "0")
+    if payload.archive_interval_hours is not None:
+        common.set_setting("archive_interval_hours", str(archive_sync.interval_hours(payload.archive_interval_hours)))
+    if payload.log_retention_hours is not None:
+        hours = min(site_guard.MAX_LOG_RETENTION_HOURS, max(1, int(payload.log_retention_hours)))
+        common.set_setting("log_retention_hours", str(hours))
+        try:
+            db.prune_visit_log(hours=hours)
+        except Exception:
+            pass
+    if payload.maintenance_enabled is not None:
+        common.set_setting("maintenance_enabled", "1" if payload.maintenance_enabled else "0")
+        guard_changed = True
+    if payload.maintenance_message is not None:
+        message = payload.maintenance_message.strip()[:300]
+        common.set_setting("maintenance_message", message or site_guard.DEFAULT_MAINTENANCE_TEXT)
+        guard_changed = True
+    if guard_changed:
+        site_guard.invalidate_cache()
     for field, key, label in (
         ("ads_slot_top", "ads_slot_top", "列表广告代码"),
         ("ads_slot_post", "ads_slot_post", "文章广告代码"),
@@ -601,6 +671,10 @@ def build_backup_payload() -> bytes:
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
+        "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+        "ads_home", "ads_post", "ads_rotate_seconds",
+        "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
+        "log_retention_hours", "maintenance_enabled", "maintenance_message",
     ]
     settings = common.get_settings_dict(safe_settings)
     with db.connect() as conn:
@@ -783,6 +857,14 @@ def restore_from_bundle(raw: bytes) -> dict:
             conn.rollback()
             raise HTTPException(status_code=400, detail=f"导入失败，已回滚（快照：{snapshot}）：{e}") from e
     security.invalidate_blocklist()
+    # 整站备份里的设置是直接写库的，绕过 put_settings；相关进程内缓存要一起失效
+    changed_keys = {k for k in settings if isinstance(k, str)} - IMPORT_PROTECTED
+    if changed_keys & {"antiscrape_enabled", "maintenance_enabled", "maintenance_message"}:
+        site_guard.invalidate_cache()
+    if any(k.startswith("turnstile_") or k in ("risk_scan_block", "risk_preview_block") for k in changed_keys):
+        turnstile.invalidate_cache()
+    if changed_keys & {"cors_enabled", "cors_mode", "cors_origins"}:
+        cors.invalidate_cache()
     return {
         "ok": True,
         "snapshot": snapshot,
@@ -805,6 +887,9 @@ SETTINGS_EXPORT_KEYS = [
     "risk_scan_block", "risk_preview_block",
     "icp_enabled", "icp_number",
     "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+    "ads_home", "ads_post", "ads_rotate_seconds",
+    "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
+    "log_retention_hours", "maintenance_enabled", "maintenance_message",
     "cors_enabled", "cors_mode", "cors_origins",
     "xray_download_url", "xray_autostart",
 ]
@@ -812,6 +897,7 @@ _SETTINGS_SWITCHES = {
     "auto_backup", "auto_block", "turnstile_enabled", "turnstile_login",
     "turnstile_blog_gate", "turnstile_api_guard", "risk_scan_block", "risk_preview_block",
     "xray_autostart", "icp_enabled", "ads_enabled", "adblock_block", "cors_enabled",
+    "antiscrape_enabled", "archive_enabled", "maintenance_enabled",
 }
 
 
@@ -838,6 +924,25 @@ def _sanitize_setting(key: str, value) -> str:
         raw = value.strip()
     else:
         raise ValueError("类型不支持")
+    if key in ("ads_home", "ads_post"):
+        raw = raw[:20000]
+        try:
+            items = ads.clean_items(json.loads(raw), require_media=False)
+        except (ValueError, TypeError):
+            raise ValueError("广告数据格式不对") from None
+        return ads.serialize(items)
+    if key == "ads_rotate_seconds":
+        return str(ads.rotate_seconds(raw))
+    if key == "archive_interval_hours":
+        return str(archive_sync.interval_hours(raw))
+    if key == "log_retention_hours":
+        try:
+            n = int(raw or site_guard.DEFAULT_LOG_RETENTION_HOURS)
+        except (TypeError, ValueError):
+            n = site_guard.DEFAULT_LOG_RETENTION_HOURS
+        return str(min(site_guard.MAX_LOG_RETENTION_HOURS, max(1, n)))
+    if key == "maintenance_message":
+        return raw[:300] or site_guard.DEFAULT_MAINTENANCE_TEXT
     raw = raw[:4000]
     if key in _SETTINGS_SWITCHES:
         return "1" if raw in ("1", "true", "yes", "on") or value is True else "0"
@@ -914,6 +1019,10 @@ def restore_settings_bundle(raw: bytes) -> dict:
         applied.append(key)
     if any(k.startswith("turnstile_") or k in ("risk_scan_block", "risk_preview_block") for k in applied):
         turnstile.invalidate_cache()
+    if any(k in ("antiscrape_enabled", "maintenance_enabled", "maintenance_message") for k in applied):
+        site_guard.invalidate_cache()
+    if any(k in ("cors_enabled", "cors_mode", "cors_origins") for k in applied):
+        cors.invalidate_cache()
     note = ""
     if fmt == "myblog-backup":
         note = "这是整站备份文件，本次只导入了其中的设置部分（文章、媒体、账号没动）"
@@ -1034,6 +1143,10 @@ RESET_GROUPS = {
         "turnstile_enabled", "turnstile_site_key", "turnstile_secret", "turnstile_login",
         "turnstile_blog_gate", "turnstile_api_guard", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
+        # 站点防护 / 维护 / 归档 / 日志保留
+        "antiscrape_enabled", "maintenance_enabled", "maintenance_message",
+        "log_retention_hours", "archive_enabled", "archive_interval_hours",
+        "archive_last_at", "archive_last_result", "archive_last_target",
         # 网络出口：恢复默认 = 回到直连、Xray 不再自启（已装的程序不自动删除）
         "tg_proxy_url", "xray_download_url", "xray_autostart",
         # Cloudflare 绑定用的 Token 也属于凭据，恢复默认时一并清掉
@@ -1067,4 +1180,5 @@ async def reset_settings(payload: ResetPayload, request: Request):
         )
         conn.commit()
     turnstile.invalidate_cache()
+    site_guard.invalidate_cache()
     return {"ok": True, "scope": scope, "cleared": keys}

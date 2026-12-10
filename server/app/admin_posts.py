@@ -14,7 +14,7 @@ import tempfile
 
 from . import parts as parts_mod
 from .config import LOCAL_MEDIA_DIR
-from .telegram import MAX_BOT_DOWNLOAD, MAX_UPLOAD, TelegramClient, TelegramError, upload_to_storage
+from .telegram import MAX_BOT_DOWNLOAD, TelegramClient, TelegramError, upload_to_storage
 
 router = APIRouter()
 
@@ -65,10 +65,14 @@ def _clean_post_css(css: str) -> str:
         return ""
     if "</" in css:
         raise HTTPException(status_code=400, detail="自定义 CSS 里不能出现「</」")
-    if "@import" in css:
+    # @import 不区分大小写；用 lower 防止 @IMPORT 绕过
+    if "@import" in css.lower():
         raise HTTPException(status_code=400, detail="自定义 CSS 不支持 @import")
-    if css.count("{") != css.count("}"):
-        raise HTTPException(status_code=400, detail="自定义 CSS 的花括号不配平")
+    depth, bad = common.css_brace_scan(css)
+    if bad is not None:
+        raise HTTPException(status_code=400, detail="自定义 CSS 的花括号不配平：多了一个 }")
+    if depth != 0:
+        raise HTTPException(status_code=400, detail=f"自定义 CSS 的花括号不配平：还差 {depth} 个 }}")
     return css
 
 
@@ -276,7 +280,15 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
             published_at = now
         excerpt = _normalize_excerpt(payload.excerpt, payload.content_md)
         post_css = _clean_post_css(payload.post_css)
-        post_js = _clean_post_js(payload.post_js, user)
+        existing_js = row["post_js"] or ""
+        if user.get("role") == "admin":
+            post_js = _clean_post_js(payload.post_js, user)
+        else:
+            # 编辑员可以正常改标题/正文，但不能改或清掉管理员给文章加的自定义 JS
+            incoming_js = (payload.post_js or "").strip()
+            if incoming_js and incoming_js != existing_js.strip():
+                raise HTTPException(status_code=403, detail="只有管理员可以修改文章的自定义 JS")
+            post_js = existing_js
         cover_id = _clean_cover(payload.cover_media_id)
         conn.execute(
             "UPDATE posts SET title=?, slug=?, content_md=?, excerpt=?, status=?, cover_media_id=?, "

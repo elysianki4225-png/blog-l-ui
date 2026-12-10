@@ -10,7 +10,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import common, telegram, xray
+from . import common, xray
 from .telegram import TelegramClient, TelegramError, mask_proxy_url, normalize_proxy_url
 
 router = APIRouter()

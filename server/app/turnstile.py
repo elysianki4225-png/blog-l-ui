@@ -16,7 +16,6 @@ import html as html_lib
 import json
 import time
 from pathlib import Path
-from typing import Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response

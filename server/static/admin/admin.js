@@ -12,10 +12,16 @@ const fmtBytes = (n) => {
   if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' MB';
   return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
 };
+const parseISODate = (iso) => {
+  const s = String(iso || '').trim().replace(' ', 'T');
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(s + 'T00:00:00');
+  return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s) ? s : s + 'Z');
+};
 const fmtDateTime = (iso) => {
   if (!iso) return '–';
-  const d = new Date(String(iso).replace(' ', 'T') + (String(iso).includes('Z') || String(iso).includes('+') ? '' : 'Z'));
-  if (isNaN(d)) return String(iso).replace('T', ' ').slice(0, 16);
+  const d = parseISODate(iso);
+  if (!d || isNaN(d)) return String(iso).replace('T', ' ').slice(0, 16);
   return d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
 const fmtDayShort = (isoDay) => { const [, m, d] = String(isoDay).split('-'); return `${Number(m)}/${Number(d)}`; };
@@ -31,7 +37,7 @@ async function api(path, options = {}) {
   delete opts.timeout;
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
   if (opts.body && typeof opts.body === 'string') opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers);
-  // 12 秒硬超时：任何悬挂的请求都会被中止并抛出可读错误，不会永远停在转圈/骨架页
+  // 默认 12 秒硬超时（调用方可传 timeout）：任何悬挂的请求都会被中止并抛出可读错误，不会永远停在转圈/骨架页
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   opts.signal = ctrl.signal;
@@ -40,7 +46,7 @@ async function api(path, options = {}) {
     return handleApiResponse(res);
   } catch (e) {
     if (e && (e.name === 'AbortError' || /aborted/i.test(String(e.message || '')))) {
-      throw new ApiError('请求超时：12 秒没有响应，检查网络后重试', 0);
+      throw new ApiError(`请求超时：${Math.round(timeoutMs / 1000)} 秒没有响应，检查网络后重试`, 0);
     }
     if (e instanceof ApiError) throw e;
     throw new ApiError('网络好像断了，检查一下连接再重试', 0);
@@ -221,6 +227,22 @@ function activatePage(name) {
 }
 $$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', () => activatePage(btn.dataset.nav)));
 $('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('storage'));
+$('#quickMaintenanceBtn')?.addEventListener('click', async () => {
+  const next = !maintenanceOn;
+  if (next && !window.confirm('开启后访客只能看到维护页，管理后台仍可用。确定开启？')) return;
+  const btn = $('#quickMaintenanceBtn');
+  btn.disabled = true;
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: { verify: false, maintenance_enabled: next } });
+    maintenanceOn = next;
+    snack(next ? '维护模式已开启' : '维护模式已关闭');
+    loadDashboard();
+  } catch (e) {
+    snack(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 /* ---------- 权限：菜单 / 按钮按账号等级显示（真正的拦截在服务端） ---------- */
 const ROLE_LABELS = { admin: '管理员', manager: '副管理员', editor: '编辑', viewer: '只读' };
@@ -334,14 +356,19 @@ async function loadDashboard() {
     $('#stDrafts').textContent = fmtNum(d.drafts);
     $('#stTotalVisits').textContent = fmtNum(d.total_visits);
     $('#stTodayVisits').textContent = fmtNum(d.today_visits);
-    $('#stMalicious').textContent = fmtNum(d.malicious_48h);
+    $('#stMalicious').textContent = fmtNum(d.malicious_recent);
+    visitsRetentionHours = Number(d.retention_hours) || visitsRetentionHours;
+    applyRetentionLabels(visitsRetentionHours);
+    maintenanceOn = !!d.maintenance_enabled;
+    const qmb = $('#quickMaintenanceBtn');
+    if (qmb) qmb.textContent = maintenanceOn ? '关闭维护模式' : '开启维护模式';
     $('#stBlocked').textContent = fmtNum(d.blocked);
     $('#stMedia').textContent = fmtNum(d.media_count);
     $('#kvTelegram').textContent = d.telegram_configured ? '已绑定 · TG 落盘 + VPS 中转' : '未绑定（媒体暂存服务器磁盘）';
     $('#kvCache').textContent = (d.proxy_cache_mb || '64') + ' MB';
     $('#kvFts').textContent = (d.fts_mode || 'LIKE').toUpperCase();
     $('#kvMediaSize').textContent = fmtBytes(d.media_bytes);
-    $('#kv48h').textContent = fmtNum(d.visits_48h) + ' 次请求';
+    $('#kvVisits').textContent = fmtNum(d.visits_recent) + ' 次请求';
     renderChart(d.chart || []);
   } catch (e) { snack(e.message); }
   loadHealth();
@@ -518,7 +545,7 @@ function updatePostJsHint() {
   const el = $('#postJsHint');
   if (!el) return;
   const n = editorPostJs().length;
-  el.textContent = n ? `${n} / 20000 字符 · 只有管理员能保存自定义 JS` : '最多 20000 字符；编辑员账号保存会被拒绝';
+  el.textContent = n ? `${n} / 20000 字符 · 仅管理员可修改，编辑员保存时会保留原内容` : '最多 20000 字符；仅管理员可修改，编辑员保存时会保留原内容';
 }
 
 if ($('#postCss')) $('#postCss').addEventListener('input', applyPreviewCss);
@@ -673,11 +700,17 @@ if ($('#aiPrompt')) {
   });
 }
 
-/* ---------- 封面选择器 ---------- */
-async function openCoverPicker() {
+/* ---------- 图片选择器（封面 / 广告共用） ---------- */
+let pickerOnPick = null;
+
+async function openCoverPicker(onPick, opts) {
   const dlg = $('#coverPicker');
   const grid = $('#coverPickerGrid');
   if (!dlg || !grid) return;
+  pickerOnPick = typeof onPick === 'function' ? onPick : null;
+  const title = (opts && opts.title) || '选择封面';
+  if ($('#pickerTitle')) $('#pickerTitle').textContent = title;
+  if ($('#coverPickerHint')) $('#coverPickerHint').textContent = '只显示图片文件；点一张即可。';
   dlg.hidden = false;
   grid.innerHTML = '<div class="picker-empty">正在加载媒体库…</div>';
   try {
@@ -698,9 +731,19 @@ async function openCoverPicker() {
 function closeCoverPicker() {
   const dlg = $('#coverPicker');
   if (dlg) dlg.hidden = true;
+  pickerOnPick = null;
 }
 
-if ($('#coverPickBtn')) $('#coverPickBtn').addEventListener('click', openCoverPicker);
+function finishPicker(mediaId) {
+  const cb = pickerOnPick;
+  closeCoverPicker();
+  if (cb) cb(mediaId);
+}
+
+if ($('#coverPickBtn')) $('#coverPickBtn').addEventListener('click', () => openCoverPicker(
+  (id) => { editorState.coverId = id; renderCover(); },
+  { title: '选择封面' }
+));
 if ($('#coverClearBtn')) $('#coverClearBtn').addEventListener('click', () => { editorState.coverId = null; renderCover(); });
 if ($('#coverPickerClose')) $('#coverPickerClose').addEventListener('click', closeCoverPicker);
 if ($('#coverPicker')) {
@@ -708,9 +751,8 @@ if ($('#coverPicker')) {
     if (e.target === $('#coverPicker')) { closeCoverPicker(); return; }
     const item = e.target.closest ? e.target.closest('.picker-item') : null;
     if (!item) return;
-    editorState.coverId = Number(item.getAttribute('data-media-id')) || null;
-    renderCover();
-    closeCoverPicker();
+    const id = Number(item.getAttribute('data-media-id')) || null;
+    finishPicker(id);
   });
 }
 if ($('#coverUploadBtn')) {
@@ -726,14 +768,17 @@ if ($('#coverUploadBtn')) {
     try {
       snack('正在上传封面…');
       const up = await api('/api/admin/media', { method: 'POST', body: fd, timeout: 60000 });
-      editorState.coverId = up.id || null;
-      if (!editorState.coverId) {
+      let mediaId = up.id || null;
+      if (!mediaId) {
         const m = String(up.url || '').match(/\/media\/(\d+)/);
-        editorState.coverId = m ? Number(m[1]) : null;
+        mediaId = m ? Number(m[1]) : null;
       }
-      renderCover();
-      closeCoverPicker();
-      snack('封面已选好，记得保存文章');
+      if (mediaId) {
+        finishPicker(mediaId);
+        snack('图片已选好');
+      } else {
+        snack('上传成功，但没有拿到图片地址，刷新媒体库后再选一次');
+      }
     } catch (err) { snack(err.message); }
   });
 }
@@ -809,6 +854,28 @@ $('#saveDraftBtn').addEventListener('click', () => savePost('draft'));
 $('#publishBtn').addEventListener('click', () => savePost('published'));
 
 $('#editorUploadBtn').addEventListener('click', () => $('#editorFileInput').click());
+if ($('#insertLinkBtn')) $('#insertLinkBtn').addEventListener('click', () => {
+  const ta = editorBody;
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  const picked = ta.value.slice(start, end);
+  const label = picked || '链接文字';
+  const md = `[${label}](https://)`;
+  ta.value = ta.value.slice(0, start) + md + ta.value.slice(end);
+  if (picked) {
+    // 光标落在 https:// 上，直接打字就能替换
+    const urlAt = start + label.length + 3;
+    ta.selectionStart = urlAt;
+    ta.selectionEnd = urlAt + 8;
+  } else {
+    ta.selectionStart = start + 1;
+    ta.selectionEnd = start + 1 + label.length;
+  }
+  ta.focus();
+  renderPreview();
+  updateWordCount();
+  snack('方括号里是显示的文字，把 https:// 换成真实网址；选中一段文字再点「链接」可以直接包起来');
+});
 if ($('#insertBiliBtn')) $('#insertBiliBtn').addEventListener('click', () => {
   insertAtCursor(editorBody, '\n@bilibili()\n');
   snack('把括号里的 BV 号填上，例如 @bilibili(BV1xx411c7mD)');
@@ -919,7 +986,7 @@ async function loadVisits(page) {
     visitsState.pages = d.pages;
     const tbody = $('#visitsTbody');
     if (!d.items.length) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--md-on-surface-variant)">${visitsState.malicious ? '48h 内没有恶意请求记录' : '暂无访问记录'}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--md-on-surface-variant)">${visitsState.malicious ? '保留期内没有恶意请求记录' : '暂无访问记录'}</td></tr>`;
     } else {
       tbody.innerHTML = d.items.map(v => `
         <tr>
@@ -931,7 +998,9 @@ async function loadVisits(page) {
           <td><button class="btn btn-outlined btn-sm" data-ban="${v.id}">${icon('ban', 'sm')}封禁</button></td>
         </tr>`).join('');
     }
-    $('#visitsPageInfo').textContent = `第 ${d.page} / ${Math.max(1, d.pages)} 页 · 共 ${fmtNum(d.total)} 条（仅保留 48 小时）`;
+    visitsRetentionHours = Number(d.retention_hours) || visitsRetentionHours;
+    applyRetentionLabels(visitsRetentionHours);
+    $('#visitsPageInfo').textContent = `第 ${d.page} / ${Math.max(1, d.pages)} 页 · 共 ${fmtNum(d.total)} 条（保留 ${fmtRetention(visitsRetentionHours)}）`;
     $('#visitsPrev').disabled = d.page <= 1;
     $('#visitsNext').disabled = d.page >= d.pages;
   } catch (e) { snack(e.message); }
@@ -1212,6 +1281,22 @@ async function loadSettings() {
     if ($('#adsSlotPost')) $('#adsSlotPost').value = s.ads_slot_post || '';
     if ($('#adsScript')) $('#adsScript').value = s.ads_script || '';
     if ($('#adblockBlock')) $('#adblockBlock').checked = !!s.adblock_block;
+    if ($('#adsHomeList')) {
+      adsState.home = Array.isArray(s.ads_home) ? s.ads_home.map(normalizeAd) : [];
+      adsState.post = Array.isArray(s.ads_post) ? s.ads_post.map(normalizeAd) : [];
+      adsState.rotate = Number(s.ads_rotate_seconds) || 6;
+      renderAdsEditor();
+    }
+    if ($('#antiscrapeEnabled')) $('#antiscrapeEnabled').checked = s.antiscrape_enabled !== false;
+    if ($('#logRetentionHours')) $('#logRetentionHours').value = s.log_retention_hours || 48;
+    if ($('#archiveEnabled')) $('#archiveEnabled').checked = !!s.archive_enabled;
+    if ($('#archiveIntervalHours')) $('#archiveIntervalHours').value = s.archive_interval_hours || 24;
+    if ($('#maintenanceEnabled')) $('#maintenanceEnabled').checked = !!s.maintenance_enabled;
+    if ($('#maintenanceMessage')) $('#maintenanceMessage').value = s.maintenance_message || '';
+    maintenanceState.enabled = !!s.maintenance_enabled;
+    visitsRetentionHours = Number(s.log_retention_hours) || 48;
+    applyRetentionLabels(visitsRetentionHours);
+    applyArchiveStatus(s);
     if ($('#icpEnabled')) $('#icpEnabled').checked = !!s.icp_enabled;
     if ($('#icpNumber')) $('#icpNumber').value = s.icp_number || '';
     applyCors(s);
@@ -1255,9 +1340,7 @@ $('#storageSaveBtn').addEventListener('click', async () => {
 });
 
 let migratePollTimer = null;
-let migrateDirection = null;
-function openMigrateOverlay(direction) {
-  migrateDirection = direction;
+function openMigrateOverlay() {
   $('#migrateScrim').hidden = false;
   $('#migrateTitle').textContent = '正在迁移媒体…';
   $('#migrateSub').textContent = '准备中…';
@@ -1774,7 +1857,7 @@ async function loadSite() {
   try {
     const site = await api('/api/admin/site');
     fillSiteForm(site);
-    if (site.origin_cert) renderOriginCert(site.origin_cert);
+    renderOriginCert(site.origin_cert || null);
   } catch (e) { /* 忽略：设置页其它卡片照常可用 */ }
 }
 
@@ -1816,6 +1899,7 @@ if ($('#siteSaveBtn')) {
       const r = await api('/api/admin/site', { method: 'PUT', body: sitePayload() });
       snack(r.helper_installed ? '已保存，正在应用…' : '已保存为待应用配置');
       fillSiteForm(r.site);
+      loadArchiveStatus(); // 域名换了，归档地址也跟着刷新
       if (r.helper_installed) {
         // 只保留最后一次保存的刷新任务，连续点保存不会堆一堆定时器
         siteTimers.forEach(clearTimeout);
@@ -1827,20 +1911,189 @@ if ($('#siteSaveBtn')) {
 }
 
 /* ---------- 广告与备案 ---------- */
+const adsState = { home: [], post: [], rotate: 6 };
+
+function normalizeAd(raw) {
+  const it = raw && typeof raw === 'object' ? raw : {};
+  return {
+    kind: it.kind === 'text' ? 'text' : 'image',
+    media_id: it.media_id ? Number(it.media_id) || null : null,
+    text: String(it.text || ''),
+    link: String(it.link || ''),
+    alt: String(it.alt || ''),
+  };
+}
+
+function adListEl(slot) {
+  return slot === 'home' ? $('#adsHomeList') : $('#adsPostList');
+}
+
+function adItemHTML(item, index, total, slot) {
+  const isImage = item.kind === 'image';
+  const thumb = item.media_id
+    ? `<img src="/media/${Number(item.media_id)}" alt="" loading="lazy">`
+    : '<span>还没选图</span>';
+  return `<div class="ad-item" data-ad-slot="${slot}" data-ad-index="${index}">
+    <div class="ad-item-head">
+      <span class="chip outline">${isImage ? '图片' : '文字'}</span>
+      <span class="ad-item-order">第 ${index + 1} 条</span>
+      <div class="ad-item-tools">
+        <button class="icon-btn small" type="button" data-ad-move="-1" title="上移" aria-label="上移" ${index === 0 ? 'disabled' : ''}>${icon('arrowUp', 'sm')}</button>
+        <button class="icon-btn small" type="button" data-ad-move="1" title="下移" aria-label="下移" ${index === total - 1 ? 'disabled' : ''}>${icon('chevronDown', 'sm')}</button>
+        <button class="icon-btn small danger" type="button" data-ad-remove title="删除" aria-label="删除这条广告">${icon('trash', 'sm')}</button>
+      </div>
+    </div>
+    <div class="ad-item-body${isImage ? '' : ' text-only'}">
+      ${isImage ? `<div class="ad-thumb-col">
+        <div class="ad-thumb${item.media_id ? '' : ' empty'}">${thumb}</div>
+        <button class="btn btn-outlined btn-sm" type="button" data-ad-pick>${item.media_id ? '更换图片' : '选择图片'}</button>
+      </div>` : ''}
+      <div class="ad-fields">
+        ${isImage ? '' : `<label class="ad-field"><span>文字（最多 120 字）</span><input maxlength="120" data-ad-field="text" value="${esc(item.text)}" placeholder="例如：独立博客，记录折腾过程"></label>`}
+        <label class="ad-field"><span>链接（可选）</span><input maxlength="500" data-ad-field="link" value="${esc(item.link)}" placeholder="https://example.com"></label>
+        ${isImage ? `<label class="ad-field"><span>图片说明（可选，给读屏用）</span><input maxlength="100" data-ad-field="alt" value="${esc(item.alt)}"></label>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderAdsEditor() {
+  ['home', 'post'].forEach((slot) => {
+    const list = adListEl(slot);
+    if (!list) return;
+    const items = adsState[slot];
+    list.innerHTML = items.length
+      ? items.map((item, i) => adItemHTML(item, i, items.length, slot)).join('')
+      : '<div class="ad-empty">还没有广告，点右上角添加一条；不加也能正常保存</div>';
+  });
+  const rotate = $('#adsRotateSeconds');
+  if (rotate) rotate.value = String(adsState.rotate || 6);
+}
+
+function wireAdList(slot) {
+  const list = adListEl(slot);
+  if (!list) return;
+  list.addEventListener('click', (e) => {
+    const card = e.target.closest ? e.target.closest('.ad-item') : null;
+    if (!card) return;
+    const index = Number(card.dataset.adIndex);
+    const item = adsState[slot][index];
+    if (!item) return;
+    if (e.target.closest('[data-ad-remove]')) {
+      adsState[slot].splice(index, 1);
+      renderAdsEditor();
+      return;
+    }
+    const move = e.target.closest('[data-ad-move]');
+    if (move) {
+      const step = Number(move.dataset.adMove) || 0;
+      const next = index + step;
+      if (!step || next < 0 || next >= adsState[slot].length) return;
+      [adsState[slot][index], adsState[slot][next]] = [adsState[slot][next], adsState[slot][index]];
+      renderAdsEditor();
+      return;
+    }
+    if (e.target.closest('[data-ad-pick]')) {
+      openCoverPicker((mediaId) => {
+        if (mediaId) { item.media_id = mediaId; renderAdsEditor(); }
+      }, { title: '选择广告图片' });
+    }
+  });
+  list.addEventListener('input', (e) => {
+    const input = e.target.closest ? e.target.closest('[data-ad-field]') : null;
+    if (!input) return;
+    const card = input.closest('.ad-item');
+    const item = card && adsState[slot][Number(card.dataset.adIndex)];
+    if (item) item[input.dataset.adField] = input.value;
+  });
+}
+
+['home', 'post'].forEach(wireAdList);
+
+document.querySelectorAll('[data-ad-add]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const parts = String(btn.dataset.adAdd || '').split(':');
+    const slot = parts[0] === 'post' ? 'post' : 'home';
+    const kind = parts[1] === 'text' ? 'text' : 'image';
+    if (adsState[slot].length >= 8) {
+      snack('每个广告位最多 8 条，先删掉一条再加');
+      return;
+    }
+    const item = kind === 'image'
+      ? { kind: 'image', media_id: null, text: '', link: '', alt: '' }
+      : { kind: 'text', media_id: null, text: '', link: '', alt: '' };
+    adsState[slot].push(item);
+    renderAdsEditor();
+    const list = adListEl(slot);
+    if (list) list.lastElementChild?.scrollIntoView({ block: 'nearest' });
+    if (kind === 'image') {
+      openCoverPicker((mediaId) => {
+        if (mediaId) { item.media_id = mediaId; renderAdsEditor(); }
+      }, { title: '选择广告图片' });
+    } else {
+      list?.querySelector('.ad-item:last-child [data-ad-field="text"]')?.focus();
+    }
+  });
+});
+
+function collectAds(slot, label) {
+  const out = [];
+  for (const item of adsState[slot]) {
+    if (item.kind === 'image') {
+      if (!item.media_id) {
+        if (String(item.link || '').trim() || String(item.alt || '').trim()) {
+          snack(`${label}有一条图片广告还没选图`);
+          return null;
+        }
+        continue;
+      }
+      out.push({
+        kind: 'image',
+        media_id: Number(item.media_id),
+        link: String(item.link || '').trim(),
+        alt: String(item.alt || '').trim(),
+      });
+    } else {
+      const text = String(item.text || '').trim();
+      if (!text) {
+        if (String(item.link || '').trim()) {
+          snack(`${label}有一条文字广告还没写文字`);
+          return null;
+        }
+        continue;
+      }
+      out.push({ kind: 'text', text, link: String(item.link || '').trim() });
+    }
+  }
+  return out;
+}
+
 async function saveAds() {
   const btn = $('#adsSaveBtn');
-  if (btn) btn.disabled = true;
   const hint = $('#adsHint');
+  const home = collectAds('home', '首页');
+  if (!home) return;
+  const post = collectAds('post', '文章页');
+  if (!post) return;
+  const rotate = Math.min(60, Math.max(3, Number($('#adsRotateSeconds')?.value) || 6));
+  if (btn) btn.disabled = true;
   try {
     await api('/api/admin/settings', { method: 'PUT', body: {
       verify: false,
-      ads_enabled: !!$('#adsEnabled').checked,
-      ads_slot_top: $('#adsSlotTop').value,
-      ads_slot_post: $('#adsSlotPost').value,
-      ads_script: $('#adsScript').value,
-      adblock_block: !!$('#adblockBlock').checked,
+      ads_enabled: !!$('#adsEnabled')?.checked,
+      ads_home: home,
+      ads_post: post,
+      ads_rotate_seconds: rotate,
+      ads_slot_top: $('#adsSlotTop')?.value || '',
+      ads_slot_post: $('#adsSlotPost')?.value || '',
+      ads_script: $('#adsScript')?.value || '',
+      adblock_block: !!$('#adblockBlock')?.checked,
     } });
-    if (hint) { hint.textContent = '已保存，刷新博客首页就能看到'; hint.style.color = ''; }
+    adsState.home = home.map(normalizeAd);
+    adsState.post = post.map(normalizeAd);
+    adsState.rotate = rotate;
+    renderAdsEditor();
+    if (hint) { hint.textContent = '已保存，刷新博客就能看到'; hint.style.color = ''; }
     snack('广告设置已保存');
   } catch (e) {
     if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
@@ -1849,6 +2102,152 @@ async function saveAds() {
   if (btn) btn.disabled = false;
 }
 $('#adsSaveBtn')?.addEventListener('click', saveAds);
+$('#adsRotateSeconds')?.addEventListener('change', () => {
+  adsState.rotate = Math.min(60, Math.max(3, Number($('#adsRotateSeconds').value) || 6));
+  $('#adsRotateSeconds').value = String(adsState.rotate);
+});
+
+/* ---------- 防扒站 / 归档 / 日志保留 / 维护模式 ---------- */
+let visitsRetentionHours = 48;
+let maintenanceOn = false;
+let maintenanceState = { enabled: false };
+let archivePollTimer = 0;
+let archivePollCount = 0;
+
+function fmtRetention(hours) {
+  const h = Math.max(1, Math.round(Number(hours) || 48));
+  return h % 24 === 0 ? `${h / 24} 天` : `${h} 小时`;
+}
+
+function applyRetentionLabels(hours) {
+  const span = `近 ${fmtRetention(hours)}`;
+  if ($('#stMaliciousLbl')) $('#stMaliciousLbl').textContent = `${span} 恶意请求`;
+  if ($('#kvVisitsLbl')) $('#kvVisitsLbl').textContent = `${span} 请求总量`;
+}
+
+function applyArchiveStatus(d) {
+  if (!d) return;
+  const target = d.archive_target !== undefined ? d.archive_target : d.target;
+  const last = d.archive_last_at !== undefined ? d.archive_last_at : d.last_at;
+  const result = d.archive_last_result !== undefined ? d.archive_last_result : d.last_result;
+  const running = d.archive_running !== undefined ? d.archive_running : d.running;
+  if ($('#archiveTarget')) $('#archiveTarget').textContent = target || '还没配置博客域名';
+  if ($('#archiveLast')) $('#archiveLast').textContent = last ? fmtDateTime(last) : '还没同步过';
+  if ($('#archiveLastResult')) $('#archiveLastResult').textContent = result || '';
+  if ($('#archiveHint')) $('#archiveHint').textContent = running ? '正在提交，页面可以关掉…' : '';
+  const btn = $('#archiveSyncBtn');
+  if (btn) btn.disabled = !!running;
+  if (running) scheduleArchivePoll();
+}
+
+function scheduleArchivePoll() {
+  clearTimeout(archivePollTimer);
+  if (archivePollCount++ > 60) {
+    // 同步超过 3 分钟还在跑：停止轮询，但不能把按钮永久锁死
+    const btn = $('#archiveSyncBtn');
+    if (btn) btn.disabled = false;
+    if ($('#archiveHint')) $('#archiveHint').textContent = '同步还在后台进行，可稍后点「刷新状态」查看';
+    return;
+  }
+  archivePollTimer = setTimeout(async () => {
+    try {
+      applyArchiveStatus(await api('/api/admin/archive/status'));
+    } catch (e) {
+      // 状态轮询失败不能把「立即同步」永久锁住；用户可以手动刷新或再点一次
+      const btn = $('#archiveSyncBtn');
+      if (btn) btn.disabled = false;
+      if ($('#archiveHint')) $('#archiveHint').textContent = '状态刷新失败：' + e.message;
+    }
+  }, 3000);
+}
+
+async function loadArchiveStatus() {
+  clearTimeout(archivePollTimer);
+  archivePollTimer = 0;
+  archivePollCount = 0;
+  try {
+    applyArchiveStatus(await api('/api/admin/archive/status'));
+  } catch (e) {
+    if ($('#archiveHint')) $('#archiveHint').textContent = e.message;
+    const btn = $('#archiveSyncBtn');
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function saveSiteGuard() {
+  const btn = $('#siteGuardSaveBtn');
+  const hint = $('#siteGuardHint');
+  const hours = Math.min(8760, Math.max(1, Math.round(Number($('#logRetentionHours').value) || 48)));
+  const interval = Math.min(720, Math.max(1, Math.round(Number($('#archiveIntervalHours').value) || 24)));
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: {
+      verify: false,
+      antiscrape_enabled: !!$('#antiscrapeEnabled').checked,
+      archive_enabled: !!$('#archiveEnabled').checked,
+      archive_interval_hours: interval,
+      log_retention_hours: hours,
+    } });
+    $('#logRetentionHours').value = String(hours);
+    $('#archiveIntervalHours').value = String(interval);
+    visitsRetentionHours = hours;
+    applyRetentionLabels(hours);
+    if (hint) { hint.textContent = '已保存'; hint.style.color = ''; }
+    snack('防护设置已保存');
+    await loadArchiveStatus();
+  } catch (e) {
+    if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+    snack(e.message);
+  }
+  if (btn) btn.disabled = false;
+}
+$('#siteGuardSaveBtn')?.addEventListener('click', saveSiteGuard);
+$('#archiveRefreshBtn')?.addEventListener('click', loadArchiveStatus);
+$('#archiveSyncBtn')?.addEventListener('click', async () => {
+  const btn = $('#archiveSyncBtn');
+  const hint = $('#archiveHint');
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/admin/archive/sync', { method: 'POST', body: {} });
+    if (hint) hint.textContent = '已开始提交，稍等一会儿看状态';
+    archivePollCount = 0;
+    scheduleArchivePoll();
+  } catch (e) {
+    if (hint) hint.textContent = e.message;
+    snack(e.message);
+    if (btn) btn.disabled = false;
+  }
+});
+
+async function saveMaintenance() {
+  const btn = $('#maintenanceSaveBtn');
+  const hint = $('#maintenanceHint');
+  const want = !!$('#maintenanceEnabled').checked;
+  if (want && !maintenanceState.enabled) {
+    const ok = confirm('打开后所有访客会立刻看到维护页，搜索引擎和互联网档案馆也一样。\n管理后台仍然可用，确定现在打开？');
+    if (!ok) { $('#maintenanceEnabled').checked = false; return; }
+  }
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: {
+      verify: false,
+      maintenance_enabled: want,
+      maintenance_message: ($('#maintenanceMessage').value || '').trim(),
+    } });
+    maintenanceState.enabled = want;
+    if (hint) {
+      hint.textContent = want ? '已打开，访客现在看到维护页' : '已关闭，博客恢复正常';
+      hint.style.color = '';
+    }
+    snack(want ? '维护模式已打开' : '维护模式已关闭');
+  } catch (e) {
+    $('#maintenanceEnabled').checked = maintenanceState.enabled;
+    if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+    snack(e.message);
+  }
+  if (btn) btn.disabled = false;
+}
+$('#maintenanceSaveBtn')?.addEventListener('click', saveMaintenance);
 
 async function saveIcp() {
   const btn = $('#icpSaveBtn');
@@ -2060,13 +2459,6 @@ function renderOriginCert(info) {
     st.textContent = '还没有上传证书（选 ④ 时必须上传，否则保存会被拦下）';
     st.style.color = '';
   }
-}
-
-async function loadOriginCert() {
-  if (!$('#siteOriginCertStatus')) return;
-  try {
-    renderOriginCert(await api('/api/admin/site/origin-cert'));
-  } catch (e) { /* 忽略 */ }
 }
 
 if ($('#siteTlsMode')) {
@@ -2315,6 +2707,7 @@ if ($('#importFile')) {
     const hint = $('#importHint');
     const btn = $('#importFile');
     try {
+      if (btn) btn.disabled = true;
       if (hint) hint.textContent = '正在导入…';
       const fd = new FormData();
       fd.append('file', file, file.name);
@@ -2326,6 +2719,8 @@ if ($('#importFile')) {
     } catch (err) {
       if (hint) hint.textContent = '导入失败：' + err.message;
       snack(err.message);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 }
@@ -2612,7 +3007,7 @@ function renderGeo(d) {
     rows.push(`<div class="geo-rank-row geo-rank-rest">
       <span class="geo-rank-idx">…</span>
       <span class="geo-rank-flag">🌐</span>
-      <span class="geo-rank-name">其余 ${rest.length} 个国家/地区</span>
+      <span class="geo-rank-name">其余 ${rest.length} 个国家/地区${restMal > 0 ? `（恶意 ${fmtNum(restMal)}）` : ''}</span>
       <span class="geo-rank-bar"><span style="width:${max > 0 ? Math.round((restReq / max) * 100) : 0}%"></span></span>
       <span class="geo-rank-num mono">${fmtNum(restReq)}</span>
     </div>`);
@@ -2719,14 +3114,14 @@ async function loadPasskeys() {
       </div>`).join('');
   } catch (e) { /* 列表加载失败不阻塞设置页 */ }
 }
-$('#passkeyList')?.addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-pk-del]');
+$('#passkeyList')?.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-pk-del]');
   if (!btn) return;
   const id = btn.closest('.passkey-item').dataset.id;
   const ok = await confirmDialog({ title: '删除安全密钥', bodyHTML: '删除后该密钥将无法用于登录和重置密码。确定？', confirmLabel: '删除', danger: true });
   if (!ok) return;
   try { await api(`/api/admin/passkeys/${id}`, { method: 'DELETE' }); snack('已删除'); loadPasskeys(); }
-  catch (e) { snack(e.message); }
+  catch (err) { snack(err.message); }
 });
 $('#passkeyAddBtn')?.addEventListener('click', async () => {
   if (!passkeySupported) { snack('此浏览器不支持安全密钥'); return; }

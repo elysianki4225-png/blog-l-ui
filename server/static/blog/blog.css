@@ -297,7 +297,49 @@ body {
 .ad-slot[hidden] { display: none; }
 .ad-slot:empty { display: none; }
 .ad-slot > * { max-width: 100%; }
+#adTopSlot { margin: 2px 0 22px; }
+#adPostSlot { margin: 28px 0 6px; }
 .ads-script-host { display: none; }
+
+/* 多条广告叠在同一格里轮换；图片无论多大都装进固定画框，不撑破版面 */
+.ad-rotator { display: grid; width: 100%; max-width: 720px; justify-self: center; }
+.ad-slide {
+  grid-area: 1 / 1; position: relative; width: 100%;
+  display: grid; place-items: center;
+  opacity: 0; visibility: hidden; transform: translateY(4px);
+  transition: opacity .35s ease, transform .35s ease, visibility .35s;
+  pointer-events: none; text-decoration: none; color: inherit;
+}
+.ad-slide.is-active { opacity: 1; visibility: visible; transform: none; pointer-events: auto; }
+.ad-item-image {
+  overflow: hidden; border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 52%, transparent);
+  background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
+}
+.ad-img { display: block; width: 100%; aspect-ratio: 16 / 6; object-fit: contain; }
+.ad-item-text {
+  min-height: 58px; padding: 14px 52px 14px 20px; border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 52%, transparent);
+  background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
+  justify-items: start; text-align: left;
+}
+.ad-copy { font-size: 13.5px; line-height: 1.75; color: var(--md-on-surface); overflow-wrap: anywhere; }
+.ad-slide:hover .ad-copy { color: var(--md-primary); }
+.ad-tag {
+  position: absolute; top: 8px; right: 8px;
+  padding: 2px 6px; border-radius: 6px;
+  font-size: 10px; line-height: 1.5; letter-spacing: .04em;
+  color: #fff; background: rgba(20, 18, 24, .46);
+  pointer-events: none;
+}
+@media (max-width: 640px) {
+  #adTopSlot { margin-bottom: 18px; }
+  .ad-img { aspect-ratio: 16 / 8; }
+  .ad-item-text { min-height: 52px; padding: 12px 46px 12px 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ad-slide { transition: opacity .01s linear; transform: none; }
+}
 
 /* —— 广告拦截提示（后台可关） —— */
 .adblock-overlay {

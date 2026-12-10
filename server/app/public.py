@@ -6,10 +6,10 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from . import common, db, security
-from .config import CONFIG, LOCAL_MEDIA_DIR, PROXY_CACHE_DIR
+from . import ads, common, db, security
+from .config import PROXY_CACHE_DIR
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
@@ -300,22 +300,40 @@ def get_icp() -> dict:
 
 
 def get_ads() -> dict:
-    """博客广告配置：开关、两个广告位、第三方脚本、广告拦截器拦截开关。
+    """博客广告配置：结构化广告（图片 / 文字）、旧版 HTML 广告位、第三方脚本。
 
-    只在开启时返回具体代码，避免关掉之后还往页面里塞东西。
+    只在开启时返回具体内容，避免关掉之后还往页面里塞东西。
     """
     s = common.get_settings_dict([
         "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+        "ads_home", "ads_post", "ads_rotate_seconds",
     ])
     enabled = s["ads_enabled"] == "1"
     if not enabled:
-        return {"enabled": False, "top": "", "post": "", "script": "", "block_adblock": False}
+        return {
+            "enabled": False, "top": "", "post": "", "script": "", "block_adblock": False,
+            "home_ads": [], "post_ads": [], "rotate": ads.DEFAULT_ROTATE,
+        }
+
+    def _image_ok(conn):
+        def ok(media_id: int) -> bool:
+            row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+            return bool(row and str(row["mime"] or "").startswith("image/"))
+        return ok
+
+    with db.connect() as conn:
+        image_ok = _image_ok(conn)
+        home_ads = ads.for_public(s["ads_home"], image_ok)
+        post_ads = ads.for_public(s["ads_post"], image_ok)
     return {
         "enabled": True,
         "top": s["ads_slot_top"] or "",
         "post": s["ads_slot_post"] or "",
         "script": s["ads_script"] or "",
         "block_adblock": s["adblock_block"] == "1",
+        "home_ads": home_ads,
+        "post_ads": post_ads,
+        "rotate": ads.rotate_seconds(s["ads_rotate_seconds"] or ads.DEFAULT_ROTATE),
     }
 
 

@@ -2,6 +2,7 @@
 import json
 import os
 import secrets
+import threading
 from pathlib import Path
 
 # MYBLOG_HOME = 安装根目录（默认 = 仓库根目录 / /opt/myblog）
@@ -36,13 +37,46 @@ def load_config() -> dict:
                      ("telegram_bot_token", "MYBLOG_TG_TOKEN"), ("telegram_chat_id", "MYBLOG_TG_CHAT_ID")):
         if os.environ.get(env):
             cfg[key] = os.environ[env]
+    if os.environ.get("MYBLOG_HTTPS") == "0":
+        cfg["https"] = False
     return cfg
 
 
 CONFIG = load_config()
 DEV_MODE = os.environ.get("MYBLOG_DEV") == "1"
-if os.environ.get("MYBLOG_HTTPS") == "0":
-    CONFIG["https"] = False
+_config_mtime = 0
+_config_lock = threading.Lock()
+
+
+def refresh() -> dict:
+    """后台改完域名后 root 助手只改 config.json，不重启进程；这里按 mtime 热加载。
+
+    直接原地更新 CONFIG，这样所有 ``from .config import CONFIG`` 的模块都能看到新值。
+    """
+    global _config_mtime
+    try:
+        mtime = CONFIG_FILE.stat().st_mtime_ns
+    except FileNotFoundError:
+        # 配置文件被删掉（例如开发环境手动清理）时回到 load_config 的默认值，
+        # 否则进程会一直保留旧域名，直到重启
+        mtime = 0
+    except OSError:
+        return CONFIG
+    if mtime != _config_mtime:
+        fresh = load_config()
+        with _config_lock:
+            for key in list(CONFIG):
+                if key not in fresh:
+                    CONFIG.pop(key, None)
+            CONFIG.update(fresh)
+        _config_mtime = mtime
+        # 域名 / HTTPS 可能变了；CORS 的同源缓存里存着旧 host，必须一起失效
+        try:
+            from . import cors
+            cors.invalidate_cache()
+        except Exception:
+            pass
+    return CONFIG
 
 
 def get_secret_key() -> str:

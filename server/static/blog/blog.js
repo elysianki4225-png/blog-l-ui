@@ -55,10 +55,17 @@ const views = [listView, readerView, aboutView];
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function safeDecode(v) { try { return decodeURIComponent(v); } catch (e) { return v; } }
 function fmtNum(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+function parseISODate(iso) {
+  const s = String(iso || '').trim().replace(' ', 'T');
+  if (!s) return null;
+  // 只有日期时按本地日期处理，避免 UTC 偏移把日期差一天；带时间的按自带时区解析（没写时区就当 UTC）
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(s + 'T00:00:00');
+  return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s) ? s : s + 'Z');
+}
 function fmtDate(iso) {
   if (!iso) return '';
-  const d = new Date(iso.replace(' ', 'T') + (iso.includes('Z') || iso.includes('+') ? '' : 'Z'));
-  if (isNaN(d)) return iso.slice(0, 10);
+  const d = parseISODate(iso);
+  if (!d || isNaN(d)) return String(iso).slice(0, 10);
   return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 const HTTP_HINT = {
@@ -128,7 +135,10 @@ function applySiteInfo(s) {
   setText('authorBio', bio);
   setText('aboutName', state.authorName);
   setText('aboutBio', bio);
-  const avatar = (author.avatar || '').trim() || DEFAULT_AVATAR;
+  const avatarRaw = (author.avatar || '').trim() || DEFAULT_AVATAR;
+  // 静态托管（Cloudflare Pages）时，头像在后端 /media，必须换成 API 地址
+  const mediaMatch = avatarRaw.match(/^\/media\/(\d+)(?:[?#].*)?$/);
+  const avatar = mediaMatch ? mediaURL(mediaMatch[1]) : avatarRaw;
   ['authorAvatar', 'aboutAvatar'].forEach((id) => {
     const img = document.getElementById(id);
     if (!img) return;
@@ -211,6 +221,10 @@ async function loadPosts(page, options) {
   state.page = Math.max(1, Number(page) || 1);
   const key = state.page + '|' + state.q + '|' + state.tag;
   if (!opts.force && listCache.has(key)) {
+    // 命中缓存也要取消在飞的旧请求，否则晚到的旧结果会盖掉刚渲染的列表
+    if (postsAbort) { postsAbort.abort(); postsAbort = null; }
+    postsSeq++;
+    listStatus.textContent = '';
     renderList(listCache.get(key));
     return;
   }
@@ -299,6 +313,8 @@ async function openPost(slug) {
   postAbort = ctrl;
   showView(readerView);
   setActiveNav(null);
+  // 先撤掉上一篇的自定义 CSS / JS，避免加载失败或切换文章时残留在页面上
+  applyPostCustom('', '');
   window.scrollTo(0, 0);
   $('#readerTitle').textContent = '加载中…';
   $('#readerBody').innerHTML = '<div class="skeleton" style="height:240px;border-radius:16px"></div>';
@@ -332,7 +348,6 @@ async function openPost(slug) {
     renderReaderTags(p.tags || []);
     $('#readerBody').innerHTML = MyBlogMarkdown.renderMarkdown(p.content_md || '');
     applyPostCustom(p.post_css, p.post_js);
-    renderPostAd();
   } catch (e) {
     if (e && e.name === 'AbortError') return;
     $('#readerBody').innerHTML = `<div class="reader-error">${icon('alert', 'lg')}
@@ -371,17 +386,23 @@ function postJsSandbox() {
   const safeDocument = new Proxy(document, {
     get(t, k) {
       if (k === 'cookie') deny('cookie');
+      if (k === 'location') return safeLocation;
       if (k === 'defaultView') return safeWindow;
       return bind(t, Reflect.get(t, k));
     },
     set(t, k, v) {
       if (k === 'cookie') deny('cookie');
+      if (k === 'location') deny('页面跳转');
+      if (k === 'domain') deny('document.domain');
       return Reflect.set(t, k, v);
     },
   });
   const safeWindow = new Proxy(window, {
     get(t, k) {
       if (k === 'document') return safeDocument;
+      if (k === 'location') return safeLocation;
+      if (k === 'navigator') return safeNavigator;
+      if (k === 'window' || k === 'self' || k === 'top' || k === 'parent' || k === 'frames' || k === 'globalThis') return safeWindow;
       if (k === 'localStorage' || k === 'sessionStorage' || k === 'indexedDB' || k === 'caches') deny(k);
       if (k === 'fetch' || k === 'XMLHttpRequest' || k === 'WebSocket' || k === 'EventSource') deny(k);
       if (k === 'open' || k === 'eval' || k === 'Function') deny(k);
@@ -583,8 +604,16 @@ if (isMobileNav()) setDrawer(false);
 /* ---------- 导航按钮 ---------- */
 $('#navHome').addEventListener('click', () => {
   setDrawer(false);
+  // 首页按钮统一回到「无筛选 + 第一页」，否则从搜索结果 / 标签 / 文章页回来会保留旧条件
+  setTagState('');
+  state.q = '';
+  searchInput.value = '';
+  searchClear.style.display = 'none';
   if (location.hash && location.hash !== '#/') location.hash = '#/';
-  else { setTagState(''); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  else {
+    loadPosts(1);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 });
 $('#navSearch').addEventListener('click', () => {
   setDrawer(false);
@@ -618,10 +647,10 @@ searchInput.addEventListener('input', () => {
   searchClear.style.display = searchInput.value ? 'inline-flex' : 'none';
   state.searchTimer = setTimeout(() => {
     state.q = searchInput.value.trim();
-    // 搜索是全局的：正在看某个标签时输入关键词，先把标签清掉，避免结果莫名变少
-    if (state.tag) {
-      state.tag = '';
-      renderTagBar();
+    // 搜索是全局的：正在看某个标签或第 N 页时输入关键词，先把地址收敛回首页，
+    // 否则刷新后又会回到旧的筛选 / 页码
+    if (state.tag || (location.hash && location.hash !== '#/')) {
+      if (state.tag) { state.tag = ''; renderTagBar(); }
       try { history.replaceState(null, '', '#/'); } catch (e) { /* ignore */ }
     }
     loadPosts(1);
@@ -664,6 +693,23 @@ $('#backBtn').addEventListener('click', () => { location.hash = '#/'; });
 window.addEventListener('hashchange', route);
 
 /* ---------- 启动 ---------- */
+/* 归档 / 分享链接：/?post=slug 直接打开对应文章，再把地址收敛成正常 hash 路由 */
+function applyBootDeepLink() {
+  if (location.hash) return;
+  let slug = '';
+  // /post/<slug>：给搜索引擎和互联网档案馆一个不带 # 的干净地址
+  const pathMatch = location.pathname.match(/^\/post\/([^/]+)\/?$/);
+  if (pathMatch) slug = safeDecode(pathMatch[1]);
+  if (!slug) {
+    try { slug = new URLSearchParams(location.search).get('post') || ''; } catch (e) { slug = ''; }
+  }
+  slug = slug.trim();
+  if (!slug) return;
+  try {
+    history.replaceState(null, '', '/#/post/' + encodeURIComponent(slug));
+  } catch (e) { location.hash = '#/post/' + encodeURIComponent(slug); }
+}
+
 async function boot() {
   // 站点开了「入口验证」且还没验证过 → 先弹出 Turnstile，过了再加载内容
   try {
@@ -677,6 +723,7 @@ async function boot() {
   loadStats(true);
   loadTags();
   loadSiteMeta();
+  applyBootDeepLink();
   route();
   scheduleStats();
 }
@@ -712,7 +759,6 @@ if (siteBoot) {
   }
 }
 
-let adState = null;
 let adsScriptLoaded = false;
 
 function applyIcp(icp) {
@@ -753,37 +799,136 @@ function injectHtmlWithScripts(target, html) {
   target.hidden = !target.innerHTML.trim();
 }
 
-function renderPostAd() {
-  const slot = $('#adPostSlot');
-  if (!slot) return;
-  const html = (adState && adState.enabled) ? (adState.post || '') : '';
-  if (!html) { slot.hidden = true; slot.innerHTML = ''; return; }
-  if (!slot.dataset.filled) {
-    injectHtmlWithScripts(slot, html);
-    slot.dataset.filled = '1';
+/* ---------- 结构化广告（图片 / 纯文字，多条轮换） ---------- */
+const adTimers = { top: 0, post: 0 };
+
+function clearAdTimer(key) {
+  if (adTimers[key]) {
+    clearInterval(adTimers[key]);
+    adTimers[key] = 0;
   }
+}
+
+function safeAdLink(link) {
+  const v = String(link || '').trim();
+  return /^(https?:\/\/|\/(?!\/))/i.test(v) ? v : '';
+}
+
+function buildAdNode(item) {
+  const text = item && item.kind === 'text';
+  const href = safeAdLink(item && item.link);
+  const node = document.createElement(href ? 'a' : 'div');
+  node.className = 'ad-slide ' + (text ? 'ad-item-text' : 'ad-item-image');
+  if (href) {
+    node.href = href;
+    if (/^https?:/i.test(href)) {
+      node.target = '_blank';
+      node.rel = 'noopener noreferrer nofollow sponsored';
+    }
+  }
+  if (text) {
+    const span = document.createElement('span');
+    span.className = 'ad-copy';
+    span.textContent = item.text || '';
+    node.appendChild(span);
+  } else {
+    const img = document.createElement('img');
+    img.className = 'ad-img';
+    img.src = mediaURL(Number(item.media_id));
+    img.alt = item.alt || '广告';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    node.appendChild(img);
+  }
+  const tag = document.createElement('span');
+  tag.className = 'ad-tag';
+  tag.textContent = '广告';
+  node.appendChild(tag);
+  return node;
+}
+
+function renderAdSlot(slot, key, items, rotate) {
+  clearAdTimer(key);
+  slot.innerHTML = '';
+  if (!Array.isArray(items) || !items.length) {
+    slot.hidden = true;
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'ad-rotator';
+  let first = true;
+  items.forEach((item) => {
+    if (!item || (item.kind !== 'text' && !item.media_id)) return;
+    if (item.kind === 'text' && !String(item.text || '').trim()) return;
+    const node = buildAdNode(item);
+    node.classList.toggle('is-active', first);
+    node.setAttribute('aria-hidden', first ? 'false' : 'true');
+    first = false;
+    wrap.appendChild(node);
+  });
+  if (!wrap.children.length) {
+    slot.hidden = true;
+    return;
+  }
+  slot.appendChild(wrap);
   slot.hidden = false;
+  if (wrap.children.length < 2) return;
+  const ms = Math.max(3, Math.min(60, Number(rotate) || 6)) * 1000;
+  let index = 0;
+  adTimers[key] = setInterval(() => {
+    // 标签页在后台时不空转，回来继续轮换
+    if (document.hidden) return;
+    const nodes = wrap.children;
+    if (nodes.length < 2) return;
+    nodes[index].classList.remove('is-active');
+    nodes[index].setAttribute('aria-hidden', 'true');
+    index = (index + 1) % nodes.length;
+    nodes[index].classList.add('is-active');
+    nodes[index].setAttribute('aria-hidden', 'false');
+  }, ms);
 }
 
 function loadAdsScript(script) {
   if (!script || adsScriptLoaded) return;
   adsScriptLoaded = true;
   try {
-    injectHtmlWithScripts(document.body.appendChild(Object.assign(document.createElement('div'), { className: 'ads-script-host', hidden: true })), script);
+    const host = document.createElement('div');
+    host.className = 'ads-script-host';
+    host.hidden = true;
+    document.body.appendChild(host);
+    injectHtmlWithScripts(host, script);
   } catch (e) { /* 第三方脚本失败不影响阅读 */ }
 }
 
 function applyAds(ads) {
-  adState = ads || null;
+  const enabled = !!(ads && ads.enabled);
+  const homeItems = enabled && Array.isArray(ads.home_ads) ? ads.home_ads : [];
+  const postItems = enabled && Array.isArray(ads.post_ads) ? ads.post_ads : [];
+  const rotate = ads ? ads.rotate : 6;
+
   const top = $('#adTopSlot');
   if (top) {
-    if (ads && ads.enabled && ads.top) injectHtmlWithScripts(top, ads.top);
-    else { top.hidden = true; top.innerHTML = ''; }
+    if (homeItems.length) {
+      renderAdSlot(top, 'top', homeItems, rotate);
+    } else {
+      clearAdTimer('top');
+      if (enabled && ads.top) injectHtmlWithScripts(top, ads.top);
+      else { top.hidden = true; top.innerHTML = ''; }
+    }
   }
+
   const post = $('#adPostSlot');
-  if (post) post.dataset.filled = '';
-  renderPostAd();
-  const hasAds = !!(ads && ads.enabled && (ads.top || ads.post || ads.script));
+  if (post) {
+    if (postItems.length) {
+      renderAdSlot(post, 'post', postItems, rotate);
+    } else {
+      clearAdTimer('post');
+      if (enabled && ads.post) injectHtmlWithScripts(post, ads.post);
+      else { post.hidden = true; post.innerHTML = ''; }
+    }
+  }
+
+  const hasAds = enabled && (homeItems.length || postItems.length || ads.top || ads.post || ads.script);
   if (hasAds) loadAdsScript(ads.script);
   // 只有真的放了广告才检测拦截；否则开关开着也不会骚扰正常访客
   if (hasAds && ads.block_adblock) checkAdblock();

@@ -5,13 +5,11 @@ import asyncio
 import socket
 import ssl
 import time
-from dataclasses import asdict
-
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from . import common, frontend_export, site_config
+from . import archive_sync, common, frontend_export, site_config
 
 router = APIRouter()
 
@@ -306,3 +304,35 @@ async def frontend_zip(request: Request):
             "Cache-Control": "no-store",
         },
     )
+
+
+# ---------- 互联网档案馆 ----------
+@router.get("/archive/status")
+async def archive_status(request: Request):
+    common.require_cap(request, "settings")
+    s = common.get_settings_dict((
+        "archive_enabled", "archive_interval_hours", "archive_last_at", "archive_last_result",
+    ))
+    return {
+        "enabled": s["archive_enabled"] == "1",
+        "interval_hours": archive_sync.interval_hours(s["archive_interval_hours"]),
+        "last_at": s["archive_last_at"] or "",
+        "last_result": s["archive_last_result"] or "",
+        "target": archive_sync.public_base(),
+        "running": archive_sync.running(),
+    }
+
+
+@router.post("/archive/sync")
+async def archive_sync_now(request: Request):
+    """手动触发一次，后台执行；前端轮询 /archive/status 看结果。"""
+    common.require_cap(request, "settings")
+    if common.get_setting("maintenance_enabled", "0") == "1":
+        raise HTTPException(status_code=400, detail="维护模式开着，先关掉再同步，避免把维护页存进档案馆")
+    if archive_sync.running():
+        raise HTTPException(status_code=409, detail="上一次同步还没结束，稍等一会儿")
+    if not archive_sync.public_base():
+        raise HTTPException(status_code=400, detail="还没配置博客域名，暂时不能同步；配好域名后会自动使用新域名")
+    if not archive_sync.start_background():
+        raise HTTPException(status_code=409, detail="上一次同步还没结束，稍等一会儿")
+    return {"started": True}
