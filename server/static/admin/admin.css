@@ -791,3 +791,294 @@
   .ad-item-body { grid-template-columns: minmax(0, 1fr); }
   .ad-thumb { height: 120px; }
 }
+
+/* ============================================================
+   毛玻璃拟态 + 手机端防挤出（本轮）
+   ============================================================ */
+
+/* 1) 任何 grid / flex 容器里的卡片都必须能收缩。
+   否则 table.data 的 min-width:640px 会把 .card 撑到 640，
+   整个后台页面横向溢出，手机上看起来像“被挤到屏幕左边”。 */
+.admin-shell,
+.admin-main,
+.admin-content,
+.admin-page,
+.dash-grid,
+.settings-grid,
+.stat-grid,
+.editor-layout,
+.geo-layout,
+.panel,
+.card,
+.table-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+.dash-grid > *,
+.settings-grid > *,
+.editor-layout > *,
+.geo-layout > * {
+  min-width: 0;
+}
+.admin-content { overflow-x: clip; }
+.table-wrap { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
+table.data { max-width: none; }
+
+/* 2) 顶栏 / 侧栏：更有层次的玻璃 */
+.sidenav {
+  background:
+    linear-gradient(180deg, var(--glass-sheen), transparent 38%),
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--md-surface) 82%, transparent) 0%,
+      color-mix(in srgb, var(--md-surface-container-low) 70%, transparent) 100%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border-right: 1px solid var(--glass-border);
+  box-shadow: inset -1px 0 0 var(--glass-highlight), 10px 0 40px -36px rgba(16,24,40,.7);
+}
+@media (max-width: 1080px) {
+  .sidenav {
+    border-right: none;
+    padding-top: calc(14px + env(safe-area-inset-top));
+    box-shadow: 12px 0 50px -34px rgba(16,24,40,.65), inset -1px 0 0 var(--glass-highlight);
+  }
+  .admin-top {
+    height: calc(58px + env(safe-area-inset-top));
+    padding-top: env(safe-area-inset-top);
+  }
+  .nav-scrim.open { -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+}
+.admin-top {
+  min-width: 0;
+  background:
+    linear-gradient(180deg, var(--glass-sheen), transparent 72%),
+    color-mix(in srgb, var(--md-surface) 68%, transparent);
+}
+.admin-top .page-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-user,
+.search-inline {
+  background: color-mix(in srgb, var(--md-surface) 76%, transparent);
+  border: 1px solid var(--glass-border);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+  backdrop-filter: blur(12px) saturate(145%);
+}
+.search-inline:focus-within { border-color: var(--md-primary); }
+
+/* 3) 弹层也统一玻璃，避免白底方块盖在玻璃页面上 */
+.migrate-card,
+.picker-card {
+  background:
+    linear-gradient(180deg, var(--glass-sheen), transparent 42%),
+    linear-gradient(180deg, var(--glass-card-top), var(--glass-card-bottom));
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-highlight), var(--md-shadow-lg);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  backdrop-filter: blur(26px) saturate(160%);
+}
+.migrate-scrim,
+.picker-scrim { -webkit-backdrop-filter: blur(10px) saturate(120%); backdrop-filter: blur(10px) saturate(120%); }
+
+/* 4) 手机端：表单 / 表格 / 弹层 / 安全区 */
+@media (max-width: 640px) {
+  .admin-content { padding: 12px 10px calc(36px + env(safe-area-inset-bottom)); }
+  .admin-top { height: calc(58px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); }
+  .panel { padding: 14px; border-radius: 22px; }
+  .panel h2 { font-size: 14px; gap: 8px; }
+
+  /* 封禁表单：两个输入框 + 按钮各占一行，不再把卡片撑宽 */
+  .ban-toolbar { align-items: stretch; gap: 10px; }
+  .ban-toolbar .field { flex: 1 1 100% !important; min-width: 0 !important; width: 100%; }
+  .ban-toolbar .btn { width: 100%; justify-content: center; margin-bottom: 0 !important; }
+
+  .toolbar { gap: 8px; }
+  .toolbar .spacer { flex-basis: 100%; height: 0; }
+  .toolbar .chip {
+    max-width: 100%;
+    height: auto;
+    min-height: 32px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    white-space: normal;
+    text-align: left;
+    line-height: 1.5;
+  }
+
+  /* tab 横向滚动，不挤压标题 */
+  .tabs { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: none; padding: 10px 14px; font-size: 13px; }
+
+  /* 表格只在自身容器里横滑，不再撑页面 */
+  .table-wrap { border-radius: 14px; -webkit-overflow-scrolling: touch; }
+  table.data { min-width: 540px; font-size: 12.5px; }
+  table.data th, table.data td { padding: 10px 12px; }
+  table.data th { font-size: 10.5px; letter-spacing: .4px; }
+
+  .settings-grid { gap: 10px; }
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-card { padding: 14px; }
+  .stat-card .num { font-size: 21px; }
+  .stat-card .lbl { font-size: 11px; line-height: 1.5; }
+
+  /* iOS 聚焦时小于 16px 会自动放大页面，这里把可输入控件统一到 16px */
+  .field-box input,
+  .field-box textarea,
+  .field-box select,
+  .search-inline input,
+  .tag-editor input,
+  .ad-field input,
+  .ad-rotate-row input,
+  .reset-row select,
+  #siteCard select,
+  #postCss,
+  #postJs,
+  #frameCss,
+  #blockBulkText,
+  #aiPrompt,
+  .editor-pane textarea {
+    font-size: 16px;
+  }
+  .editor-pane textarea { line-height: 1.6; }
+  .editor-title-input { font-size: 20px; }
+
+  .btn-row { justify-content: stretch; }
+  .btn-row .btn,
+  .editor-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .cover-row { align-items: flex-start; }
+  .cover-preview { width: 100%; height: auto; aspect-ratio: 16 / 9; }
+  .xray-ports input { width: 100%; }
+  .seg { max-width: 100%; }
+  .seg-btn { padding-left: 12px; padding-right: 12px; }
+  .kv-row { align-items: flex-start; }
+  .kv-row b { text-align: right; word-break: break-word; }
+  .session-row { align-items: flex-start; flex-wrap: wrap; }
+  .session-row .btn { margin-left: auto; }
+
+  .dialog-scrim { padding: 12px; }
+  .dialog { padding: 20px; border-radius: 24px; max-height: calc(100dvh - 24px); }
+  .picker-scrim { padding: 12px; }
+  .picker-card { padding: 14px; border-radius: 20px; max-height: calc(100dvh - 24px); }
+  .migrate-scrim { padding: 14px; }
+  .migrate-card { padding: 20px; border-radius: 22px; max-height: calc(100dvh - 28px); overflow: auto; }
+
+  .snackbar {
+    bottom: calc(18px + env(safe-area-inset-bottom));
+    width: calc(100% - 24px);
+    max-width: none;
+    text-align: center;
+  }
+}
+
+/* 5) 窄屏下把「已封禁」表格变成卡片列表：不横向滚动也能看全 IP / 理由 / 时间 */
+@media (max-width: 640px) {
+  .table-cards-wrap { overflow: visible; border: 0; border-radius: 0; }
+  .table-cards { min-width: 0 !important; width: 100%; display: block; }
+  .table-cards thead { display: none; }
+  .table-cards tbody { display: grid; gap: 10px; }
+  table.table-cards tr {
+    display: block;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--md-surface-container-low) 78%, transparent);
+    border: 1px solid var(--glass-border);
+    box-shadow: inset 0 1px 0 var(--glass-highlight);
+  }
+  table.table-cards td {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: auto;
+    padding: 4px 0;
+    border: none;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    word-break: break-word;
+  }
+  .table-cards .post-title-cell { min-width: 0; }
+  .table-cards .post-title-cell b { white-space: normal; overflow-wrap: anywhere; }
+  .table-cards td[colspan] { display: block; text-align: center; }
+  .table-cards td[colspan]::before { display: none; }
+  table.table-cards td::before {
+    content: attr(data-label);
+    flex: 0 0 68px;
+    padding-top: 1px;
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--md-on-surface-variant);
+  }
+  .table-cards .reason-cell { max-width: none; }
+  table.table-cards td[data-label="操作"] { padding-top: 8px; }
+  .table-cards .empty-row { padding: 0; background: transparent; border: none; box-shadow: none; }
+  .table-cards .empty-row td { display: block; text-align: center; }
+  .table-cards .empty-row td::before { display: none; }
+  #blockBulkText { font-size: 16px !important; }
+}
+
+/* 6) 访客日志：窄屏改成紧凑卡片，时间/IP/路径/风险/操作都能直接看到 */
+@media (max-width: 640px) {
+  #ipTabVisits .table-wrap { overflow: visible; border: 0; border-radius: 0; }
+  #ipTabVisits table.data { min-width: 0; width: 100%; display: block; }
+  #ipTabVisits thead { display: none; }
+  #ipTabVisits tbody { display: grid; gap: 10px; }
+  #ipTabVisits tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--md-surface-container-low) 78%, transparent);
+    border: 1px solid var(--glass-border);
+    box-shadow: inset 0 1px 0 var(--glass-highlight);
+  }
+  #ipTabVisits tbody td {
+    display: block;
+    width: auto;
+    padding: 0;
+    border: none;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  #ipTabVisits tbody td:nth-child(1) { grid-column: 1; font-size: 11px; color: var(--md-on-surface-variant); }
+  #ipTabVisits tbody td:nth-child(2) { grid-column: 1; font-size: 12px; }
+  #ipTabVisits tbody td:nth-child(3) { grid-column: 2; grid-row: 1; justify-self: end; }
+  #ipTabVisits tbody td:nth-child(4) { grid-column: 1 / -1; font-size: 12.5px; overflow-wrap: anywhere; }
+  #ipTabVisits tbody td:nth-child(5) { grid-column: 1; align-self: center; }
+  #ipTabVisits tbody td:nth-child(6) { grid-column: 2; justify-self: end; }
+  #ipTabVisits tbody .reason-cell { max-width: none; }
+  #ipTabVisits tbody td[colspan] { grid-column: 1 / -1; display: block; text-align: center; color: var(--md-on-surface-variant); }
+  #ipTabVisits tbody td[colspan]::before { display: none; }
+}
+
+/* 7) 账号表格：手机端卡片化（顶部保留“全选”） */
+.accounts-mobile-tools {
+  display: none;
+  align-items: center;
+  margin: 0 0 10px;
+}
+@media (max-width: 640px) {
+  .accounts-mobile-tools { display: flex; }
+  #accountsTbody tr { position: relative; padding-right: 44px; }
+  table.table-cards #accountsTbody td.select-cell {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    display: block;
+    padding: 0;
+  }
+  table.table-cards #accountsTbody td.select-cell::before { display: none; }
+  table.table-cards #accountsTbody td[data-label="角色"] { align-items: center; }
+  #accountsTbody .role-select {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+}

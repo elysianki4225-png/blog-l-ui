@@ -195,8 +195,8 @@
           <div class="spacer"></div>
           <button class="btn btn-filled" id="newPostBtn" data-needs-cap="content"><span data-icon="plus"></span>写新文章</button>
         </div>
-        <div class="table-wrap">
-          <table class="data">
+        <div class="table-wrap table-cards-wrap">
+          <table class="data table-cards">
             <thead><tr><th>标题</th><th>状态</th><th>阅读</th><th>更新时间</th><th style="width:170px">操作</th></tr></thead>
             <tbody id="postsTbody"></tbody>
           </table>
@@ -417,8 +417,8 @@
             </div>
             <div class="card panel">
               <h2><span data-icon="shieldOff" data-icon-class="sm"></span>已封禁列表 <small id="blocksCount">0 条</small></h2>
-              <div class="table-wrap">
-                <table class="data">
+              <div class="table-wrap table-cards-wrap">
+                <table class="data table-cards">
                   <thead><tr><th>IP / CIDR</th><th>理由</th><th>时间 (UTC)</th><th style="width:90px">操作</th></tr></thead>
                   <tbody id="blocksTbody"></tbody>
                 </table>
@@ -447,8 +447,11 @@
           <button class="btn btn-tonal btn-sm" id="bulkApplyBtn"><span data-icon="check" data-icon-class="sm"></span>执行</button>
           <button class="btn btn-text btn-sm" id="bulkClearBtn">取消选择</button>
         </div>
-        <div class="table-wrap">
-          <table class="data">
+        <div class="accounts-mobile-tools mobile-only">
+          <label class="check"><input type="checkbox" id="accountsSelectAllMobile"> 全选当前列表</label>
+        </div>
+        <div class="table-wrap table-cards-wrap">
+          <table class="data table-cards">
             <thead><tr><th style="width:48px"><input type="checkbox" id="accountsSelectAll" aria-label="全选"></th><th>用户名</th><th>角色</th><th>状态</th><th>创建时间</th><th style="width:140px">操作</th></tr></thead>
             <tbody id="accountsTbody"></tbody>
           </table>

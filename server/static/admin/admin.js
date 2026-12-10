@@ -453,16 +453,16 @@ async function loadPosts(reset) {
 function renderPostsTable(items) {
   const tbody = $('#postsTbody');
   if (!items.length) {
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:36px;color:var(--md-on-surface-variant)">${postsState.q ? '没有匹配的文章' : '还没有文章，点击右上角「写新文章」开始'}</td></tr>`;
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="5" style="text-align:center;padding:36px;color:var(--md-on-surface-variant)">${postsState.q ? '没有匹配的文章' : '还没有文章，点击右上角「写新文章」开始'}</td></tr>`;
     return;
   }
   tbody.innerHTML = items.map(p => `
     <tr data-id="${p.id}">
-      <td><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div>${(p.tags && p.tags.length) ? `<div class="post-tag-row">${p.tags.slice(0, 3).map((t) => `<span class="post-tag">#${esc(t)}</span>`).join('')}${p.tags.length > 3 ? `<span class="post-tag">+${p.tags.length - 3}</span>` : ''}</div>` : ''}</div></div></td>
-      <td>${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
-      <td>${fmtNum(p.view_count)}</td>
-      <td>${esc(fmtDateTime(p.updated_at))}</td>
-      <td>
+      <td data-label="标题"><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div>${(p.tags && p.tags.length) ? `<div class="post-tag-row">${p.tags.slice(0, 3).map((t) => `<span class="post-tag">#${esc(t)}</span>`).join('')}${p.tags.length > 3 ? `<span class="post-tag">+${p.tags.length - 3}</span>` : ''}</div>` : ''}</div></div></td>
+      <td data-label="状态">${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
+      <td data-label="阅读">${fmtNum(p.view_count)}</td>
+      <td data-label="更新时间">${esc(fmtDateTime(p.updated_at))}</td>
+      <td data-label="操作">
         <button class="icon-btn small needs-content" data-action="edit" title="编辑" aria-label="编辑">${icon('edit', 'sm')}</button>
         <button class="icon-btn small needs-content" data-action="toggle" title="${p.status === 'published' ? '转为草稿' : '发布'}" aria-label="${p.status === 'published' ? '转为草稿' : '发布'}">${icon(p.status === 'published' ? 'archive' : 'send', 'sm')}</button>
         <button class="icon-btn small danger needs-content" data-action="delete" title="删除" aria-label="删除">${icon('trash', 'sm')}</button>
@@ -1054,12 +1054,12 @@ async function loadBlocks() {
     $('#blocksCount').textContent = `${d.total} 条`;
     const tbody = $('#blocksTbody');
     if (!d.items.length) {
-      tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;padding:28px;color:var(--md-on-surface-variant)">暂无封禁记录</td></tr>';
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="4" style="text-align:center;padding:28px;color:var(--md-on-surface-variant)">暂无封禁记录</td></tr>';
       return;
     }
     tbody.innerHTML = d.items.map(b => `
-      <tr><td class="mono">${esc(b.cidr)}</td><td class="reason-cell" title="${esc(b.reason)}">${esc(b.reason || '–')}</td><td class="mono">${esc(String(b.created_at).replace('T', ' ').slice(0, 16))}</td>
-      <td><button class="btn btn-text btn-sm" data-unban="${b.id}">解封</button></td></tr>`).join('');
+      <tr><td class="mono" data-label="IP / CIDR">${esc(b.cidr)}</td><td class="reason-cell" data-label="理由" title="${esc(b.reason)}">${esc(b.reason || '–')}</td><td class="mono" data-label="封禁时间">${esc(String(b.created_at).replace('T', ' ').slice(0, 16))}</td>
+      <td data-label="操作"><button class="btn btn-text btn-sm" data-unban="${b.id}">解封</button></td></tr>`).join('');
   } catch (e) { snack(e.message); }
 }
 $('#blockAddBtn').addEventListener('click', async () => {
@@ -1104,23 +1104,25 @@ async function loadAccounts() {
     $('#accountsCount').textContent = String(d.items.length);
     $('#accountsTbody').innerHTML = d.items.map(u => `
       <tr>
-        <td><input type="checkbox" class="js-row-check" value="${u.id}" aria-label="选择 ${esc(u.username)}"></td>
-        <td><b>${esc(u.username)}</b></td>
-        <td><select class="role-select ${u.role === 'admin' ? 'admin' : ''}" data-acc="role" data-id="${u.id}" aria-label="${esc(u.username)} 的角色">
+        <td class="select-cell"><input type="checkbox" class="js-row-check" value="${u.id}" aria-label="选择 ${esc(u.username)}"></td>
+        <td data-label="用户名"><b>${esc(u.username)}</b></td>
+        <td data-label="角色"><select class="role-select ${u.role === 'admin' ? 'admin' : ''}" data-acc="role" data-id="${u.id}" aria-label="${esc(u.username)} 的角色">
           <option value="admin"${u.role === 'admin' ? ' selected' : ''}>管理员（全部权限）</option>
           <option value="manager"${u.role === 'manager' ? ' selected' : ''}>副管理员（不管账号）</option>
           <option value="editor"${u.role === 'editor' ? ' selected' : ''}>编辑（只管内容）</option>
           <option value="viewer"${u.role === 'viewer' ? ' selected' : ''}>只读</option>
         </select></td>
-        <td><span class="status-dot ${u.disabled ? 'off' : ''}">${u.disabled ? '已禁用' : '正常'}</span></td>
-        <td class="mono">${esc(String(u.created_at).replace('T', ' ').slice(0, 16))}</td>
-        <td>
+        <td data-label="状态"><span class="status-dot ${u.disabled ? 'off' : ''}">${u.disabled ? '已禁用' : '正常'}</span></td>
+        <td class="mono" data-label="创建时间">${esc(String(u.created_at).replace('T', ' ').slice(0, 16))}</td>
+        <td data-label="操作">
           <button class="icon-btn small" data-acc="toggle-disable" data-id="${u.id}" data-disabled="${u.disabled ? 1 : 0}" title="${u.disabled ? '启用' : '禁用'}">${icon(u.disabled ? 'checkCircle' : 'ban', 'sm')}</button>
           <button class="icon-btn small" data-acc="reset" data-id="${u.id}" title="重置密码（自动生成）">${icon('key', 'sm')}</button>
           <button class="icon-btn small danger" data-acc="delete" data-id="${u.id}" title="删除">${icon('trash', 'sm')}</button>
         </td>
       </tr>`).join('');
     $('#accountsSelectAll').checked = false;
+    const allMobile = $('#accountsSelectAllMobile');
+    if (allMobile) allMobile.checked = false;
   } catch (e) { snack(e.message); }
 }
 function updateBulkBar() {
@@ -1141,20 +1143,33 @@ $('#accountsTbody').addEventListener('change', async (e) => {
   if (!box) return;
   const id = Number(box.value);
   if (box.checked) selectedAccounts.add(id); else selectedAccounts.delete(id);
+  const boxes = $$('.js-row-check');
+  const allOn = boxes.length > 0 && boxes.every(b => b.checked);
+  $('#accountsSelectAll').checked = allOn;
+  const mobileAll = $('#accountsSelectAllMobile');
+  if (mobileAll) mobileAll.checked = allOn;
   updateBulkBar();
 });
-$('#accountsSelectAll').addEventListener('change', (e) => {
+function setAllAccountChecks(checked) {
   $$('.js-row-check').forEach(box => {
-    box.checked = e.target.checked;
+    box.checked = checked;
     const id = Number(box.value);
-    if (e.target.checked) selectedAccounts.add(id); else selectedAccounts.delete(id);
+    if (checked) selectedAccounts.add(id); else selectedAccounts.delete(id);
   });
+  $('#accountsSelectAll').checked = checked;
+  const mobileAll = $('#accountsSelectAllMobile');
+  if (mobileAll) mobileAll.checked = checked;
   updateBulkBar();
-});
+}
+$('#accountsSelectAll').addEventListener('change', (e) => setAllAccountChecks(e.target.checked));
+const accountsSelectAllMobile = $('#accountsSelectAllMobile');
+if (accountsSelectAllMobile) accountsSelectAllMobile.addEventListener('change', (e) => setAllAccountChecks(e.target.checked));
 $('#bulkClearBtn').addEventListener('click', () => {
   selectedAccounts.clear();
   $$('.js-row-check').forEach(b => { b.checked = false; });
   $('#accountsSelectAll').checked = false;
+  const mobileAll = $('#accountsSelectAllMobile');
+  if (mobileAll) mobileAll.checked = false;
   updateBulkBar();
 });
 $('#bulkApplyBtn').addEventListener('click', async () => {
