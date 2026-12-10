@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFil
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import ads, common, cors, db, security, turnstile
+from . import ads, archive_sync, common, cors, db, security, site_guard, turnstile
 from .config import CONFIG, DEV_MODE
 from .telegram import TelegramClient, TelegramError
 
@@ -258,8 +258,8 @@ async def dashboard(request: Request):
                            " (SELECT COUNT(*) FROM posts WHERE status='draft') AS drafts,"
                            " (SELECT COUNT(*) FROM media) AS media_count,"
                            " (SELECT COALESCE(SUM(size),0) FROM media) AS media_bytes,"
-                           " (SELECT COUNT(*) FROM visit_log WHERE malicious=1) AS malicious_48h,"
-                           " (SELECT COUNT(*) FROM visit_log) AS visits_48h,"
+                           " (SELECT COUNT(*) FROM visit_log WHERE malicious=1) AS malicious_recent,"
+                           " (SELECT COUNT(*) FROM visit_log) AS visits_recent,"
                            " (SELECT COUNT(*) FROM ip_blocks) AS blocked"
                            ).fetchone()
         chart_rows = conn.execute(
@@ -277,14 +277,16 @@ async def dashboard(request: Request):
         "drafts": row["drafts"],
         "media_count": row["media_count"],
         "media_bytes": row["media_bytes"],
-        "malicious_48h": row["malicious_48h"],
-        "visits_48h": row["visits_48h"],
+        "malicious_recent": row["malicious_recent"],
+        "visits_recent": row["visits_recent"],
         "blocked": row["blocked"],
         "total_visits": int(total["value"]) if total else 0,
         "today_visits": int(today_row["visits"]) if today_row else 0,
         "chart": days,
         "telegram_configured": bool(tg["tg_bot_token"] and tg["tg_chat_id"]),
         "proxy_cache_mb": tg["proxy_cache_mb"] or "64",
+        "retention_hours": site_guard.log_retention_hours(),
+        "maintenance_enabled": common.get_setting("maintenance_enabled", "0") == "1",
     }
 
 
@@ -366,6 +368,13 @@ class SettingsPayload(BaseModel):
     ads_post: Optional[list] = None        # 文章页结构化广告
     ads_rotate_seconds: Optional[int] = None
     adblock_block: Optional[bool] = None   # 检测到广告拦截器时阻止阅读
+    # ---- 站点防护 / 归档 / 维护 ----
+    antiscrape_enabled: Optional[bool] = None
+    archive_enabled: Optional[bool] = None
+    archive_interval_hours: Optional[int] = None
+    log_retention_hours: Optional[int] = None
+    maintenance_enabled: Optional[bool] = None
+    maintenance_message: Optional[str] = None
     # ---- 跨域（CORS）----
     cors_enabled: Optional[bool] = None
     cors_mode: Optional[str] = None        # whitelist | blacklist
@@ -388,6 +397,9 @@ async def get_settings(request: Request):
         "icp_enabled", "icp_number",
         "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
         "ads_home", "ads_post", "ads_rotate_seconds",
+        "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
+        "archive_last_at", "archive_last_result", "archive_last_target",
+        "log_retention_hours", "maintenance_enabled", "maintenance_message",
         "cors_enabled", "cors_mode", "cors_origins",
     ])
     return {
@@ -428,6 +440,16 @@ async def get_settings(request: Request):
         "ads_post": ads.load_stored(s["ads_post"]),
         "ads_rotate_seconds": ads.rotate_seconds(s["ads_rotate_seconds"] or ads.DEFAULT_ROTATE),
         "adblock_block": s["adblock_block"] == "1",
+        "antiscrape_enabled": (s["antiscrape_enabled"] or "1") == "1",
+        "archive_enabled": s["archive_enabled"] == "1",
+        "archive_interval_hours": archive_sync.interval_hours(s["archive_interval_hours"]),
+        "archive_last_at": s["archive_last_at"] or "",
+        "archive_last_result": s["archive_last_result"] or "",
+        "archive_target": archive_sync.public_base(),
+        "archive_running": archive_sync.running(),
+        "log_retention_hours": site_guard.log_retention_hours(),
+        "maintenance_enabled": s["maintenance_enabled"] == "1",
+        "maintenance_message": s["maintenance_message"] or site_guard.DEFAULT_MAINTENANCE_TEXT,
         "cors_enabled": s["cors_enabled"] == "1",
         "cors_mode": s["cors_mode"] or "whitelist",
         "cors_origins": s["cors_origins"] or "",
@@ -553,6 +575,31 @@ async def put_settings(payload: SettingsPayload, request: Request):
         common.set_setting(key, ads.serialize(items))
     if payload.ads_rotate_seconds is not None:
         common.set_setting("ads_rotate_seconds", str(ads.rotate_seconds(payload.ads_rotate_seconds)))
+    # ---- 防扒站 / 归档 / 日志保留 / 维护模式 ----
+    guard_changed = False
+    if payload.antiscrape_enabled is not None:
+        common.set_setting("antiscrape_enabled", "1" if payload.antiscrape_enabled else "0")
+        guard_changed = True
+    if payload.archive_enabled is not None:
+        common.set_setting("archive_enabled", "1" if payload.archive_enabled else "0")
+    if payload.archive_interval_hours is not None:
+        common.set_setting("archive_interval_hours", str(archive_sync.interval_hours(payload.archive_interval_hours)))
+    if payload.log_retention_hours is not None:
+        hours = min(site_guard.MAX_LOG_RETENTION_HOURS, max(1, int(payload.log_retention_hours)))
+        common.set_setting("log_retention_hours", str(hours))
+        try:
+            db.prune_visit_log(hours=hours)
+        except Exception:
+            pass
+    if payload.maintenance_enabled is not None:
+        common.set_setting("maintenance_enabled", "1" if payload.maintenance_enabled else "0")
+        guard_changed = True
+    if payload.maintenance_message is not None:
+        message = payload.maintenance_message.strip()[:300]
+        common.set_setting("maintenance_message", message or site_guard.DEFAULT_MAINTENANCE_TEXT)
+        guard_changed = True
+    if guard_changed:
+        site_guard.invalidate_cache()
     for field, key, label in (
         ("ads_slot_top", "ads_slot_top", "列表广告代码"),
         ("ads_slot_post", "ads_slot_post", "文章广告代码"),
@@ -633,6 +680,8 @@ def build_backup_payload() -> bytes:
         "risk_scan_block", "risk_preview_block",
         "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
         "ads_home", "ads_post", "ads_rotate_seconds",
+        "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
+        "log_retention_hours", "maintenance_enabled", "maintenance_message",
     ]
     settings = common.get_settings_dict(safe_settings)
     with db.connect() as conn:
@@ -838,6 +887,8 @@ SETTINGS_EXPORT_KEYS = [
     "icp_enabled", "icp_number",
     "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
     "ads_home", "ads_post", "ads_rotate_seconds",
+    "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
+    "log_retention_hours", "maintenance_enabled", "maintenance_message",
     "cors_enabled", "cors_mode", "cors_origins",
     "xray_download_url", "xray_autostart",
 ]
@@ -845,6 +896,7 @@ _SETTINGS_SWITCHES = {
     "auto_backup", "auto_block", "turnstile_enabled", "turnstile_login",
     "turnstile_blog_gate", "turnstile_api_guard", "risk_scan_block", "risk_preview_block",
     "xray_autostart", "icp_enabled", "ads_enabled", "adblock_block", "cors_enabled",
+    "antiscrape_enabled", "archive_enabled", "maintenance_enabled",
 }
 
 
@@ -880,6 +932,16 @@ def _sanitize_setting(key: str, value) -> str:
         return ads.serialize(items)
     if key == "ads_rotate_seconds":
         return str(ads.rotate_seconds(raw))
+    if key == "archive_interval_hours":
+        return str(archive_sync.interval_hours(raw))
+    if key == "log_retention_hours":
+        try:
+            n = int(raw or site_guard.DEFAULT_LOG_RETENTION_HOURS)
+        except (TypeError, ValueError):
+            n = site_guard.DEFAULT_LOG_RETENTION_HOURS
+        return str(min(site_guard.MAX_LOG_RETENTION_HOURS, max(1, n)))
+    if key == "maintenance_message":
+        return raw[:300] or site_guard.DEFAULT_MAINTENANCE_TEXT
     raw = raw[:4000]
     if key in _SETTINGS_SWITCHES:
         return "1" if raw in ("1", "true", "yes", "on") or value is True else "0"

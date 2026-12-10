@@ -150,7 +150,7 @@
         <div class="stat-grid stagger">
           <div class="card stat-card"><div class="si"><span data-icon="fileText"></span></div><div class="num" id="stPublished">–</div><div class="lbl">已发布文章（草稿 <span id="stDrafts">0</span>）</div></div>
           <div class="card stat-card"><div class="si"><span data-icon="eye"></span></div><div class="num" id="stTotalVisits">–</div><div class="lbl">总访问量（今日 +<span id="stTodayVisits">0</span>）</div></div>
-          <div class="card stat-card"><div class="si"><span data-icon="shield"></span></div><div class="num" id="stMalicious">–</div><div class="lbl">48h 恶意请求（已封禁 <span id="stBlocked">0</span>）</div></div>
+          <div class="card stat-card"><div class="si"><span data-icon="shield"></span></div><div class="num" id="stMalicious">–</div><div class="lbl"><span id="stMaliciousLbl">近期恶意请求</span>（已封禁 <span id="stBlocked">0</span>）</div></div>
           <div class="card stat-card"><div class="si"><span data-icon="database"></span></div><div class="num" id="stMedia">–</div><div class="lbl">媒体文件数</div></div>
         </div>
 
@@ -172,9 +172,12 @@
               <div class="kv-row"><span>代理缓存上限</span><b id="kvCache">–</b></div>
               <div class="kv-row"><span>全文搜索引擎</span><b id="kvFts">–</b></div>
               <div class="kv-row"><span>媒体占用</span><b id="kvMediaSize">–</b></div>
-              <div class="kv-row"><span>48h 请求总量</span><b id="kv48h">–</b></div>
+              <div class="kv-row"><span id="kvVisitsLbl">近期请求总量</span><b id="kvVisits">–</b></div>
             </div>
-            <div style="margin-top:14px"><button class="btn btn-tonal btn-sm" id="gotoSettingsBtn"><span data-icon="settings" data-icon-class="sm"></span>配置 Telegram 存储</button></div>
+            <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-tonal btn-sm" id="gotoSettingsBtn"><span data-icon="settings" data-icon-class="sm"></span>配置 Telegram 存储</button>
+              <button class="btn btn-outlined btn-sm" id="quickMaintenanceBtn" data-needs-cap="site">开启维护模式</button>
+            </div>
           </div>
         </div>
       </section>
@@ -333,7 +336,7 @@
       <!-- ========== 访问与 IP ========== -->
       <section class="admin-page" data-page="ip" aria-label="访问与 IP 管理">
         <div class="tabs" role="tablist">
-          <button class="tab active" role="tab" data-ip-tab="visits">访客日志 · 48h</button>
+          <button class="tab active" role="tab" data-ip-tab="visits">访客日志</button>
           <button class="tab" role="tab" data-ip-tab="blocks">IP 封禁管理</button>
           <button class="tab" role="tab" data-ip-tab="geo">国家地图</button>
         </div>
@@ -382,7 +385,7 @@
             <aside class="card panel geo-side">
               <h2><span data-icon="chart" data-icon-class="sm"></span>访问最多的国家 / 地区</h2>
               <div id="geoRank"></div>
-              <p class="geo-note">口径：全站累计请求（不含后台自身、不含静态资源；随日志 48h 保留期独立存储，不会被清掉）。同一 IP 只出境识别一次。</p>
+              <p class="geo-note">口径：全站累计请求（不含后台自身、不含静态资源；按国家累计，不随访客日志清理）。同一 IP 只出境识别一次。</p>
             </aside>
           </div>
         </div>
@@ -907,6 +910,76 @@
                 </ul>
               </div>
             </details>
+          </div>
+
+          <div class="card panel" data-pane="site" id="siteGuardCard">
+            <h2><span data-icon="shield" data-icon-class="sm"></span>防扒站与互联网档案馆</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
+              防扒站会挡住常见的下载 / 镜像工具和站外盗链，Google、Bing、百度等搜索引擎与互联网档案馆正常放行。网页必须下载到浏览器才能显示，所以这项功能只能提高扒站成本，不能保证源码绝对看不到。
+            </p>
+            <div class="setting-row">
+              <div class="lbl"><b>开启防扒站</b><span>挡 curl / wget / HTTrack / 爬虫框架等批量抓取，以及别的站点盗链 CSS、JS</span></div>
+              <label class="switch"><input type="checkbox" id="antiscrapeEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+
+            <div class="field" style="margin-top:14px">
+              <label for="logRetentionHours">访客日志保留</label>
+              <div class="field-box" style="display:flex;align-items:center;gap:10px">
+                <input id="logRetentionHours" type="number" min="1" max="8760" step="1" inputmode="numeric" style="width:120px">
+                <span class="field-hint" style="margin:0">小时（默认 48；1 小时到 365 天）</span>
+              </div>
+              <span class="field-hint">改小后下一次清理就会删掉更早的明细；聚合的每日访问量不受影响。</span>
+            </div>
+
+            <div class="ad-editor-section">
+              <div class="setting-row" style="padding-top:0">
+                <div class="lbl"><b>定时同步到互联网档案馆</b><span>按间隔把首页和最近两篇文章提交给 Wayback Machine</span></div>
+                <label class="switch"><input type="checkbox" id="archiveEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+              </div>
+              <div class="field" style="margin-top:10px">
+                <label for="archiveIntervalHours">同步间隔</label>
+                <div class="field-box" style="display:flex;align-items:center;gap:10px">
+                  <input id="archiveIntervalHours" type="number" min="1" max="720" step="1" inputmode="numeric" style="width:120px">
+                  <span class="field-hint" style="margin:0">小时一次（1–720）</span>
+                </div>
+              </div>
+              <div class="kv-list" style="margin-top:10px">
+                <div class="kv-row"><span>同步地址</span><b class="mono" id="archiveTarget">读取中…</b></div>
+                <div class="kv-row"><span>上次同步</span><b id="archiveLast">–</b></div>
+              </div>
+              <p class="field-hint" style="margin:6px 0 0">改过博客域名或端口会自动使用新地址，不用重新保存这一项。</p>
+              <p class="field-hint" id="archiveLastResult" style="margin:6px 0 0"></p>
+              <div class="editor-actions" style="margin-top:10px">
+                <button class="btn btn-outlined btn-sm" id="archiveSyncBtn" type="button"><span data-icon="upload" data-icon-class="sm"></span>立即同步</button>
+                <button class="btn btn-text btn-sm" id="archiveRefreshBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>刷新状态</button>
+                <span class="field-hint" id="archiveHint" style="margin:0"></span>
+              </div>
+            </div>
+
+            <div class="editor-actions" style="margin-top:14px">
+              <button class="btn btn-filled" id="siteGuardSaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存防护设置</button>
+              <span class="field-hint" id="siteGuardHint" style="margin:0"></span>
+            </div>
+          </div>
+
+          <div class="card panel" data-pane="site" id="maintenanceCard">
+            <h2><span data-icon="alert" data-icon-class="sm"></span>维护模式（熔断）</h2>
+            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
+              站点出问题时打开，博客域名下的所有页面和接口都会返回 503，访客只看到维护提示。管理域名、<code class="mono">/admin</code> 和 <code class="mono">/api/admin</code> 仍然可用，方便你随时关掉。
+            </p>
+            <div class="setting-row">
+              <div class="lbl"><b>打开维护模式</b><span>搜索引擎和互联网档案馆也会看到维护页；恢复后它们会重新抓取</span></div>
+              <label class="switch"><input type="checkbox" id="maintenanceEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="field" style="margin-top:12px">
+              <label for="maintenanceMessage">维护提示</label>
+              <div class="field-box"><textarea id="maintenanceMessage" rows="3" maxlength="300" placeholder="站点正在维护，请稍后再来。"></textarea></div>
+              <span class="field-hint">最多 300 字；留空会使用默认提示。</span>
+            </div>
+            <div class="editor-actions" style="margin-top:12px">
+              <button class="btn btn-filled" id="maintenanceSaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存维护设置</button>
+              <span class="field-hint" id="maintenanceHint" style="margin:0"></span>
+            </div>
           </div>
 
           <div class="card panel" data-pane="security" id="tsCard">

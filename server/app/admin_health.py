@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Request
 
-from . import ads, common, cors, db, site_config
+from . import ads, archive_sync, common, cors, db, site_config, site_guard
 from .config import DATA_DIR
 
 router = APIRouter()
@@ -54,6 +54,8 @@ def build_health() -> dict:
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_site_key",
         "turnstile_secret", "turnstile_api_guard", "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script",
         "ads_home", "ads_post", "ads_rotate_seconds",
+        "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
+        "log_retention_hours", "maintenance_enabled", "maintenance_message",
         "adblock_block", "icp_enabled", "icp_number", "media_storage", "tg_bot_token",
         "tg_chat_id", "auto_backup", "cors_enabled", "cors_mode", "cors_origins",
     ])
@@ -99,6 +101,16 @@ def build_health() -> dict:
         add("info", "阻止广告拦截器不会生效", "广告总开关是关的，这项设置在广告打开后才有意义。", "ads")
     if s["icp_enabled"] == "1" and not s["icp_number"]:
         add("warn", "备案开关开着但没有备案号", "填上备案号后页脚才会显示；没填时前台不会出现备案信息。", "ads")
+    if s["maintenance_enabled"] == "1":
+        add("warn", "维护模式开着", "现在所有访客（包括搜索引擎和互联网档案馆）看到的是维护页；处理完记得关掉。", "site")
+    if s["archive_enabled"] == "1" and not archive_sync.public_base():
+        add("info", "互联网档案馆同步开着，但还没配置博客域名", "配好博客域名后会用新域名自动同步，不用重新保存这一项。", "site")
+    try:
+        retain = int(s["log_retention_hours"] or site_guard.DEFAULT_LOG_RETENTION_HOURS)
+    except (TypeError, ValueError):
+        retain = site_guard.DEFAULT_LOG_RETENTION_HOURS
+    if retain > 24 * 90:
+        add("info", "访客日志保留时间较长", f"当前保留 {retain} 小时，日志表会一直变大；小磁盘建议 48–720 小时。", "ip")
 
     tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
     storage = (s["media_storage"] or "auto").lower()

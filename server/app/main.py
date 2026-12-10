@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, common, cors, db, frontend_export, geo, public, security, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, common, cors, db, frontend_export, geo, public, security, site_guard, turnstile, xray
 from .config import CONFIG, CONFIG_FILE, DATA_DIR, DEV_MODE
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -241,7 +241,7 @@ class CacheControlMiddleware:
 
 
 class VisitGuardMiddleware:
-    """纯 ASGI 中间件：IP 封禁拦截 + 访客日志（仅博客域名），含恶意评分与 48h 留存。
+    """纯 ASGI 中间件：IP 封禁拦截 + 访客日志（仅博客域名），含恶意评分；留存时长由后台设置。
     不依赖 BaseHTTPMiddleware，内存占用低、无响应体缓冲。"""
 
     EXCLUDED = ("/api", "/media", "/static", "/favicon", "/robots", "/healthz")
@@ -328,7 +328,7 @@ class VisitGuardMiddleware:
             pass  # 日志失败绝不影响博客可用性
 
 
-async def _send_json(send, status: int, payload: dict) -> None:
+async def _send_json(send, status: int, payload: dict, extra_headers=()) -> None:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     await send({
         "type": "http.response.start",
@@ -337,6 +337,7 @@ async def _send_json(send, status: int, payload: dict) -> None:
             (b"content-type", b"application/json; charset=utf-8"),
             (b"content-length", str(len(body)).encode()),
             (b"cache-control", b"no-store"),
+            *extra_headers,
         ],
     })
     await send({"type": "http.response.body", "body": body})
@@ -372,8 +373,23 @@ def _risk_settings() -> dict:
     return cfg
 
 
+_block_log_at: dict[str, float] = {}
+
+
 def _log_blocked(ip: str, headers: dict, path: str, reason: str) -> None:
-    """被封的请求也写一条访客日志，方便在后台看见「为什么拦」。失败不影响响应。"""
+    """被封的请求也写一条访客日志，方便在后台看见「为什么拦」。失败不影响响应。
+
+    静态资源和媒体不记，避免盗链或扫描把日志表刷爆；同一 IP 最多 5 秒记一条。
+    """
+    if path.startswith(("/static/", "/media/")):
+        return
+    now = time.time()
+    last = _block_log_at.get(ip)
+    if last and now - last < 5:
+        return
+    if len(_block_log_at) > 5000:
+        _block_log_at.clear()
+    _block_log_at[ip] = now
     try:
         now = security.iso_now()
         with db.connect() as conn:
@@ -386,6 +402,105 @@ def _log_blocked(ip: str, headers: dict, path: str, reason: str) -> None:
             conn.commit()
     except Exception:
         pass
+
+
+class SiteGuardMiddleware:
+    """博客侧总闸：先看维护模式，再做防扒站（搜索引擎 / 互联网档案馆放行）。
+
+    管理域名、/admin、/api/admin 永远放行，保证熔断时管理员还能进后台关掉。
+    """
+
+    SKIP_PATHS = ("/healthz",)
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "") or ""
+        headers = {}
+        for k, v in scope.get("headers", []):
+            try:
+                headers[k.decode("latin-1").lower()] = v.decode("latin-1")
+            except Exception:
+                continue
+        host_scope = _host_scope(headers.get("host", ""))
+        admin_surface = (
+            host_scope == "admin" or path == "/admin" or path.startswith("/admin/")
+            or path.startswith("/api/admin")
+        )
+        # 同机部署时后台也走 /static/shared，维护模式下要保证后台还能正常显示
+        admin_asset = path.startswith("/static/admin/") or path.startswith("/static/shared/")
+        if admin_surface or path in self.SKIP_PATHS:
+            await self.app(scope, receive, send)
+            return
+
+        cfg = site_guard.snapshot()
+        if cfg["maintenance"] and not admin_asset:
+            title = common.get_setting("site_title", "我的博客")
+            if path.startswith("/api/"):
+                await _send_json(send, 503, {"detail": cfg["message"], "maintenance": True}, ((b"retry-after", b"3600"),))
+            else:
+                body = site_guard.render_maintenance(title, cfg["message"]).encode("utf-8")
+                await send({
+                    "type": "http.response.start",
+                    "status": 503,
+                    "headers": [
+                        (b"content-type", b"text/html; charset=utf-8"),
+                        (b"content-length", str(len(body)).encode()),
+                        (b"cache-control", b"no-store"),
+                        (b"retry-after", b"3600"),
+                        (b"x-robots-tag", b"noindex, nofollow"),
+                    ],
+                })
+                await send({"type": "http.response.body", "body": body})
+            return
+
+        if not cfg["antiscrape"]:
+            await self.app(scope, receive, send)
+            return
+
+        ua = headers.get("user-agent", "")
+        kind = site_guard.bot_kind(ua)
+        ip = _client_ip(scope, headers)
+        from_archive = kind == "archive" or site_guard.is_archive_ip(ip)
+        blocked_reason = ""
+        if kind == "scraper" and not from_archive:
+            blocked_reason = "防扒站：常见镜像 / 抓取工具"
+        elif kind not in ("archive", "search") and not from_archive and site_guard.cross_site_source(path, headers):
+            blocked_reason = "防扒站：站外盗链前端资源"
+
+        if blocked_reason:
+            _log_blocked(ip, headers, path, blocked_reason)
+            if path.startswith("/api/"):
+                await _send_json(send, 403, {"detail": "本站不允许批量抓取，请用正常浏览器访问"})
+            else:
+                title = common.get_setting("site_title", "我的博客")
+                body = site_guard.render_scrape_blocked(title).encode("utf-8")
+                await send({
+                    "type": "http.response.start",
+                    "status": 403,
+                    "headers": [
+                        (b"content-type", b"text/html; charset=utf-8"),
+                        (b"content-length", str(len(body)).encode()),
+                        (b"cache-control", b"no-store"),
+                        (b"vary", b"User-Agent, Referer, Sec-Fetch-Site"),
+                    ],
+                })
+                await send({"type": "http.response.body", "body": body})
+            return
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                out = MutableHeaders(scope=message)
+                out["Vary"] = "User-Agent, Referer, Sec-Fetch-Site"
+                if path.startswith("/static/blog/") or path.startswith("/static/shared/"):
+                    out["Cross-Origin-Resource-Policy"] = "same-origin"
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 class RiskGuardMiddleware:
@@ -575,6 +690,7 @@ def create_app() -> FastAPI:
     app.add_middleware(CacheControlMiddleware)
     app.add_middleware(TurnstileMiddleware)
     app.add_middleware(RiskGuardMiddleware)
+    app.add_middleware(SiteGuardMiddleware)
     app.add_middleware(CorsMiddleware)
 
     app.include_router(public.router)
@@ -608,6 +724,7 @@ def create_app() -> FastAPI:
     async def _startup() -> None:
         asyncio.create_task(_prune_loop())
         asyncio.create_task(_geo_loop())
+        asyncio.create_task(_archive_loop())
         asyncio.create_task(_config_loop())
         # 可选 Xray：上次开着的会接着跑（默认没装就不会做任何事）
         asyncio.create_task(asyncio.to_thread(xray.autostart))
@@ -658,10 +775,22 @@ async def _geo_loop() -> None:
         await asyncio.sleep(120)
 
 
+async def _archive_loop() -> None:
+    """每 5 分钟看一次是否到点；真正同步成功与否都不会影响博客响应。"""
+    await asyncio.sleep(45)
+    while True:
+        try:
+            await archive_sync.sync_if_due()
+        except Exception:
+            pass
+        await asyncio.sleep(300)
+
+
 async def _prune_loop() -> None:
     while True:
         try:
-            db.prune_visit_log(days=2)
+            # 保留时长由后台设置，默认 48 小时；改小后下一次循环就会清掉旧明细
+            db.prune_visit_log(hours=site_guard.log_retention_hours())
             with db.connect() as conn:
                 conn.execute("DELETE FROM sessions WHERE expires_at < ?", (security.iso_now(),))
                 conn.commit()

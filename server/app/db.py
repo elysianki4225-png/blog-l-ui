@@ -379,10 +379,11 @@ def fts_search(conn, query: str, only_published: bool, status: Optional[str],
     return rows, total
 
 
-def prune_visit_log(days: int = 2) -> int:
-    """删除超过 N 天的访问明细（48h 隐私策略），聚合数据已落到 counters/stats_daily。"""
+def prune_visit_log(hours: int = 48) -> int:
+    """删除超过 N 小时的访问明细（保留时长可在后台设置），聚合数据已落到 counters/stats_daily。"""
+    hours = max(1, int(hours))
     with _lock, connect() as conn:
-        cur = conn.execute("DELETE FROM visit_log WHERE ts < datetime('now', ?)", (f"-{days} days",))
+        cur = conn.execute("DELETE FROM visit_log WHERE ts < datetime('now', ?)", (f"-{hours} hours",))
         conn.commit()
         return cur.rowcount
 

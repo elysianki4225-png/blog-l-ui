@@ -221,6 +221,22 @@ function activatePage(name) {
 }
 $$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', () => activatePage(btn.dataset.nav)));
 $('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('storage'));
+$('#quickMaintenanceBtn')?.addEventListener('click', async () => {
+  const next = !maintenanceOn;
+  if (next && !window.confirm('开启后访客只能看到维护页，管理后台仍可用。确定开启？')) return;
+  const btn = $('#quickMaintenanceBtn');
+  btn.disabled = true;
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: { verify: false, maintenance_enabled: next } });
+    maintenanceOn = next;
+    snack(next ? '维护模式已开启' : '维护模式已关闭');
+    loadDashboard();
+  } catch (e) {
+    snack(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 /* ---------- 权限：菜单 / 按钮按账号等级显示（真正的拦截在服务端） ---------- */
 const ROLE_LABELS = { admin: '管理员', manager: '副管理员', editor: '编辑', viewer: '只读' };
@@ -334,14 +350,19 @@ async function loadDashboard() {
     $('#stDrafts').textContent = fmtNum(d.drafts);
     $('#stTotalVisits').textContent = fmtNum(d.total_visits);
     $('#stTodayVisits').textContent = fmtNum(d.today_visits);
-    $('#stMalicious').textContent = fmtNum(d.malicious_48h);
+    $('#stMalicious').textContent = fmtNum(d.malicious_recent);
+    visitsRetentionHours = Number(d.retention_hours) || visitsRetentionHours;
+    applyRetentionLabels(visitsRetentionHours);
+    maintenanceOn = !!d.maintenance_enabled;
+    const qmb = $('#quickMaintenanceBtn');
+    if (qmb) qmb.textContent = maintenanceOn ? '关闭维护模式' : '开启维护模式';
     $('#stBlocked').textContent = fmtNum(d.blocked);
     $('#stMedia').textContent = fmtNum(d.media_count);
     $('#kvTelegram').textContent = d.telegram_configured ? '已绑定 · TG 落盘 + VPS 中转' : '未绑定（媒体暂存服务器磁盘）';
     $('#kvCache').textContent = (d.proxy_cache_mb || '64') + ' MB';
     $('#kvFts').textContent = (d.fts_mode || 'LIKE').toUpperCase();
     $('#kvMediaSize').textContent = fmtBytes(d.media_bytes);
-    $('#kv48h').textContent = fmtNum(d.visits_48h) + ' 次请求';
+    $('#kvVisits').textContent = fmtNum(d.visits_recent) + ' 次请求';
     renderChart(d.chart || []);
   } catch (e) { snack(e.message); }
   loadHealth();
@@ -959,7 +980,7 @@ async function loadVisits(page) {
     visitsState.pages = d.pages;
     const tbody = $('#visitsTbody');
     if (!d.items.length) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--md-on-surface-variant)">${visitsState.malicious ? '48h 内没有恶意请求记录' : '暂无访问记录'}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--md-on-surface-variant)">${visitsState.malicious ? '保留期内没有恶意请求记录' : '暂无访问记录'}</td></tr>`;
     } else {
       tbody.innerHTML = d.items.map(v => `
         <tr>
@@ -971,7 +992,9 @@ async function loadVisits(page) {
           <td><button class="btn btn-outlined btn-sm" data-ban="${v.id}">${icon('ban', 'sm')}封禁</button></td>
         </tr>`).join('');
     }
-    $('#visitsPageInfo').textContent = `第 ${d.page} / ${Math.max(1, d.pages)} 页 · 共 ${fmtNum(d.total)} 条（仅保留 48 小时）`;
+    visitsRetentionHours = Number(d.retention_hours) || visitsRetentionHours;
+    applyRetentionLabels(visitsRetentionHours);
+    $('#visitsPageInfo').textContent = `第 ${d.page} / ${Math.max(1, d.pages)} 页 · 共 ${fmtNum(d.total)} 条（保留 ${fmtRetention(visitsRetentionHours)}）`;
     $('#visitsPrev').disabled = d.page <= 1;
     $('#visitsNext').disabled = d.page >= d.pages;
   } catch (e) { snack(e.message); }
@@ -1258,6 +1281,16 @@ async function loadSettings() {
       adsState.rotate = Number(s.ads_rotate_seconds) || 6;
       renderAdsEditor();
     }
+    if ($('#antiscrapeEnabled')) $('#antiscrapeEnabled').checked = s.antiscrape_enabled !== false;
+    if ($('#logRetentionHours')) $('#logRetentionHours').value = s.log_retention_hours || 48;
+    if ($('#archiveEnabled')) $('#archiveEnabled').checked = !!s.archive_enabled;
+    if ($('#archiveIntervalHours')) $('#archiveIntervalHours').value = s.archive_interval_hours || 24;
+    if ($('#maintenanceEnabled')) $('#maintenanceEnabled').checked = !!s.maintenance_enabled;
+    if ($('#maintenanceMessage')) $('#maintenanceMessage').value = s.maintenance_message || '';
+    maintenanceState.enabled = !!s.maintenance_enabled;
+    visitsRetentionHours = Number(s.log_retention_hours) || 48;
+    applyRetentionLabels(visitsRetentionHours);
+    applyArchiveStatus(s);
     if ($('#icpEnabled')) $('#icpEnabled').checked = !!s.icp_enabled;
     if ($('#icpNumber')) $('#icpNumber').value = s.icp_number || '';
     applyCors(s);
@@ -1862,6 +1895,7 @@ if ($('#siteSaveBtn')) {
       const r = await api('/api/admin/site', { method: 'PUT', body: sitePayload() });
       snack(r.helper_installed ? '已保存，正在应用…' : '已保存为待应用配置');
       fillSiteForm(r.site);
+      loadArchiveStatus(); // 域名换了，归档地址也跟着刷新
       if (r.helper_installed) {
         // 只保留最后一次保存的刷新任务，连续点保存不会堆一堆定时器
         siteTimers.forEach(clearTimeout);
@@ -2068,6 +2102,131 @@ $('#adsRotateSeconds')?.addEventListener('change', () => {
   adsState.rotate = Math.min(60, Math.max(3, Number($('#adsRotateSeconds').value) || 6));
   $('#adsRotateSeconds').value = String(adsState.rotate);
 });
+
+/* ---------- 防扒站 / 归档 / 日志保留 / 维护模式 ---------- */
+let visitsRetentionHours = 48;
+let maintenanceOn = false;
+let maintenanceState = { enabled: false };
+let archivePollTimer = 0;
+let archivePollCount = 0;
+
+function fmtRetention(hours) {
+  const h = Math.max(1, Number(hours) || 48);
+  return h % 24 === 0 ? `${h / 24} 天` : `${h} 小时`;
+}
+
+function applyRetentionLabels(hours) {
+  const span = `近 ${fmtRetention(hours)}`;
+  if ($('#stMaliciousLbl')) $('#stMaliciousLbl').textContent = `${span} 恶意请求`;
+  if ($('#kvVisitsLbl')) $('#kvVisitsLbl').textContent = `${span} 请求总量`;
+}
+
+function applyArchiveStatus(d) {
+  if (!d) return;
+  const target = d.archive_target !== undefined ? d.archive_target : d.target;
+  const last = d.archive_last_at !== undefined ? d.archive_last_at : d.last_at;
+  const result = d.archive_last_result !== undefined ? d.archive_last_result : d.last_result;
+  const running = d.archive_running !== undefined ? d.archive_running : d.running;
+  if ($('#archiveTarget')) $('#archiveTarget').textContent = target || '还没配置博客域名';
+  if ($('#archiveLast')) $('#archiveLast').textContent = last ? fmtDateTime(last) : '还没同步过';
+  if ($('#archiveLastResult')) $('#archiveLastResult').textContent = result || '';
+  if ($('#archiveHint')) $('#archiveHint').textContent = running ? '正在提交，页面可以关掉…' : '';
+  const btn = $('#archiveSyncBtn');
+  if (btn) btn.disabled = !!running;
+  if (running) scheduleArchivePoll();
+}
+
+function scheduleArchivePoll() {
+  clearTimeout(archivePollTimer);
+  if (archivePollCount++ > 60) return;
+  archivePollTimer = setTimeout(async () => {
+    try { applyArchiveStatus(await api('/api/admin/archive/status')); } catch (e) { /* 下次刷新再看 */ }
+  }, 3000);
+}
+
+async function loadArchiveStatus() {
+  archivePollCount = 0;
+  try {
+    applyArchiveStatus(await api('/api/admin/archive/status'));
+  } catch (e) {
+    if ($('#archiveHint')) $('#archiveHint').textContent = e.message;
+  }
+}
+
+async function saveSiteGuard() {
+  const btn = $('#siteGuardSaveBtn');
+  const hint = $('#siteGuardHint');
+  const hours = Math.min(8760, Math.max(1, Number($('#logRetentionHours').value) || 48));
+  const interval = Math.min(720, Math.max(1, Number($('#archiveIntervalHours').value) || 24));
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: {
+      verify: false,
+      antiscrape_enabled: !!$('#antiscrapeEnabled').checked,
+      archive_enabled: !!$('#archiveEnabled').checked,
+      archive_interval_hours: interval,
+      log_retention_hours: hours,
+    } });
+    $('#logRetentionHours').value = String(hours);
+    $('#archiveIntervalHours').value = String(interval);
+    visitsRetentionHours = hours;
+    applyRetentionLabels(hours);
+    if (hint) { hint.textContent = '已保存'; hint.style.color = ''; }
+    snack('防护设置已保存');
+    await loadArchiveStatus();
+  } catch (e) {
+    if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+    snack(e.message);
+  }
+  if (btn) btn.disabled = false;
+}
+$('#siteGuardSaveBtn')?.addEventListener('click', saveSiteGuard);
+$('#archiveRefreshBtn')?.addEventListener('click', loadArchiveStatus);
+$('#archiveSyncBtn')?.addEventListener('click', async () => {
+  const btn = $('#archiveSyncBtn');
+  const hint = $('#archiveHint');
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/admin/archive/sync', { method: 'POST', body: {} });
+    if (hint) hint.textContent = '已开始提交，稍等一会儿看状态';
+    archivePollCount = 0;
+    scheduleArchivePoll();
+  } catch (e) {
+    if (hint) hint.textContent = e.message;
+    snack(e.message);
+    if (btn) btn.disabled = false;
+  }
+});
+
+async function saveMaintenance() {
+  const btn = $('#maintenanceSaveBtn');
+  const hint = $('#maintenanceHint');
+  const want = !!$('#maintenanceEnabled').checked;
+  if (want && !maintenanceState.enabled) {
+    const ok = confirm('打开后所有访客会立刻看到维护页，搜索引擎和互联网档案馆也一样。\n管理后台仍然可用，确定现在打开？');
+    if (!ok) { $('#maintenanceEnabled').checked = false; return; }
+  }
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: {
+      verify: false,
+      maintenance_enabled: want,
+      maintenance_message: ($('#maintenanceMessage').value || '').trim(),
+    } });
+    maintenanceState.enabled = want;
+    if (hint) {
+      hint.textContent = want ? '已打开，访客现在看到维护页' : '已关闭，博客恢复正常';
+      hint.style.color = '';
+    }
+    snack(want ? '维护模式已打开' : '维护模式已关闭');
+  } catch (e) {
+    $('#maintenanceEnabled').checked = maintenanceState.enabled;
+    if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
+    snack(e.message);
+  }
+  if (btn) btn.disabled = false;
+}
+$('#maintenanceSaveBtn')?.addEventListener('click', saveMaintenance);
 
 async function saveIcp() {
   const btn = $('#icpSaveBtn');

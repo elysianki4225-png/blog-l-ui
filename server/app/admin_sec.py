@@ -6,7 +6,7 @@ import string
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from . import common, db, security
+from . import common, db, security, site_guard
 
 router = APIRouter()
 def _self_hit(cidr: str, request: Request) -> bool:
@@ -92,12 +92,16 @@ async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_p
         "score": r["score"], "malicious": bool(r["malicious"]), "reasons": r["reasons"],
         "cc": r["cc"],
     } for r in rows]
-    return {"items": items, "total": total, "page": page, "pages": (total + per_page - 1) // per_page}
+    return {
+        "items": items, "total": total, "page": page,
+        "pages": (total + per_page - 1) // per_page,
+        "retention_hours": site_guard.log_retention_hours(),
+    }
 
 
 @router.get("/visits/geo")
 async def visits_geo(request: Request):
-    """各国家访问累计（geo_daily，不随 48h 日志清理）。"""
+    """各国家访问累计（geo_daily，不随访客日志清理）。"""
     common.require_cap(request, "ip")
     from . import geo
     try:
@@ -121,7 +125,7 @@ async def ban_from_visit(visit_id: int, payload: BanFromLogPayload, request: Req
     with db.connect() as conn:
         row = conn.execute("SELECT ip_raw FROM visit_log WHERE id = ?", (visit_id,)).fetchone()
         if row is None:
-            raise HTTPException(status_code=404, detail="日志已过期（仅保留 48 小时）")
+            raise HTTPException(status_code=404, detail=f"日志已过期（当前只保留 {site_guard.log_retention_hours()} 小时）")
         try:
             addr = ipaddress.ip_address(row["ip_raw"])
         except ValueError:

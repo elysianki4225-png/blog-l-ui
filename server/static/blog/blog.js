@@ -663,6 +663,23 @@ $('#backBtn').addEventListener('click', () => { location.hash = '#/'; });
 window.addEventListener('hashchange', route);
 
 /* ---------- 启动 ---------- */
+/* 归档 / 分享链接：/?post=slug 直接打开对应文章，再把地址收敛成正常 hash 路由 */
+function applyBootDeepLink() {
+  if (location.hash) return;
+  let slug = '';
+  // /post/<slug>：给搜索引擎和互联网档案馆一个不带 # 的干净地址
+  const pathMatch = location.pathname.match(/^\/post\/([^/]+)\/?$/);
+  if (pathMatch) slug = safeDecode(pathMatch[1]);
+  if (!slug) {
+    try { slug = new URLSearchParams(location.search).get('post') || ''; } catch (e) { slug = ''; }
+  }
+  slug = slug.trim();
+  if (!slug) return;
+  try {
+    history.replaceState(null, '', '/#/post/' + encodeURIComponent(slug));
+  } catch (e) { location.hash = '#/post/' + encodeURIComponent(slug); }
+}
+
 async function boot() {
   // 站点开了「入口验证」且还没验证过 → 先弹出 Turnstile，过了再加载内容
   try {
@@ -676,6 +693,7 @@ async function boot() {
   loadStats(true);
   loadTags();
   loadSiteMeta();
+  applyBootDeepLink();
   route();
   scheduleStats();
 }

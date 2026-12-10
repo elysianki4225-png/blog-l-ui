@@ -73,7 +73,7 @@ def mask_ip(ip: str) -> str:
 
 
 def ip_tag(ip: str) -> str:
-    """同一访客 48h 内稳定的匿名标识（不含 IP 原文），用于关联封禁对象。"""
+    """同一自然日内稳定的匿名标识（不含 IP 原文），用于关联封禁对象。"""
     day = utcnow().strftime("%Y-%m-%d")
     digest = hmac.new(get_secret_key().encode(), f"{ip}|{day}".encode(), hashlib.sha256).hexdigest()
     return digest[:8]
