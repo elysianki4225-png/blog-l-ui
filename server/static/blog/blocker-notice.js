@@ -1,8 +1,8 @@
-/* 广告 / 跟踪器拦截检测（浏览器插件或网络层过滤）
-   - 触发：通用广告拦截的隐藏探测节点（cosmetic filter）或第三方脚本加载失败/挂起
-   - 提示：顶部弹窗「可能影响部分体验」，点“好的，知道了”后写入 localStorage，永久不再出现
-   - 诚实原则：本站没有广告、不埋跟踪器——提示用于帮你发现“图片/视频失败、控件异常”的真正原因，
-     不怂恿关闭拦截；正文如实说明拦截通常不影响阅读。 */
+/* 广告 / 跟踪器拦截提示（本地 cosmetic 探测）
+   - 只在广告拦截守卫没有接管时弹一次：守卫负责“挡住内容”，这里只做轻量提醒
+   - 不再加载任何第三方“探测脚本”（之前会请求百度广告脚本，既慢又会把正常网络误判成拦截）
+   - 用户点“知道了”后写入 localStorage，永久不再出现
+*/
 (function () {
   'use strict';
   var DISMISS_KEY = 'blog-blocker-notice-dismissed';
@@ -12,13 +12,16 @@
     return; // 隐私模式 localStorage 不可用 → 不打扰
   }
 
-  var cosmeticBlocked = null;
-  var scriptBlocked = null;
-  var sessionSuppressed = false; // 本会话内已关闭过提示 → 之后不再弹出（防脚本超时后二次弹窗）
+  var sessionSuppressed = false;
+  var cosmeticBlocked = false;
 
   function showNotice() {
     if (sessionSuppressed) return;
     if (document.getElementById('blockerNoticeOverlay')) return;
+    var state = window.__MYBLOG_ADBLOCK_STATE__;
+    var adTip = state && state.enabled
+      ? '如果只是广告位没显示，通常不影响阅读；'
+      : '本站没有投放广告，拦截通常不影响阅读；';
     var overlay = document.createElement('div');
     overlay.className = 'blocker-overlay';
     overlay.id = 'blockerNoticeOverlay';
@@ -26,7 +29,7 @@
       '<div class="blocker-card" role="dialog" aria-modal="true" aria-labelledby="blockerNoticeTitle">' +
         '<div class="blocker-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M9.5 12l2 2 3.5-4"/></svg></div>' +
         '<h2 id="blockerNoticeTitle">检测到广告 / 跟踪器拦截</h2>' +
-        '<p class="blocker-text">你的浏览器插件（如 uBlock、AdGuard）或网络层广告过滤（如 DNS / 路由器过滤）可能会拦截第三方资源。<br><br>本站<strong>没有广告、也不埋跟踪器</strong>，阅读通常完全不受影响；如果你遇到图片、视频加载失败，或个别按钮/播放器异常，把本站加入白名单、或暂时关闭拦截即可恢复正常。</p>' +
+        '<p class="blocker-text">你的浏览器插件（如 uBlock、AdGuard）或网络层的广告过滤，可能拦截了本站的图片、视频或第三方资源。<br><br>' + adTip + '如果你遇到图片、视频加载失败，或按钮/播放器异常，把本站加入白名单或暂时关闭拦截即可恢复。</p>' +
         '<div class="blocker-actions"><button class="btn btn-filled" id="blockerNoticeOk" type="button">好的，知道了</button></div>' +
       '</div>';
     document.body.appendChild(overlay);
@@ -50,56 +53,45 @@
   }
 
   function maybeShow() {
-    if (cosmeticBlocked === true || scriptBlocked === true) showNotice();
+    var state = window.__MYBLOG_ADBLOCK_STATE__;
+    // 广告配置还没拿到、或 blog.js 的拦截守卫已经接管时，不弹第二个全屏提示
+    if (!state || !state.ready || state.block || !cosmeticBlocked) return;
+    showNotice();
   }
 
-  /* 1) 隐藏探测节点：通用 cosmetic 规则会把这些类名/id 的元素藏掉 */
-  function testCosmetic(done) {
+  /* 隐藏探测节点：通用 cosmetic 规则会把这些类名的元素藏掉。
+     只做本地 DOM 检查，不发任何网络请求。 */
+  function testCosmetic() {
+    // 后台标签页里所有元素都量不到高度，不能据此判断拦截
+    if (document.hidden) return;
     var bait = document.createElement('div');
     bait.setAttribute('aria-hidden', 'true');
     bait.className = 'blocker-bait';
     bait.innerHTML =
-      '<div class="adsbox ad-placement ad-banner" id="ad-slot-top" style="height:24px;width:120px"></div>' +
-      '<div class="adsbygoogle ad-unit" id="ad-slot-unit" style="height:24px;width:120px"></div>' +
-      '<div class="textads banner-ads ad_box" id="ad-text-unit" style="height:24px;width:120px"></div>';
+      '<div class="adsbox ad-placement ad-banner" style="height:24px;width:120px"></div>' +
+      '<div class="ad-text-unit textads banner-ads ad_box" style="height:24px;width:120px"></div>';
     document.body.appendChild(bait);
     setTimeout(function () {
-      var blocked = Array.prototype.some.call(bait.children, function (n) {
-        var cs = getComputedStyle(n);
-        return cs.display === 'none' || cs.visibility === 'hidden' || n.offsetHeight === 0;
-      });
+      try {
+        cosmeticBlocked = Array.prototype.some.call(bait.children, function (n) {
+          var cs = getComputedStyle(n);
+          return cs.display === 'none' || cs.visibility === 'hidden' || n.offsetHeight === 0;
+        });
+      } catch (_) {
+        cosmeticBlocked = false;
+      }
       if (bait.parentNode) bait.parentNode.removeChild(bait);
-      cosmeticBlocked = blocked;
-      done();
+      if (cosmeticBlocked) {
+        maybeShow();
+        // 站点配置可能比探测慢一点到；稍后再看一次，但守卫接管后不会再弹
+        setTimeout(maybeShow, 2500);
+      }
     }, 80);
-  }
-
-  /* 2) 第三方脚本探测：被插件或网络层过滤时 onerror 或挂起。
-        选 cpro.baidu.com：中文网络环境下通常可达，被拦即可靠判断；3s 挂起按拦截处理 */
-  function testScript(done) {
-    var finished = false;
-    function finish(v) {
-      if (finished) return;
-      finished = true;
-      scriptBlocked = v;
-      done();
-    }
-    var s = document.createElement('script');
-    s.async = true;
-    s.src = 'https://cpro.baidu.com/cpro/ui/c.js';
-    s.onload = function () { finish(false); };
-    s.onerror = function () { finish(true); };
-    setTimeout(function () { finish(true); }, 3000);
-    (document.head || document.documentElement).appendChild(s);
   }
 
   function start() {
     // 首屏之后再测，不抢资源、不影响 LCP
-    setTimeout(function () {
-      testCosmetic(maybeShow);
-      testScript(maybeShow);
-      setTimeout(maybeShow, 3200); // 脚本测试到点后再判一次兜底
-    }, 1200);
+    setTimeout(testCosmetic, 1200);
   }
 
   if (document.readyState === 'loading') {

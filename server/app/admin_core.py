@@ -574,8 +574,9 @@ async def put_settings(payload: SettingsPayload, request: Request):
     if payload.announcement_enabled is not None:
         common.set_setting("announcement_enabled", "1" if payload.announcement_enabled else "0")
     # ---- 博客广告 ----
-    # 先全部校验，再一起写入：避免首页存成功、文章页报错留下半套配置。
-    # 图片存在性在同一个连接里查，最多 16 次查询，不反复开关数据库。
+    # 所有广告字段先校验/收敛，最后在一个事务里写入：避免首页存成功、
+    # 文章页或第三方脚本报错时留下半套配置。
+    ad_updates = {}
     cleaned_ads = {}
     with db.connect() as conn:
         def _ad_image_ok(media_id: int) -> bool:
@@ -593,10 +594,32 @@ async def put_settings(payload: SettingsPayload, request: Request):
                 cleaned_ads[key] = ads.clean_items(value, image_ok=_ad_image_ok)
             except ads.AdError as e:
                 raise HTTPException(status_code=400, detail=f"{label}：{e}") from e
-    for key, items in cleaned_ads.items():
-        common.set_setting(key, ads.serialize(items))
+
+    for field, key, label in (
+        ("ads_slot_top", "ads_slot_top", "列表广告代码"),
+        ("ads_slot_post", "ads_slot_post", "文章广告代码"),
+    ):
+        value = getattr(payload, field)
+        if value is None:
+            continue
+        code = value.strip()
+        if len(code) > 8000:
+            raise HTTPException(status_code=400, detail=f"{label}最多 8000 个字符")
+        ad_updates[key] = code
+    if payload.ads_script is not None:
+        script = payload.ads_script.strip()
+        if len(script) > 8000:
+            raise HTTPException(status_code=400, detail="第三方脚本最多 8000 个字符")
+        ad_updates["ads_script"] = script
     if payload.ads_rotate_seconds is not None:
-        common.set_setting("ads_rotate_seconds", str(ads.rotate_seconds(payload.ads_rotate_seconds)))
+        ad_updates["ads_rotate_seconds"] = str(ads.rotate_seconds(payload.ads_rotate_seconds))
+    if payload.ads_enabled is not None:
+        ad_updates["ads_enabled"] = "1" if payload.ads_enabled else "0"
+    if payload.adblock_block is not None:
+        ad_updates["adblock_block"] = "1" if payload.adblock_block else "0"
+    for key, items in cleaned_ads.items():
+        ad_updates[key] = ads.serialize(items)
+    common.set_settings(ad_updates)
     # ---- 防扒站 / 归档 / 日志保留 / 维护模式 ----
     guard_changed = False
     if payload.antiscrape_enabled is not None:
@@ -622,26 +645,6 @@ async def put_settings(payload: SettingsPayload, request: Request):
         guard_changed = True
     if guard_changed:
         site_guard.invalidate_cache()
-    for field, key, label in (
-        ("ads_slot_top", "ads_slot_top", "列表广告代码"),
-        ("ads_slot_post", "ads_slot_post", "文章广告代码"),
-    ):
-        value = getattr(payload, field)
-        if value is None:
-            continue
-        code = value.strip()
-        if len(code) > 8000:
-            raise HTTPException(status_code=400, detail=f"{label}最多 8000 个字符")
-        common.set_setting(key, code)
-    if payload.ads_script is not None:
-        script = payload.ads_script.strip()
-        if len(script) > 8000:
-            raise HTTPException(status_code=400, detail="第三方脚本最多 8000 个字符")
-        common.set_setting("ads_script", script)
-    if payload.ads_enabled is not None:
-        common.set_setting("ads_enabled", "1" if payload.ads_enabled else "0")
-    if payload.adblock_block is not None:
-        common.set_setting("adblock_block", "1" if payload.adblock_block else "0")
     # ---- 跨域 ----
     if payload.cors_mode is not None:
         mode = payload.cors_mode.strip().lower()
