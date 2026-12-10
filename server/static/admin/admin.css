@@ -1724,3 +1724,33 @@ table.data tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--md-pr
   #profileGenderCustomField .gender-quote p { font-size: 14px; letter-spacing: 1.2px; }
   #profileGenderCustomField .gender-quote small { font-size: 10px; }
 }
+
+/* ---------- 系统更新 ---------- */
+.update-detail {
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--md-on-surface-variant);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.update-callout {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--md-error) 32%, transparent);
+  background: color-mix(in srgb, var(--md-error) 7%, transparent);
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--md-on-surface);
+}
+.update-callout b { color: var(--md-error); }
+.update-callout p { margin: 6px 0; }
+.update-callout > code {
+  display: block;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--md-surface-container-low);
+  overflow-wrap: anywhere;
+}
+.update-warn { color: var(--md-error); }

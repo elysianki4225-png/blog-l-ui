@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, common, cors, db, geo, public, security, site_guard, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, admin_update, archive_sync, cloudflare, common, cors, db, geo, public, security, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -757,6 +757,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_net.router, prefix="/api/admin")
     app.include_router(admin_cf.router, prefix="/api/admin")
     app.include_router(admin_health.router, prefix="/api/admin")
+    app.include_router(admin_update.router, prefix="/api/admin")
 
     @app.get("/robots.txt")
     async def robots():
