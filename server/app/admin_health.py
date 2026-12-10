@@ -127,8 +127,9 @@ def build_health() -> dict:
 
     try:
         site = site_config.load()
-        if site.cf_proxy and (site.tls_mode or "auto") == "off":
-            add("info", "Cloudflare 到源站是明文", "小黄云开着但 TLS 是「HTTP 明文」，Cloudflare 回源这一段没有加密；建议换成自签 HTTPS 或源站证书。", "site")
+        for _key, label, domain in site.domains():
+            if domain.cf_proxy and (domain.tls_mode or "auto") == "off":
+                add("info", f"{label}：Cloudflare 到源站是明文", "小黄云开着但 TLS 是「HTTP 明文」，Cloudflare 回源这一段没有加密；建议换成自签 HTTPS 或源站证书。", "site")
     except Exception:
         pass
 

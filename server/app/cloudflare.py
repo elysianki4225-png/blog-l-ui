@@ -239,19 +239,50 @@ async def status(hosts: list[str], token: str) -> dict:
     return out
 
 
-async def bind(hosts: list[str], token: str, target: str, proxied: bool = True,
-               ssl_mode: str = "", always_https: Optional[bool] = None) -> dict:
-    """给每个域名创建/更新 DNS 记录并打开小黄云；可选顺手改 Zone 的 SSL 模式。"""
-    hosts = [h for h in hosts if h]
-    if not hosts:
+async def bind(hosts: list[dict], token: str, target: str) -> dict:
+    """按每个域名自己的设置创建 / 更新 DNS 记录，并可选修改对应 Zone 的设置。
+
+    hosts 里每一项：{"host": "blog.example.com", "proxied": True,
+                    "ssl_mode": "strict" 或 ""， "always_https": True/False/None}
+    - proxied 是 DNS 记录级别，可以每个域名不同；
+    - ssl_mode / always_https 是 Zone 级别：同一个 Zone 里的两个域名如果给了不同值，
+      无法同时成立，这里不会擅自选一个，而是记进 conflicts 让面板明确提示。
+    """
+    specs: list[dict] = []
+    for raw in hosts or []:
+        if not isinstance(raw, dict):
+            continue
+        host = str(raw.get("host") or "").strip().lower()
+        if not host:
+            continue
+        ssl_mode = str(raw.get("ssl_mode") or "").strip().lower()
+        if ssl_mode and ssl_mode not in SSL_MODES:
+            raise CFError("SSL 模式只能是 off / flexible / full / strict")
+        always = raw.get("always_https")
+        if isinstance(always, str):
+            always = always.strip().lower() in ("1", "true", "on", "yes")
+        elif always is not None:
+            always = bool(always)
+        proxied = raw.get("proxied", True)
+        if isinstance(proxied, str):
+            proxied = proxied.strip().lower() in ("1", "true", "on", "yes")
+        specs.append({
+            "host": host,
+            "proxied": bool(proxied),
+            "ssl_mode": ssl_mode,
+            "always_https": always,
+        })
+    if not specs:
         raise CFError("还没有填域名（先在「站点与访问」里填好博客 / 后台域名）")
-    if ssl_mode and ssl_mode not in SSL_MODES:
-        raise CFError("SSL 模式只能是 off / flexible / full / strict")
+
     zones = await list_zones(token)
     results = []
-    zone_done: dict[str, dict] = {}
-    for host in hosts:
-        entry: dict = {"host": host, "zone": "", "action": "", "ok": False, "detail": ""}
+    zone_requests: dict[str, dict] = {}
+    for spec in specs:
+        host = spec["host"]
+        entry: dict = {"host": host, "zone": "", "action": "", "ok": False, "detail": "",
+                       "proxied": spec["proxied"], "ssl_mode": spec["ssl_mode"],
+                       "always_https": spec["always_https"]}
         zone = match_zone(host, zones)
         if not zone:
             entry["detail"] = "没有找到这个域名对应的 Zone"
@@ -259,7 +290,7 @@ async def bind(hosts: list[str], token: str, target: str, proxied: bool = True,
             continue
         entry["zone"] = zone["name"]
         try:
-            res = await upsert_record(token, zone["id"], host, target, proxied)
+            res = await upsert_record(token, zone["id"], host, target, spec["proxied"])
             rec = res["record"]
             entry.update({
                 "ok": True,
@@ -270,22 +301,51 @@ async def bind(hosts: list[str], token: str, target: str, proxied: bool = True,
         except CFError as e:
             entry["detail"] = str(e)
         results.append(entry)
-        if zone["id"] in zone_done:
-            continue
-        zone_done[zone["id"]] = {"id": zone["id"], "name": zone["name"]}
-        if ssl_mode:
+
+        bucket = zone_requests.setdefault(zone["id"], {
+            "id": zone["id"], "name": zone["name"], "hosts": [],
+            "ssl": set(), "always": set(),
+        })
+        bucket["hosts"].append(host)
+        # 灰云不会走 Cloudflare 的 TLS，不要因为调用方传了值就顺手改 Zone
+        if spec["proxied"] and spec["ssl_mode"]:
+            bucket["ssl"].add(spec["ssl_mode"])
+        if spec["proxied"] and spec["always_https"] is not None:
+            bucket["always"].add(bool(spec["always_https"]))
+
+    conflicts: list[dict] = []
+    zone_out: list[dict] = []
+    for zone_id, bucket in zone_requests.items():
+        out = {"id": zone_id, "name": bucket["name"], "hosts": bucket["hosts"]}
+        ssl_values = bucket["ssl"]
+        always_values = bucket["always"]
+        if len(ssl_values) > 1:
+            detail = (f"同一个 Zone（{bucket['name']}）里两个域名要求不同的 SSL 档位："
+                      f"{' / '.join(sorted(ssl_values))}。Cloudflare 的 SSL 是 Zone 级设置，无法同时成立；"
+                      "请把它们放到不同 Zone，或改用 Configuration Rules 按域名覆盖。")
+            out["ssl_conflict"] = detail
+            conflicts.append({"zone": bucket["name"], "field": "SSL", "detail": detail})
+        elif len(ssl_values) == 1:
             try:
-                value = await set_zone_setting(token, zone["id"], "ssl", ssl_mode)
-                zone_done[zone["id"]]["ssl"] = value
+                out["ssl"] = await set_zone_setting(token, zone_id, "ssl", next(iter(ssl_values)))
             except CFError as e:
-                zone_done[zone["id"]]["ssl_error"] = str(e)
-        if always_https is not None:
+                out["ssl_error"] = str(e)
+        if len(always_values) > 1:
+            detail = (f"同一个 Zone（{bucket['name']}）里两个域名要求不同的 Always Use HTTPS："
+                      f"{' / '.join('开启' if v else '关闭' for v in sorted(always_values))}。"
+                      "这也是 Zone 级设置，无法同时成立；请拆 Zone 或用 Configuration Rules。")
+            out["always_use_https_conflict"] = detail
+            conflicts.append({"zone": bucket["name"], "field": "Always Use HTTPS", "detail": detail})
+        elif len(always_values) == 1:
             try:
-                value = await set_zone_setting(token, zone["id"], "always_use_https",
-                                               "on" if always_https else "off")
-                zone_done[zone["id"]]["always_use_https"] = value
+                value = next(iter(always_values))
+                out["always_use_https"] = await set_zone_setting(
+                    token, zone_id, "always_use_https", "on" if value else "off"
+                )
             except CFError as e:
-                zone_done[zone["id"]]["always_use_https_error"] = str(e)
-    ok = all(r["ok"] for r in results)
-    return {"ok": ok, "hosts": results, "zones": list(zone_done.values()),
-            "target": target, "proxied": proxied, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+                out["always_use_https_error"] = str(e)
+        zone_out.append(out)
+
+    dns_ok = all(r["ok"] for r in results)
+    return {"ok": dns_ok and not conflicts, "hosts": results, "zones": zone_out,
+            "conflicts": conflicts, "target": target, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}

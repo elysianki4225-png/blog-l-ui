@@ -23,7 +23,6 @@ from datetime import date
 from pathlib import Path
 
 from . import site_config
-from .config import CONFIG
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
 BLOG_DIR = APP_DIR / "blog"
@@ -46,17 +45,14 @@ BLOG_FILES = ["blog.css", "blog.js", "blocker-notice.js"]
 def api_base(host: str, scheme: str) -> str:
     """导出时自动填好的接口地址：优先用站点配置里的博客域名。"""
     cfg = site_config.load()
-    h = (cfg.blog_host or "").strip().lower()
-    if not h:
-        h = (host or "").strip().lower()
+    configured = site_config.public_url(cfg, "blog")
+    if configured:
+        return configured
+    h = (host or "").strip().lower()
     if not h:
         return ""
-    https = bool(CONFIG.get("https", scheme == "https")) and (cfg.tls_mode or "auto") != "off"
-    scheme = "https" if https else "http"
-    port = cfg.https_port if https else cfg.http_port
-    default_port = 443 if https else 80
-    if ":" not in h and port and int(port) != default_port:
-        h = f"{h}:{port}"
+    # 还没在「站点与访问」里配置博客域名时，按当前请求的协议兜底
+    scheme = "https" if scheme == "https" else "http"
     return f"{scheme}://{h}"
 
 

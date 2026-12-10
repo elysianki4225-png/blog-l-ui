@@ -682,72 +682,157 @@
 
             <div class="domain-grid">
               <div class="domain-card domain-card-public">
-                <div class="domain-card-head"><span class="domain-tag">访客入口</span><b>博客前台域名</b></div>
+                <div class="domain-card-head"><span class="domain-tag">访客入口</span><b>博客前台</b></div>
                 <div class="field">
-                  <label for="siteBlogHost">访客打开首页 / 文章用的地址</label>
+                  <label for="siteBlogHost">访客打开首页 / 文章用的域名</label>
                   <div class="field-box"><input id="siteBlogHost" type="text" maxlength="253" spellcheck="false" placeholder="blog.example.com"></div>
                 </div>
-                <p class="domain-help">影响首页、文章、RSS 和媒体链接。改这里不会动后台登录地址。</p>
-              </div>
-              <div class="domain-card domain-card-admin">
-                <div class="domain-card-head"><span class="domain-tag">管理员入口</span><b>管理员后台域名</b></div>
+                <div class="domain-ports">
+                  <div class="field">
+                    <label for="siteBlogHttpPort">HTTP 回源端口</label>
+                    <div class="field-box"><input id="siteBlogHttpPort" type="number" min="1" max="65535" inputmode="numeric"></div>
+                  </div>
+                  <div class="field">
+                    <label for="siteBlogHttpsPort">HTTPS 回源端口</label>
+                    <div class="field-box"><input id="siteBlogHttpsPort" type="number" min="1" max="65535" inputmode="numeric"></div>
+                  </div>
+                </div>
                 <div class="field">
-                  <label for="siteAdminHost">你自己登录后台用的地址</label>
+                  <label for="siteBlogTlsMode">源站 TLS 模式</label>
+                  <div class="field-box">
+                    <select id="siteBlogTlsMode">
+                      <option value="off">① HTTP 明文</option>
+                      <option value="internal">② 自签 HTTPS</option>
+                      <option value="auto">③ Let's Encrypt 自动证书</option>
+                      <option value="origin">④ Cloudflare 源站证书</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="domain-switch-row">
+                  <div class="domain-switch-lbl"><b>套了小黄云</b><span>这个域名在 Cloudflare 里是橙云代理</span></div>
+                  <label class="switch"><input type="checkbox" id="siteBlogCfProxy"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+                </div>
+                <div class="field">
+                  <label for="siteBlogCfSsl">Cloudflare SSL 档位</label>
+                  <div class="field-box">
+                    <select id="siteBlogCfSsl">
+                      <option value="">不在这里设置（保持 CF 当前值）</option>
+                      <option value="flexible">Flexible（CF → 源站 http）</option>
+                      <option value="full">Full（源站自签也接受）</option>
+                      <option value="strict">Full (strict)（源站证书必须有效）</option>
+                      <option value="off">Off（不走 HTTPS，不推荐）</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="siteBlogCfHttps">Cloudflare Always Use HTTPS</label>
+                  <div class="field-box">
+                    <select id="siteBlogCfHttps">
+                      <option value="">不改动</option>
+                      <option value="on">开启（推荐）</option>
+                      <option value="off">关闭</option>
+                    </select>
+                  </div>
+                </div>
+                <p class="domain-help">只影响首页、文章、RSS 和媒体链接。改这里不会动后台登录地址。</p>
+              </div>
+
+              <div class="domain-card domain-card-admin">
+                <div class="domain-card-head"><span class="domain-tag">管理员入口</span><b>管理员后台</b></div>
+                <div class="field">
+                  <label for="siteAdminHost">你自己登录后台用的域名</label>
                   <div class="field-box"><input id="siteAdminHost" type="text" maxlength="253" spellcheck="false" placeholder="admin.example.com"></div>
                 </div>
-                <p class="domain-help">影响登录页、管理后台和管理接口；配好后，博客域名下的 <code>/admin</code> 会自动跳到这里。</p>
+                <div class="domain-ports">
+                  <div class="field">
+                    <label for="siteAdminHttpPort">HTTP 回源端口</label>
+                    <div class="field-box"><input id="siteAdminHttpPort" type="number" min="1" max="65535" inputmode="numeric"></div>
+                  </div>
+                  <div class="field">
+                    <label for="siteAdminHttpsPort">HTTPS 回源端口</label>
+                    <div class="field-box"><input id="siteAdminHttpsPort" type="number" min="1" max="65535" inputmode="numeric"></div>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="siteAdminTlsMode">源站 TLS 模式</label>
+                  <div class="field-box">
+                    <select id="siteAdminTlsMode">
+                      <option value="off">① HTTP 明文</option>
+                      <option value="internal">② 自签 HTTPS</option>
+                      <option value="auto">③ Let's Encrypt 自动证书</option>
+                      <option value="origin">④ Cloudflare 源站证书</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="domain-switch-row">
+                  <div class="domain-switch-lbl"><b>套了小黄云</b><span>这个域名在 Cloudflare 里是橙云代理</span></div>
+                  <label class="switch"><input type="checkbox" id="siteAdminCfProxy"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+                </div>
+                <div class="field">
+                  <label for="siteAdminCfSsl">Cloudflare SSL 档位</label>
+                  <div class="field-box">
+                    <select id="siteAdminCfSsl">
+                      <option value="">不在这里设置（保持 CF 当前值）</option>
+                      <option value="flexible">Flexible（CF → 源站 http）</option>
+                      <option value="full">Full（源站自签也接受）</option>
+                      <option value="strict">Full (strict)（源站证书必须有效）</option>
+                      <option value="off">Off（不走 HTTPS，不推荐）</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="siteAdminCfHttps">Cloudflare Always Use HTTPS</label>
+                  <div class="field-box">
+                    <select id="siteAdminCfHttps">
+                      <option value="">不改动</option>
+                      <option value="on">开启（推荐）</option>
+                      <option value="off">关闭</option>
+                    </select>
+                  </div>
+                </div>
+                <p class="domain-help">只影响登录页和管理接口；配好后博客域名下的 <code>/admin</code> 会自动跳到这里。</p>
               </div>
             </div>
 
             <div class="domain-callout">
-              <b>不知道该改哪一个？</b>
-              <span>给访客看的网址 → <b>博客前台域名</b>；自己登录管理用的网址 → <b>管理员后台域名</b>。只改其中一个再保存，另一个会保持当前值。</span>
+              <b>两个入口可以不一样。</b>
+              <span>端口、TLS 模式、小黄云开关、Cloudflare SSL 档位都能分别设置；一个域名改端口 / 证书不会影响另一个。端口按 TLS 模式生效：① 用 HTTP 端口，②③④ 用 HTTPS 端口。CF 的 SSL 和 Always Use HTTPS 是 <b>Zone 级</b>设置：两个域名在同一个 Zone 时只能共用一套，面板会在 Cloudflare 状态里提示。</span>
             </div>
 
-            <div class="scope-shared">
-              <span class="scope-shared-tag">两个域名共用</span>
-              <p><b>端口、TLS、证书与小黄云</b><span>包括下面的端口、TLS 模式、源站证书、小黄云开关和 ACME 邮箱；它们同时作用于博客前台和管理员后台，不能给两边设不同值。</span></p>
-            </div>
-
-            <div class="ts-nums">
-              <div class="field">
-                <label for="siteAppPort">源站端口（安装时确定）</label>
-                <div class="field-box"><input id="siteAppPort" type="number" min="1" max="65535" readonly title="由安装脚本决定，后台不改它；要改请重跑 install.sh"></div>
-              </div>
-              <div class="field">
-                <label for="siteHttpPort">对外 HTTP 端口</label>
-                <div class="field-box"><input id="siteHttpPort" type="number" min="1" max="65535"></div>
-              </div>
-              <div class="field">
-                <label for="siteHttpsPort">对外 HTTPS 端口</label>
-                <div class="field-box"><input id="siteHttpsPort" type="number" min="1" max="65535"></div>
-              </div>
+            <div class="scope-note">
+              <span class="scope-shared-tag">两个入口共用</span>
+              <p><b>源站端口、ACME 邮箱、源站证书文件</b><span>这三项对整个进程生效，所以放在下面单独设置。域名、端口、TLS、小黄云和 CF 档位已经分别放在上面两张卡片里。</span></p>
             </div>
 
             <div class="field" style="margin-bottom:12px">
-              <label for="siteTlsMode">SSL / TLS 加密模式</label>
-              <div class="field-box">
-                <select id="siteTlsMode">
-                  <option value="off">① HTTP 明文</option>
-                  <option value="internal">② 自签 HTTPS</option>
-                  <option value="auto">③ Let's Encrypt 自动证书</option>
-                  <option value="origin">④ Cloudflare 源站证书</option>
-                </select>
-              </div>
-              <span class="field-hint">和 Cloudflare 的搭配方式见下面「小黄云 + SSL 模式怎么配？」对照表。</span>
+              <label for="siteAppPort">源站端口（安装时确定）</label>
+              <div class="field-box"><input id="siteAppPort" type="number" min="1" max="65535" readonly title="由安装脚本决定，后台不改它；要改请重跑 install.sh"></div>
+              <span class="field-hint">Caddy 把两个域名的请求都反代到这个本地端口，所以它必须共用。</span>
             </div>
 
-            <div id="siteOriginCertBox" hidden style="border:1px solid var(--md-outline-variant);border-radius:14px;padding:12px;margin:0 0 14px;background:var(--md-surface-container-low)">
+            <details class="site-caddy" style="margin-bottom:14px">
+              <summary>小黄云 + SSL 模式怎么配？（每个域名各选各的）</summary>
+              <div class="field-hint" style="line-height:2;margin-top:8px">
+                <b>Cloudflare「Flexible」</b> → 该域名选 ①（CF 到源站走 http；源站不需要证书。⚠️ 源站到 CF 是明文，能升级就升级）<br>
+                <b>Cloudflare「Full」</b> → 该域名选 ② 自签 HTTPS，或 ④ 源站证书<br>
+                <b>Cloudflare「Full (strict)」</b> → 该域名选 ④ 源站证书（推荐），或 ③ Let's Encrypt<br>
+                <b>不套 CF、DNS 直接解析到本机</b> → 该域名选 ③，并把它的「套了小黄云」关掉<br>
+                <b>其它</b>：橙云只代理 80/443 等 <a href="https://developers.cloudflare.com/fundamentals/reference/network-ports/" target="_blank" rel="noopener">白名单端口</a>；回源端口不是默认的 443（HTTPS）/ 80（HTTP）时，还要在 Cloudflare 的 <b>Origin Rules</b> 里把该域名的回源端口改成你填的值。
+                只要任意一个域名套了小黄云，Caddy 就会全局信任 CF 的 IP 段并从 <code>CF-Connecting-IP</code> 还原访客真实 IP（这是 Caddy 的全局选项，无法按站点块拆开）。
+              </div>
+            </details>
+
+            <div id="siteOriginCertBox" hidden class="origin-cert-box">
               <div style="display:flex;gap:8px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap">
                 <div>
-                  <b style="font-size:13px">Cloudflare 源站证书（Origin CA）</b>
+                  <b style="font-size:13px">Cloudflare 源站证书（Origin CA，两个域名共用）</b>
                   <p class="field-hint" id="siteOriginCertStatus" style="margin:4px 0 0">正在读取…</p>
                 </div>
                 <button class="btn btn-text" id="siteOriginCertClear" type="button">清除证书</button>
               </div>
               <p class="field-hint" style="margin:10px 0 6px">
-                Cloudflare 后台 → SSL/TLS → Origin Server → Create Certificate，主机名填这两个域名（或 <code>*.example.com</code>），有效期选 15 年。
-                生成后把 <b>Certificate</b> 和 <b>Private Key</b> 分别粘到下面，或者直接选文件。
+                Cloudflare 后台 → SSL/TLS → Origin Server → Create Certificate，主机名填<b>两个域名</b>（或 <code>*.example.com</code>），有效期选 15 年。
+                生成后把 <b>Certificate</b> 和 <b>Private Key</b> 分别粘到下面，或者直接选文件。两个域名不在同一个 Zone 时，一张证书可能无法同时覆盖，请改用 Let's Encrypt / 自签，或只给一个域名用源站证书。
               </p>
               <div class="editor-actions" style="margin:0 0 6px">
                 <label class="btn btn-text" style="cursor:pointer">选择证书文件<input id="siteOriginCertFile" type="file" accept=".pem,.crt,.cer,.txt" hidden></label>
@@ -769,25 +854,8 @@
               </div>
             </div>
 
-            <details class="site-caddy" style="margin-bottom:14px">
-              <summary>小黄云 + SSL 模式怎么配？（对照表）</summary>
-              <div class="field-hint" style="line-height:2;margin-top:8px">
-                <b>Cloudflare「Flexible」</b> → 这里选 ①（CF 到源站走 http；源站不需要证书。⚠️ 源站到 CF 是明文，能升级就升级）<br>
-                <b>Cloudflare「Full」</b> → 这里选 ② 自签 HTTPS，或 ④ 源站证书<br>
-                <b>Cloudflare「Full (strict)」</b> → 这里选 ④ 源站证书（推荐），或 ③ Let's Encrypt<br>
-                <b>不套 CF、DNS 直接解析到本机</b> → 这里选 ③，并在下面把「域名套了小黄云」关掉<br>
-                <b>其它</b>：CF 后台还要开 <b>Always Use HTTPS</b>；橙云只代理 80/443 等 <a href="https://developers.cloudflare.com/fundamentals/reference/network-ports/" target="_blank" rel="noopener">白名单端口</a>，自定义端口请先看下面的端口校验提示。
-                开了小黄云后，Caddy 会自动信任 CF 的 IP 段并从 <code>CF-Connecting-IP</code> 还原访客真实 IP（限流 / 封禁 / 日志才不会只看到 CF 边缘 IP）。
-              </div>
-            </details>
-
-            <div class="setting-row">
-              <div class="lbl"><b>域名套了小黄云</b><span>开了以后端口必须用 Cloudflare 支持的端口；测试时会检查 cf-ray 头确认真的走了 CDN</span></div>
-              <label class="switch"><input type="checkbox" id="siteCfProxy"><span class="switch-track"></span><span class="switch-thumb"></span></label>
-            </div>
-
             <div class="field" style="margin:4px 0 14px">
-              <label for="siteLeEmail">ACME 邮箱（可选，证书到期提醒用）</label>
+              <label for="siteLeEmail">ACME 邮箱（可选，证书到期提醒用，两个域名共用）</label>
               <div class="field-box"><input id="siteLeEmail" type="email" maxlength="120" spellcheck="false" placeholder="you@example.com"></div>
             </div>
 
@@ -809,8 +877,9 @@
           <div class="card panel" data-pane="site" id="cfCard">
             <h2><span data-icon="globe" data-icon-class="sm"></span>Cloudflare 域名绑定（小黄云）</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
-              填一个 Cloudflare API Token，后台就能帮你把「博客域名 / 后台域名」指向这台服务器并打开小黄云，还能顺手把 Zone 的 SSL 设成 Full (strict)。
-              只动这两个主机名的 A / AAAA / CNAME 记录，<b>其它 DNS 记录一条都不碰</b>；Token 只保存在本机数据库，回显一律打码，也不会被导出。
+              填一个 Cloudflare API Token，后台就能按「站点与访问」里每个域名自己的设置，把博客 / 后台域名指向这台服务器，并分别决定是否打开小黄云、是否顺手设置该 Zone 的 SSL 和 Always Use HTTPS。
+              只动这两个主机名的 A / AAAA / CNAME 记录，<b>其它 DNS 记录一条都不碰</b>；Token 只保存在本机数据库，回显一律打码，也不会被导出。<br>
+              一个 Token 能访问的 Zone 都能绑定；如果两个域名在<b>不同 Cloudflare 账号</b>，需要先换对应账号的 Token 分别绑定（本面板一次只保存一个 Token）。
             </p>
 
             <div class="field" style="margin-bottom:10px">
@@ -829,44 +898,34 @@
 
             <div id="cfStatusBox" class="site-test" hidden></div>
 
-            <div class="ts-keys" style="margin-top:12px">
-              <div class="field">
-                <label for="cfTarget">A / AAAA / CNAME 目标</label>
-                <div class="field-box"><input id="cfTarget" type="text" maxlength="253" spellcheck="false" placeholder="留空 = 自动探测本机公网 IP；也可以填 IPv6 或 CNAME 目标"></div>
-              </div>
-              <div class="field">
-                <label for="cfSslMode">顺带设置 Zone 的 SSL 模式</label>
-                <div class="field-box">
-                  <select id="cfSslMode">
-                    <option value="">不改动（只做域名 / 小黄云）</option>
-                    <option value="flexible">Flexible（源站 http）</option>
-                    <option value="full">Full（源站自签也认）</option>
-                    <option value="strict">Full (strict)（证书需有效）</option>
-                  </select>
-                </div>
-              </div>
+            <div class="field" style="margin:12px 0 10px">
+              <label for="cfTarget">A / AAAA / CNAME 目标</label>
+              <div class="field-box"><input id="cfTarget" type="text" maxlength="253" spellcheck="false" placeholder="留空 = 自动探测本机公网 IP；也可以填 IPv6 或 CNAME 目标"></div>
+              <span class="field-hint">两个域名默认指向同一个目标；需要分别指向不同服务器时，先绑一个，再单独改另一个。</span>
             </div>
 
-            <div class="setting-row">
-              <div class="lbl"><b>打开小黄云（橙云代理）</b><span>关掉就是灰云：Cloudflare 只做 DNS，不走 CDN，也拿不到 CF 的防护 / 缓存</span></div>
-              <label class="switch"><input type="checkbox" id="cfProxied" checked><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            <div class="cf-bind-list" aria-label="要绑定的域名">
+              <label class="cf-bind-row">
+                <input type="checkbox" id="cfBindBlog" checked>
+                <span class="cf-bind-main"><b>访客入口</b><span id="cfBindBlogHost">还没填博客域名</span></span>
+                <span class="cf-bind-meta" id="cfBindBlogMeta">小黄云 / SSL / HTTPS 跟随上面的博客卡片</span>
+              </label>
+              <label class="cf-bind-row">
+                <input type="checkbox" id="cfBindAdmin" checked>
+                <span class="cf-bind-main"><b>管理员入口</b><span id="cfBindAdminHost">还没填后台域名</span></span>
+                <span class="cf-bind-meta" id="cfBindAdminMeta">小黄云 / SSL / HTTPS 跟随上面的后台卡片</span>
+              </label>
             </div>
-            <div class="field" style="margin:4px 0 12px">
-              <label for="cfAlwaysHttps">Always Use HTTPS</label>
-              <div class="field-box">
-                <select id="cfAlwaysHttps">
-                  <option value="">不改动</option>
-                  <option value="on">开启（http 自动跳 https，推荐）</option>
-                  <option value="off">关闭</option>
-                </select>
-              </div>
-            </div>
+            <p class="field-hint" style="margin:0 0 10px">
+              每个域名用自己的小黄云开关、Cloudflare SSL 档位和 Always Use HTTPS；这些值来自上面两张卡片，绑定前可以先在那里改好（绑定只改 Cloudflare，不会替你保存本站配置）。
+              两个域名在同一个 Zone 时，SSL / Always Use HTTPS 只能共用一套，绑定结果会明确提示冲突。
+            </p>
 
             <div class="editor-actions" style="margin-top:0">
               <button class="btn btn-outlined" id="cfIpBtn" type="button">探测公网 IP</button>
-              <button class="btn btn-filled" id="cfBindBtn" type="button">绑定域名并打开小黄云</button>
+              <button class="btn btn-filled" id="cfBindBtn" type="button">按各自设置绑定域名</button>
             </div>
-            <p class="field-hint" id="cfBindHint">绑定前会弹确认；只改上面「站点与访问」里那两个域名，成功后会顺手刷新站点测试结果。</p>
+            <p class="field-hint" id="cfBindHint">绑定前会弹确认；只改上面「站点与访问」里勾选的域名，成功后会刷新 Cloudflare 状态，并可在「站点与访问」里重新测试。</p>
           </div>
 
           <div class="card panel" data-pane="site">

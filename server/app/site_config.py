@@ -1,4 +1,13 @@
-"""站点接入配置：域名 / 端口 / TLS 四模式（生成 Caddyfile 由 root 助手应用）
+"""站点接入配置：每个域名独立的端口 / TLS / 小黄云（生成 Caddyfile 由 root 助手应用）
+
+博客前台和管理员后台是两个独立入口，可以分别配置：
+  host              —— 该入口的域名
+  http_port         —— 该入口对外 HTTP 端口
+  https_port        —— 该入口对外 HTTPS 端口
+  tls_mode          —— off / internal / auto / origin
+  cf_proxy          —— 该域名是否套了 Cloudflare 小黄云
+  cf_ssl_mode       —— Cloudflare Zone 上对应的 SSL 档位（面板只做检测 / 顺手设置）
+  cf_always_https   —— Cloudflare Zone 的 Always Use HTTPS（同上）
 
 四种 TLS 模式，覆盖 Cloudflare 的三种 SSL 设置 + 直连：
   off       —— 源站只跑 HTTP，配合 CF「Flexible」（不套小黄云直连也用它）
@@ -10,6 +19,10 @@
 面板只负责写 desired state（data/site_config.json）+ 触发一次应用请求；
 install.sh 会装一个 systemd path + oneshot 服务，以 root 身份校验并热重载，
 失败自动回滚并写状态文件，面板轮询这个状态显示结果。
+
+兼容旧配置：以前的 data/site_config.json 是一组扁平字段（http_port / https_port /
+tls_mode / cf_proxy 同时作用于两个域名），load() 会把它当作两个域名的默认值读入，
+保存后自动写成新的分域结构。
 """
 from __future__ import annotations
 
@@ -19,7 +32,7 @@ import os
 import re
 import tempfile
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -32,6 +45,9 @@ HELPER_UNITS = (Path("/etc/systemd/system/myblog-site.path"), Path("/etc/systemd
 
 HOST_RE = re.compile(r"^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
 TLS_MODES = ("off", "internal", "auto", "origin")
+CF_SSL_MODES = ("off", "flexible", "full", "strict")
+# 每个入口的 key / 界面标签 / 生成 Caddyfile 时的注释
+DOMAINS = (("blog", "博客前台", "访客入口"), ("admin", "管理员后台", "管理员入口"))
 # 单独放一个子目录：root 助手只需把这个目录放开给 caddy 用户，数据库等文件仍保持私有
 ORIGIN_DIR = DATA_DIR / "origin"
 ORIGIN_CERT_FILE = ORIGIN_DIR / "origin_cert.pem"
@@ -50,25 +66,73 @@ CF_IPV6 = (
     "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
 )
 CF_PORTS = {80, 443, 8080, 8443, 2052, 2053, 2082, 2083, 2086, 2087, 2095, 2096}
+# Cloudflare 的 Zone SSL 档位与源站 TLS 的兼容关系：Flexible 只能回源 http；
+# Full 接受自签；Full (strict) 必须是浏览器 / 系统信任的证书（Origin CA 或 LE）。
+CF_SSL_TLS = {
+    "off": {"off", "internal", "auto", "origin"},
+    "flexible": {"off"},
+    "full": {"internal", "auto", "origin"},
+    "strict": {"auto", "origin"},
+}
+
+
+@dataclass
+class DomainConfig:
+    """一个入口（博客前台或管理员后台）的独立接入配置。"""
+    host: str = ""
+    http_port: int = 80                 # 该域名对外 HTTP 端口
+    https_port: int = 443               # 该域名对外 HTTPS 端口
+    tls_mode: str = "auto"              # off | internal | auto | origin
+    cf_proxy: bool = False              # 该域名是否套了 Cloudflare 小黄云
+    cf_ssl_mode: str = ""               # 空 = 不在面板里改；off/flexible/full/strict
+    cf_always_https: Optional[bool] = None  # None = 不在面板里改
 
 
 @dataclass
 class SiteConfig:
-    blog_host: str = ""
-    admin_host: str = ""
-    app_port: int = 8000          # 源站 uvicorn 端口（Caddy 反代到这里）
-    http_port: int = 80           # 对外 HTTP 端口
-    https_port: int = 443         # 对外 HTTPS 端口
-    tls_mode: str = "auto"        # off | internal | auto | origin
-    cf_proxy: bool = False        # 域名是否套了 Cloudflare 小黄云
-    le_email: str = ""            # ACME 邮箱（可选）
+    blog: DomainConfig = field(default_factory=DomainConfig)
+    admin: DomainConfig = field(default_factory=DomainConfig)
+    app_port: int = 8000                # 源站 uvicorn 端口（Caddy 反代到这里）
+    le_email: str = ""                  # ACME 邮箱（可选，两个域名共用）
     updated_at: str = ""
+
+    # 兼容旧代码 / 旧模板里对扁平字段的读取；真正的数据在 blog / admin 里。
+    @property
+    def blog_host(self) -> str:
+        return self.blog.host
+
+    @property
+    def admin_host(self) -> str:
+        return self.admin.host
+
+    @property
+    def http_port(self) -> int:
+        return self.blog.http_port
+
+    @property
+    def https_port(self) -> int:
+        return self.blog.https_port
+
+    @property
+    def tls_mode(self) -> str:
+        return self.blog.tls_mode
+
+    @property
+    def cf_proxy(self) -> bool:
+        return self.blog.cf_proxy
+
+    def domain(self, key: str) -> DomainConfig:
+        return self.blog if key == "blog" else self.admin
+
+    def domains(self):
+        """按固定顺序返回 (key, 中文名称, 域名配置)。"""
+        return [(key, label, self.domain(key)) for key, label, _tag in DOMAINS]
 
 
 def _defaults() -> SiteConfig:
     cfg = SiteConfig()
-    cfg.blog_host = (CONFIG.get("blog_host") or "").strip().lower()
-    cfg.admin_host = (CONFIG.get("admin_host") or "").strip().lower()
+    cfg.blog.host = clean_host(CONFIG.get("blog_host") or "")
+    cfg.admin.host = clean_host(CONFIG.get("admin_host") or "")
     return cfg
 
 
@@ -114,17 +178,103 @@ def _atomic_write(path: Path, text: str, default_mode: int = 0o600) -> None:
             pass
 
 
+def _as_int(value, fallback: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _as_bool(value, fallback: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "on", "yes")
+    if value is None:
+        return fallback
+    return bool(value)
+
+
+def _as_tristate(value) -> Optional[bool]:
+    if value is None or value == "":
+        return None
+    return _as_bool(value)
+
+
+def _apply_domain(base: DomainConfig, raw: dict) -> None:
+    if not isinstance(raw, dict):
+        return
+    if "host" in raw:
+        base.host = clean_host(str(raw.get("host") or ""))
+    for key in ("http_port", "https_port"):
+        if key in raw:
+            setattr(base, key, _as_int(raw.get(key), getattr(base, key)))
+    if "tls_mode" in raw:
+        base.tls_mode = str(raw.get("tls_mode") or "").strip().lower()
+    if "cf_proxy" in raw:
+        base.cf_proxy = _as_bool(raw.get("cf_proxy"))
+    if "cf_ssl_mode" in raw:
+        base.cf_ssl_mode = str(raw.get("cf_ssl_mode") or "").strip().lower()
+    if "cf_always_https" in raw:
+        base.cf_always_https = _as_tristate(raw.get("cf_always_https"))
+
+
 def load() -> SiteConfig:
     base = _defaults()
-    if STATE_FILE.is_file():
-        try:
-            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            for key, value in data.items():
-                if hasattr(base, key) and value not in (None, ""):
-                    setattr(base, key, value)
-        except Exception:
-            pass
+    if not STATE_FILE.is_file():
+        return base
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return base
+    if not isinstance(data, dict):
+        return base
+
+    # 新格式：{"blog": {...}, "admin": {...}, ...}
+    if isinstance(data.get("blog"), dict) or isinstance(data.get("admin"), dict):
+        _apply_domain(base.blog, data.get("blog") or {})
+        _apply_domain(base.admin, data.get("admin") or {})
+    else:
+        # 旧格式：一组扁平字段同时作用于两个域名；保持原行为，直到用户在面板保存
+        for key in ("http_port", "https_port", "tls_mode", "cf_proxy"):
+            if key not in data:
+                continue
+            if key in ("http_port", "https_port"):
+                value = _as_int(data[key], getattr(base.blog, key))
+            elif key == "cf_proxy":
+                value = _as_bool(data[key])
+            else:
+                value = str(data[key] or "").strip().lower()
+            setattr(base.blog, key, value)
+            setattr(base.admin, key, value)
+        if "blog_host" in data:
+            base.blog.host = clean_host(str(data.get("blog_host") or ""))
+        if "admin_host" in data:
+            base.admin.host = clean_host(str(data.get("admin_host") or ""))
+
+    if "app_port" in data:
+        base.app_port = _as_int(data.get("app_port"), base.app_port)
+    if "le_email" in data:
+        base.le_email = str(data.get("le_email") or "")
+    if "updated_at" in data:
+        base.updated_at = str(data.get("updated_at") or "")
     return base
+
+
+def to_dict(cfg: SiteConfig) -> dict:
+    """嵌套为主，同时保留扁平别名：旧脚本 / 旧面板仍能读到，不会因为升级变更而报错。"""
+    data = asdict(cfg)
+    data.update({
+        "blog_host": cfg.blog.host,
+        "admin_host": cfg.admin.host,
+        "app_port": cfg.app_port,
+        "http_port": cfg.blog.http_port,
+        "https_port": cfg.blog.https_port,
+        "tls_mode": cfg.blog.tls_mode,
+        "cf_proxy": cfg.blog.cf_proxy,
+        "le_email": cfg.le_email,
+    })
+    return data
 
 
 def save(cfg: SiteConfig) -> None:
@@ -133,7 +283,7 @@ def save(cfg: SiteConfig) -> None:
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     # systemd path 会监听这个文件；直接 write_text 可能让 root 助手读到半截 JSON，
     # 这里用临时文件 + 原子 replace，保证它看到的永远是完整配置
-    _atomic_write(STATE_FILE, json.dumps(asdict(cfg), ensure_ascii=False, indent=2), 0o600)
+    _atomic_write(STATE_FILE, json.dumps(to_dict(cfg), ensure_ascii=False, indent=2), 0o600)
     try:
         from . import cors
         cors.invalidate_cache()   # 域名变了，同源判断要立刻用新域名
@@ -163,56 +313,141 @@ def validate_host(host: str) -> Optional[str]:
     return None
 
 
+def _port_error(label: str, name: str, port) -> Optional[str]:
+    if not isinstance(port, int) or not (1 <= port <= 65535):
+        return f"{label}：{name}不在 1–65535 之间"
+    return None
+
+
 def validate(cfg: SiteConfig) -> list[str]:
     errors: list[str] = []
-    cfg.blog_host = clean_host(cfg.blog_host)
-    cfg.admin_host = clean_host(cfg.admin_host)
-    for name, value in (("博客域名", cfg.blog_host), ("后台域名", cfg.admin_host)):
-        err = validate_host(value)
+    for _key, label, domain in cfg.domains():
+        domain.host = clean_host(domain.host)
+        err = validate_host(domain.host)
         if err:
-            errors.append(f"{name}：{err}")
-    if cfg.blog_host and cfg.blog_host == cfg.admin_host:
-        errors.append("博客域名和后台域名不能相同（两者需要独立配置、互不干扰）")
-    for name, port in (("源站端口", cfg.app_port), ("HTTP 端口", cfg.http_port), ("HTTPS 端口", cfg.https_port)):
-        if not isinstance(port, int) or not (1 <= port <= 65535):
-            errors.append(f"{name}不在 1–65535 之间")
-    if cfg.app_port == cfg.http_port or cfg.app_port == cfg.https_port:
-        errors.append("源站端口不能和对外端口重复")
-    if cfg.http_port == cfg.https_port:
-        errors.append("HTTP 和 HTTPS 对外端口不能相同")
-    if cfg.tls_mode not in TLS_MODES:
-        errors.append("TLS 模式只能是 off / internal / auto / origin")
-    if cfg.tls_mode == "origin" and not origin_cert_ready():
-        errors.append("选了「Cloudflare 源站证书」但还没上传证书和私钥（在上面粘贴 PEM 后保存）")
+            errors.append(f"{label}：{err}")
+
+    if cfg.blog.host and cfg.blog.host == cfg.admin.host:
+        errors.append("博客前台域名和管理员后台域名不能相同（两者需要独立配置、互不干扰）")
+
+    if not isinstance(cfg.app_port, int) or not (1 <= cfg.app_port <= 65535):
+        errors.append("源站端口不在 1–65535 之间")
+
+    for _key, label, domain in cfg.domains():
+        for name, port in (("HTTP 端口", domain.http_port), ("HTTPS 端口", domain.https_port)):
+            err = _port_error(label, name, port)
+            if err:
+                errors.append(err)
+        if domain.http_port == domain.https_port:
+            errors.append(f"{label}：HTTP 和 HTTPS 对外端口不能相同")
+        if domain.tls_mode not in TLS_MODES:
+            errors.append(f"{label}：TLS 模式只能是 off / internal / auto / origin")
+        if domain.cf_ssl_mode and domain.cf_ssl_mode not in CF_SSL_MODES:
+            errors.append(f"{label}：Cloudflare SSL 档位只能是 off / flexible / full / strict（或留空）")
+        if domain.cf_proxy:
+            origin_port = domain.http_port if domain.tls_mode == "off" else domain.https_port
+            if origin_port not in CF_PORTS:
+                errors.append(
+                    f"{label}：套了小黄云时，回源端口 {origin_port} 不在 Cloudflare 支持的白名单端口里"
+                    f"（{', '.join(map(str, sorted(CF_PORTS)))}）"
+                )
+            if domain.cf_ssl_mode:
+                allowed = CF_SSL_TLS.get(domain.cf_ssl_mode, set())
+                if domain.tls_mode not in allowed:
+                    errors.append(
+                        f"{label}：Cloudflare SSL 是 {domain.cf_ssl_mode}，但源站 TLS 是 {domain.tls_mode}，"
+                        "两边对不上（Flexible 需要源站 HTTP；Full 需要自签 / 有效 HTTPS；Full (strict) 需要有效证书）"
+                    )
+            if domain.cf_ssl_mode == "off" and domain.cf_always_https is True:
+                errors.append(f"{label}：Cloudflare SSL 关了，不能再要求 Always Use HTTPS")
+        # 灰云时 CF 不终止 TLS，SSL / Always HTTPS 只是留作以后开橙云用，不拦保存
+
+    # 两个域名可能共用同一个监听端口：同一种协议可以共用 listener，HTTP 和 HTTPS
+    # 混在同一个端口上则 Caddy 无法同时绑定，必须拦下。
+    listeners: dict[int, tuple[str, str]] = {}
+    for _key, label, domain in cfg.domains():
+        scheme = "http" if domain.tls_mode == "off" else "https"
+        port = domain.http_port if scheme == "http" else domain.https_port
+        if port in listeners and listeners[port][0] != scheme:
+            other_scheme, other_label = listeners[port]
+            errors.append(
+                f"{label}和{other_label}都要监听端口 {port}，但一个是 {scheme.upper()}、一个是 {other_scheme.upper()}；"
+                "同一个端口不能同时跑 HTTP 和 HTTPS，请给其中一个换端口"
+            )
+        else:
+            listeners.setdefault(port, (scheme, label))
+    if cfg.app_port in listeners:
+        label = listeners[cfg.app_port][1]
+        errors.append(f"源站端口 {cfg.app_port} 和{label}的对外端口重复，Caddy 会反代到自己")
+
+    if any(domain.tls_mode == "origin" for _key, _label, domain in cfg.domains()) and not origin_cert_ready():
+        errors.append("选了「Cloudflare 源站证书」但还没上传证书和私钥（在下面粘贴 PEM 后保存）")
     if cfg.le_email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", cfg.le_email):
         errors.append("ACME 邮箱格式不对")
-    if cfg.cf_proxy:
-        if cfg.http_port not in CF_PORTS:
-            errors.append(f"套了小黄云时 HTTP 端口只能是 Cloudflare 支持的端口（{', '.join(map(str, sorted(CF_PORTS)))}）")
-        if cfg.tls_mode != "off" and cfg.https_port not in CF_PORTS:
-            errors.append(f"套了小黄云时 HTTPS 端口只能是 Cloudflare 支持的端口（{', '.join(map(str, sorted(CF_PORTS)))}）")
     return errors
 
 
+def _cert_covers(host: str, names: list[str]) -> bool:
+    """粗略判断证书 SAN 是否覆盖某个域名（支持单层 *.example.com）。"""
+    host = (host or "").lower().rstrip(".")
+    for raw in names or []:
+        name = str(raw or "").lower().rstrip(".")
+        if not name:
+            continue
+        if name == host:
+            return True
+        if name.startswith("*."):
+            tail = name[2:]
+            if host.endswith("." + tail) and host.count(".") == tail.count(".") + 1:
+                return True
+    return False
+
+
 def warnings(cfg: SiteConfig) -> list[str]:
-    """不阻止保存、但需要管理员知道的风险提示。"""
+    """不阻止保存、但需要管理员知道的风险提示。按域名给出，避免不知道是哪一边。"""
     out: list[str] = []
-    if cfg.cf_proxy and cfg.tls_mode == "auto":
-        out.append("小黄云 + 自动证书：Cloudflare 会挡住 TLS-ALPN 校验，Let's Encrypt 很可能签不下来。建议改成「④ Cloudflare 源站证书 + Full (strict)」，或「② 自签 + Full」。")
-    if cfg.cf_proxy and cfg.tls_mode == "internal":
-        out.append("小黄云 + 自签证书：Cloudflare 只能选「Full」，访客浏览器看到的是 CF 的证书，所以能用；但源站证书不受信任，建议换成「④ Cloudflare 源站证书 + Full (strict)」。")
-    if cfg.cf_proxy and cfg.tls_mode == "origin":
-        out.append("小黄云 + 源站证书：Cloudflare 后台把 SSL 设为「Full (strict)」，源站证书就不用再管了（Origin CA 证书有效期通常 15 年）。")
-    if cfg.cf_proxy and cfg.tls_mode == "off":
-        out.append("小黄云 + HTTP：对应 Cloudflare 的「Flexible」，Cloudflare 到源站这一段是明文，安全性较差；有条件建议换成「④ 源站证书 + Full (strict)」。")
+    for _key, label, domain in cfg.domains():
+        prefix = f"{label}："
+        if domain.cf_proxy and domain.tls_mode == "auto":
+            out.append(prefix + "小黄云 + 自动证书：Cloudflare 会挡住 TLS-ALPN 校验，Let's Encrypt 很可能签不下来。建议改成「④ Cloudflare 源站证书 + Full (strict)」，或「② 自签 + Full」。")
+        if domain.cf_proxy and domain.tls_mode == "internal":
+            out.append(prefix + "小黄云 + 自签证书：Cloudflare 只能选「Full」，访客浏览器看到的是 CF 的证书，所以能用；但源站证书不受信任，建议换成「④ Cloudflare 源站证书 + Full (strict)」。")
+        if domain.cf_proxy and domain.tls_mode == "origin":
+            out.append(prefix + "小黄云 + 源站证书：Cloudflare 后台把 SSL 设为「Full (strict)」，源站证书就不用再管了（Origin CA 证书有效期通常 15 年）。")
+        if domain.cf_proxy and domain.tls_mode == "off":
+            out.append(prefix + "小黄云 + HTTP：对应 Cloudflare 的「Flexible」，Cloudflare 到源站这一段是明文，安全性较差；有条件建议换成「④ 源站证书 + Full (strict)」。")
+        # Cloudflare 的「支持端口」只是允许访客从这些端口进来；回源默认仍是 443 / 80。
+        # 源站换端口必须在 CF 的 Origin Rules 里单独指定，否则边缘会连默认端口。
+        if domain.cf_proxy and domain.tls_mode != "off" and domain.https_port != 443:
+            out.append(prefix + f"HTTPS 源站端口是 {domain.https_port}：访客要访问 https://域名:{domain.https_port}，或者在 CF 的 Origin Rules 里把「回源端口」改成 {domain.https_port}（否则访客走标准 443 时 Cloudflare 仍会连源站 443）。")
+        if domain.cf_proxy and domain.tls_mode == "off" and domain.http_port != 80:
+            out.append(prefix + f"HTTP 源站端口是 {domain.http_port}：访客要访问 http://域名:{domain.http_port}，或者在 CF 的 Origin Rules 里把「回源端口」改成 {domain.http_port}（否则访客走标准 80 时 Cloudflare 仍会连源站 80）。")
+        if domain.cf_proxy and domain.cf_always_https is False and domain.cf_ssl_mode != "off":
+            out.append(prefix + "Cloudflare 的 Always Use HTTPS 是关的：访客走 http 时不会自动跳 https，建议打开。")
+        if not domain.cf_proxy and domain.tls_mode == "off":
+            out.append(prefix + "没套小黄云又用 HTTP 明文：浏览器会提示不安全，建议至少用「② 自签」或「③ 自动证书」。")
+        if domain.tls_mode == "auto" and (domain.https_port != 443 or domain.http_port != 80):
+            out.append(prefix + "自动证书通常需要 80 / 443 可访问；用了自定义端口时，Let's Encrypt 可能签不下来，建议改用源站证书或自签。")
+        if not domain.cf_proxy:
+            used_port = domain.http_port if domain.tls_mode == "off" else domain.https_port
+            used_default = 80 if domain.tls_mode == "off" else 443
+            if used_port != used_default:
+                scheme = "HTTP" if domain.tls_mode == "off" else "HTTPS"
+                out.append(prefix + f"用了非标准端口：访问时要带端口号（{scheme} {used_port}）。")
+
+    modes = {d.cf_ssl_mode for _k, _l, d in cfg.domains() if d.cf_proxy and d.cf_ssl_mode}
+    https_flags = {d.cf_always_https for _k, _l, d in cfg.domains() if d.cf_proxy and d.cf_always_https is not None}
+    if len(modes) > 1 or len(https_flags) > 1:
+        out.append("两个域名的 Cloudflare SSL / Always Use HTTPS 设置不同：如果它们在同一个 Cloudflare Zone，Zone 级设置只能有一套，无法同时成立；请拆到不同 Zone，或用 Configuration Rules 按域名覆盖。小黄云开关和源站端口 / TLS 不受这个限制，仍然可以各设各的。")
+
     info = origin_cert_info()
     if info.get("set") and info.get("days_left") is not None and info["days_left"] < 14:
         out.append(f"源站证书还有 {info['days_left']} 天过期，记得去 Cloudflare 重新签发并粘贴。")
-    if not cfg.cf_proxy and cfg.tls_mode == "off":
-        out.append("没套小黄云又用 HTTP 明文：浏览器会提示不安全，建议至少用「② 自签」或「③ 自动证书」。")
-    if cfg.http_port not in (80, 443) or cfg.https_port not in (80, 443):
-        if not cfg.cf_proxy:
-            out.append(f"用了非标准端口：访问时要带端口号（HTTP {cfg.http_port} / HTTPS {cfg.https_port}）。")
+    if info.get("set"):
+        origin_hosts = [(label, d.host) for _k, label, d in cfg.domains() if d.tls_mode == "origin"]
+        for label, host in origin_hosts:
+            if host and info.get("names") and not _cert_covers(host, info["names"]):
+                out.append(f"{label}：当前源站证书的域名列表（{', '.join(info['names'])}）不包含 {host}；两个域名都用源站证书时，证书要同时包含两个域名，否则这个入口会握手失败。")
     return out
 
 
@@ -300,6 +535,27 @@ def clear_origin_cert() -> None:
             pass
 
 
+# ---------- 对外访问地址 ----------
+def public_url(cfg: SiteConfig, key: str = "blog", host: str = "") -> str:
+    """某个入口的浏览器访问地址（含非标准端口）；套了 CF 时由 CF 边缘的 443 提供。
+
+    host 只在「站点配置已保存、root 助手还没应用」时由调用方传入 config.json 里
+    当前真正生效的域名，避免 301 跳到还没接管的域名。
+    """
+    domain = cfg.domain(key)
+    host = clean_host(host or domain.host)
+    if not host:
+        return ""
+    if domain.cf_proxy:
+        return f"https://{host}"
+    if domain.tls_mode == "off":
+        scheme, port, default = "http", domain.http_port, 80
+    else:
+        scheme, port, default = "https", domain.https_port, 443
+    authority = host if port == default else f"{host}:{port}"
+    return f"{scheme}://{authority}"
+
+
 # ---------- Caddyfile ----------
 SEC_HEADERS = (
     '\theader {\n'
@@ -322,32 +578,34 @@ ACME_ISSUERS = (
 
 
 def build_caddyfile(cfg: SiteConfig) -> str:
-    """按三种 TLS 模式生成 Caddyfile（和 install.sh 生成的保持同一套安全头）。"""
+    """按每个域名自己的 TLS / 端口生成 Caddyfile（和 install.sh 保持同一套安全头）。"""
     app = f"127.0.0.1:{cfg.app_port}"
+    domains = cfg.domains()
     lines: list[str] = ["# 我的博客 —— 由后台「站点与访问」生成（root 助手应用）", "{", "\tadmin localhost:2019"]
-    if cfg.cf_proxy:
-        # 套了小黄云：信任 Cloudflare 出口 IP，并用 CF-Connecting-IP 还原访客真实 IP
-        # （否则限流 / 封禁 / 访客日志看到的都是 Cloudflare 边缘节点的地址）
+    if any(domain.cf_proxy for _key, _label, domain in domains):
+        # trusted_proxies / client_ip_headers 是 Caddy 的全局选项，无法按站点块拆开：
+        # 只要任意一个域名套了小黄云，就全局信任 CF 出口 IP。由于只对 CF 网段生效，
+        # 另一个直连域名不会被伪造的 CF-Connecting-IP 影响。
         lines.append("\tservers {")
         lines.append("\t\ttrusted_proxies static " + " ".join(CF_IPV4 + CF_IPV6))
         lines.append("\t\tclient_ip_headers CF-Connecting-IP")
         lines.append("\t}")
 
-    def site_block(host: str, *, admin: bool) -> str:
-        if cfg.tls_mode == "off":
-            addr = f"http://{host}" + (f":{cfg.http_port}" if cfg.http_port != 80 else "")
+    def site_block(domain: DomainConfig) -> str:
+        if domain.tls_mode == "off":
+            addr = f"http://{domain.host}" + (f":{domain.http_port}" if domain.http_port != 80 else "")
         else:
-            addr = f"https://{host}" + (f":{cfg.https_port}" if cfg.https_port != 443 else "")
+            addr = f"https://{domain.host}" + (f":{domain.https_port}" if domain.https_port != 443 else "")
         out = [f"{addr} {{"]
-        if cfg.tls_mode == "internal":
+        if domain.tls_mode == "internal":
             out.append("\ttls internal")
-        elif cfg.tls_mode == "auto":
+        elif domain.tls_mode == "auto":
             out.append(ACME_ISSUERS.rstrip())
-        elif cfg.tls_mode == "origin":
+        elif domain.tls_mode == "origin":
             out.append(f"\ttls {ORIGIN_CERT_FILE} {ORIGIN_KEY_FILE}")
         out.append("\tencode zstd gzip")
         out.append(f"\treverse_proxy {app}")
-        if cfg.tls_mode != "off":
+        if domain.tls_mode != "off":
             out.append('\theader Strict-Transport-Security "max-age=31536000"')
         out.append(SEC_HEADERS.rstrip())
         out.append("}")
@@ -356,10 +614,9 @@ def build_caddyfile(cfg: SiteConfig) -> str:
     if cfg.le_email:
         lines.append(f"\temail {cfg.le_email}")
     lines.append("}")
-    lines.append("")
-    lines.append(site_block(cfg.blog_host, admin=False))
-    lines.append("")
-    lines.append(site_block(cfg.admin_host, admin=True))
+    for _key, _label, domain in domains:
+        lines.append("")
+        lines.append(site_block(domain))
     lines.append("")
     return "\n".join(lines)
 
@@ -400,7 +657,23 @@ def read_status() -> dict:
 def snapshot() -> dict:
     cfg = load()
     return {
-        "config": asdict(cfg),
+        "config": to_dict(cfg),
+        "domains": [
+            {
+                "key": key,
+                "label": label,
+                "tag": tag,
+                "host": domain.host,
+                "http_port": domain.http_port,
+                "https_port": domain.https_port,
+                "tls_mode": domain.tls_mode,
+                "cf_proxy": domain.cf_proxy,
+                "cf_ssl_mode": domain.cf_ssl_mode,
+                "cf_always_https": domain.cf_always_https,
+            }
+            for key, label, tag in DOMAINS
+            for domain in (cfg.domain(key),)
+        ],
         "errors": validate(cfg),
         "warnings": warnings(cfg),
         "caddyfile": build_caddyfile(cfg),
@@ -418,14 +691,14 @@ def snapshot() -> dict:
 
 def apply_hosts_to_config(cfg: SiteConfig) -> None:
     """（root 助手在 Caddy 校验通过后调用）把域名写进 config.json，应用 10 秒内自动生效。"""
-    https = cfg.tls_mode != "off" or cfg.cf_proxy
+    https = any(domain.tls_mode != "off" or domain.cf_proxy for _key, _label, domain in cfg.domains())
     raw = {}
     try:
         if CONFIG_FILE.is_file():
             raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except Exception:
         raw = {}
-    raw.update({"blog_host": cfg.blog_host, "admin_host": cfg.admin_host, "https": https})
+    raw.update({"blog_host": cfg.blog.host, "admin_host": cfg.admin.host, "https": https})
     # 原子替换：应用进程会按 mtime 热加载 config.json，不能让它读到写了一半的文件；
     # 同时保留原来的 0600 / myblog:myblog，避免把 Token 暴露给其他用户
     _atomic_write(CONFIG_FILE, json.dumps(raw, ensure_ascii=False, indent=2), 0o600)
@@ -436,7 +709,7 @@ def write_status(state: str, detail: str, cfg: Optional[SiteConfig] = None) -> N
         "state": state,
         "detail": detail,
         "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "config": asdict(cfg) if cfg else None,
+        "config": to_dict(cfg) if cfg else None,
     }
     _atomic_write(STATUS_FILE, json.dumps(payload, ensure_ascii=False, indent=2), 0o644)
 

@@ -5,6 +5,8 @@ import asyncio
 import socket
 import ssl
 import time
+from typing import Optional
+
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -14,31 +16,69 @@ from . import archive_sync, common, frontend_export, site_config
 router = APIRouter()
 
 
-class SitePayload(BaseModel):
-    blog_host: str = Field(default="", max_length=253)
-    admin_host: str = Field(default="", max_length=253)
-    app_port: int = Field(default=8000, ge=1, le=65535)
+class DomainPayload(BaseModel):
+    host: str = Field(default="", max_length=253)
     http_port: int = Field(default=80, ge=1, le=65535)
     https_port: int = Field(default=443, ge=1, le=65535)
     tls_mode: str = Field(default="auto", max_length=12)
     cf_proxy: bool = False
-    le_email: str = Field(default="", max_length=120)
+    cf_ssl_mode: str = Field(default="", max_length=12)
+    cf_always_https: Optional[bool] = None
+
+
+class SitePayload(BaseModel):
+    """新结构：blog / admin 各一份；同时接受旧的扁平字段，避免旧页面缓存保存时 422。"""
+    blog: Optional[DomainPayload] = None
+    admin: Optional[DomainPayload] = None
+    app_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    le_email: Optional[str] = Field(default=None, max_length=120)
+
+    # 旧版扁平字段（http_port / https_port / tls_mode / cf_proxy 同时作用于两个域名）
+    blog_host: Optional[str] = Field(default=None, max_length=253)
+    admin_host: Optional[str] = Field(default=None, max_length=253)
+    http_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    https_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    tls_mode: Optional[str] = Field(default=None, max_length=12)
+    cf_proxy: Optional[bool] = None
+
+
+def _domain_from(payload: DomainPayload) -> site_config.DomainConfig:
+    domain = site_config.DomainConfig(
+        host=site_config.clean_host(payload.host),
+        http_port=payload.http_port,
+        https_port=payload.https_port,
+        tls_mode=(payload.tls_mode or "").strip().lower(),
+        cf_proxy=bool(payload.cf_proxy),
+        cf_ssl_mode=(payload.cf_ssl_mode or "").strip().lower(),
+        cf_always_https=payload.cf_always_https,
+    )
+    return domain
+
+
+def _legacy_domain(base: site_config.DomainConfig, payload: SitePayload, host: Optional[str]) -> site_config.DomainConfig:
+    """旧客户端只发扁平字段：没发的项沿用当前配置，避免把分域设置意外清掉。"""
+    domain = site_config.DomainConfig(
+        host=site_config.clean_host(host if host is not None else base.host),
+        http_port=payload.http_port if payload.http_port is not None else base.http_port,
+        https_port=payload.https_port if payload.https_port is not None else base.https_port,
+        tls_mode=((payload.tls_mode if payload.tls_mode is not None else base.tls_mode) or "").strip().lower(),
+        cf_proxy=bool(payload.cf_proxy) if payload.cf_proxy is not None else base.cf_proxy,
+        cf_ssl_mode=base.cf_ssl_mode,
+        cf_always_https=base.cf_always_https,
+    )
+    return domain
 
 
 def _from_payload(payload: SitePayload) -> site_config.SiteConfig:
-    cfg = site_config.SiteConfig(
-        blog_host=payload.blog_host,
-        admin_host=payload.admin_host,
-        app_port=payload.app_port,
-        http_port=payload.http_port,
-        https_port=payload.https_port,
-        tls_mode=payload.tls_mode.strip().lower(),
-        cf_proxy=bool(payload.cf_proxy),
-        le_email=payload.le_email.strip(),
+    base = site_config.load()
+    blog = _domain_from(payload.blog) if payload.blog is not None else _legacy_domain(base.blog, payload, payload.blog_host)
+    admin = _domain_from(payload.admin) if payload.admin is not None else _legacy_domain(base.admin, payload, payload.admin_host)
+    return site_config.SiteConfig(
+        blog=blog,
+        admin=admin,
+        app_port=payload.app_port if payload.app_port is not None else base.app_port,
+        le_email=(payload.le_email if payload.le_email is not None else base.le_email).strip(),
     )
-    cfg.blog_host = site_config.clean_host(cfg.blog_host)
-    cfg.admin_host = site_config.clean_host(cfg.admin_host)
-    return cfg
 
 
 @router.get("/site")
@@ -109,8 +149,9 @@ async def delete_origin_cert(request: Request):
     site_config.clear_origin_cert()
     cfg = site_config.load()
     detail = ""
-    if cfg.tls_mode == "origin":
-        detail = "当前 TLS 模式还是「④ 源站证书」：重新上传证书，或换成别的模式后再保存并应用，否则应用会被拦下（旧配置仍然生效）"
+    origin_domains = [label for _key, label, domain in cfg.domains() if domain.tls_mode == "origin"]
+    if origin_domains:
+        detail = "当前 " + "、".join(origin_domains) + " 还是「④ 源站证书」：重新上传证书，或换成别的模式后再保存并应用，否则应用会被拦下（旧配置仍然生效）"
     return {"ok": True, "cert": site_config.origin_cert_info(), "detail": detail}
 
 
@@ -186,11 +227,11 @@ def _tls_probe(host: str, port: int, verify: bool, mode: str = "auto") -> dict:
         return {"name": "TLS 证书", "ok": False, "detail": f"TLS 握手失败：{e}"}
 
 
-async def _check_through_caddy(host: str, cfg: site_config.SiteConfig) -> dict:
-    if cfg.tls_mode == "off":
-        port, scheme = cfg.http_port, "http"
+async def _check_through_caddy(host: str, domain: site_config.DomainConfig) -> dict:
+    if domain.tls_mode == "off":
+        port, scheme = domain.http_port, "http"
     else:
-        port, scheme = cfg.https_port, "https"
+        port, scheme = domain.https_port, "https"
     url = f"{scheme}://127.0.0.1:{port}/healthz"
     try:
         async with httpx.AsyncClient(timeout=8.0, verify=False, follow_redirects=False) as client:
@@ -201,13 +242,13 @@ async def _check_through_caddy(host: str, cfg: site_config.SiteConfig) -> dict:
         return {"name": "Caddy 路由", "ok": False, "detail": f"经 127.0.0.1:{port} 访问失败：{e}"}
 
 
-async def _check_public(host: str, cfg: site_config.SiteConfig) -> dict:
-    if cfg.cf_proxy:
+async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
+    if domain.cf_proxy:
         url = f"https://{host}/healthz"
-    elif cfg.tls_mode == "off":
-        url = f"http://{host}" + ("" if cfg.http_port == 80 else f":{cfg.http_port}") + "/healthz"
+    elif domain.tls_mode == "off":
+        url = f"http://{host}" + ("" if domain.http_port == 80 else f":{domain.http_port}") + "/healthz"
     else:
-        url = f"https://{host}" + ("" if cfg.https_port == 443 else f":{cfg.https_port}") + "/healthz"
+        url = f"https://{host}" + ("" if domain.https_port == 443 else f":{domain.https_port}") + "/healthz"
     try:
         async with httpx.AsyncClient(timeout=10.0, verify=True, follow_redirects=True) as client:
             r = await client.get(url)
@@ -217,7 +258,7 @@ async def _check_public(host: str, cfg: site_config.SiteConfig) -> dict:
         detail = f"{url} → {r.status_code}"
         if via_cf:
             detail += f"；Cloudflare 已代理（cf-ray {cf_ray or '有'}）"
-        elif cfg.cf_proxy:
+        elif domain.cf_proxy:
             detail += "；⚠️ 没看到 Cloudflare 头，可能小黄云没开或 DNS 还没生效"
         return {"name": "公网访问", "ok": r.status_code == 200, "detail": detail, "_via_cf": via_cf}
     except Exception as e:
@@ -226,7 +267,7 @@ async def _check_public(host: str, cfg: site_config.SiteConfig) -> dict:
 
 @router.post("/site/test")
 async def test_site(payload: SitePayload, request: Request):
-    """按当前表单（未保存也可以）做一次连通性体检：DNS、应用、TLS、Caddy 路由、公网。"""
+    """按当前表单（未保存也可以）分别检查两个域名的 DNS、TLS、Caddy 路由和公网访问。"""
     common.require_cap(request, "site")
     cfg = _from_payload(payload)
     errors = site_config.validate(cfg)
@@ -234,43 +275,60 @@ async def test_site(payload: SitePayload, request: Request):
         return {"ok": False, "checks": [{"name": "配置校验", "ok": False, "detail": "；".join(errors)}], "summary": "配置有问题，先改好再测"}
 
     checks: list[dict] = []
-    for host, label in ((cfg.blog_host, "博客域名"), (cfg.admin_host, "后台域名")):
-        res = await _check_dns(host)
+    loop = asyncio.get_running_loop()
+
+    # DNS 两个域名并行查，避免一个慢把总时间拖到 30 秒以上
+    dns_results = await asyncio.gather(*[_check_dns(domain.host) for _key, _label, domain in cfg.domains()])
+    for (_key, label, _domain), res in zip(cfg.domains(), dns_results):
         res["name"] = f"{label} DNS"
         checks.append(res)
 
     checks.append(await _check_origin(cfg.app_port))
 
-    if cfg.tls_mode != "off":
-        checks.append(
-            await asyncio.get_running_loop().run_in_executor(
-                None, _tls_probe, cfg.blog_host, cfg.https_port, cfg.tls_mode == "auto", cfg.tls_mode
-            )
-        )
-        if cfg.tls_mode == "origin":
-            info = site_config.origin_cert_info()
-            checks.append({
-                "name": "源站证书",
-                "ok": bool(info.get("set")),
-                "detail": (f"有效到 {info.get('not_after', '?')}（剩 {info.get('days_left', '?')} 天）"
-                           f"，域名：{', '.join(info.get('names') or []) or '未解析到域名'}")
-                if info.get("set") else "还没上传 Cloudflare 源站证书",
-            })
-    else:
-        checks.append({"name": "TLS 证书", "ok": True, "detail": "当前是 HTTP 模式（配合 Cloudflare Flexible），不需要源站证书"})
-
-    checks.append(await _check_through_caddy(cfg.blog_host, cfg))
-    checks.append(await _check_through_caddy(cfg.admin_host, cfg))
-    public = await _check_public(cfg.blog_host, cfg)
-    via_cf = public.pop("_via_cf", None)
-    checks.append(public)
-    if cfg.cf_proxy:
-        if via_cf:
-            checks.append({"name": "小黄云代理", "ok": True,
-                           "detail": "响应里有 cf-ray，确认走 Cloudflare CDN；Caddy 已按 CF 段还原访客真实 IP"})
+    tls_jobs = []
+    for _key, label, domain in cfg.domains():
+        if domain.tls_mode == "off":
+            checks.append({"name": f"{label} TLS 证书", "ok": True, "detail": "当前是 HTTP 模式（配合 Cloudflare Flexible），不需要源站证书"})
         else:
-            checks.append({"name": "小黄云代理", "ok": False,
-                           "detail": "没看到 cf-ray：确认 DNS 记录是橙云、Zone 没暂停、代理状态为 Proxied，并等几十秒 DNS 生效"})
+            tls_jobs.append((label, domain, loop.run_in_executor(
+                None, _tls_probe, domain.host, domain.https_port, domain.tls_mode == "auto", domain.tls_mode
+            )))
+    for label, _domain, job in tls_jobs:
+        res = await job
+        res["name"] = f"{label} TLS 证书"
+        checks.append(res)
+
+    if any(domain.tls_mode == "origin" for _key, _label, domain in cfg.domains()):
+        info = site_config.origin_cert_info()
+        checks.append({
+            "name": "源站证书",
+            "ok": bool(info.get("set")),
+            "detail": (f"有效到 {info.get('not_after', '?')}（剩 {info.get('days_left', '?')} 天）"
+                       f"，域名：{', '.join(info.get('names') or []) or '未解析到域名'}")
+            if info.get("set") else "还没上传 Cloudflare 源站证书",
+        })
+
+    caddy_results = await asyncio.gather(*[
+        _check_through_caddy(domain.host, domain) for _key, _label, domain in cfg.domains()
+    ])
+    for (_key, label, _domain), res in zip(cfg.domains(), caddy_results):
+        res["name"] = f"{label} Caddy 路由"
+        checks.append(res)
+
+    public_results = await asyncio.gather(*[
+        _check_public(domain.host, domain) for _key, _label, domain in cfg.domains()
+    ])
+    for (_key, label, domain), res in zip(cfg.domains(), public_results):
+        via_cf = res.pop("_via_cf", None)
+        res["name"] = f"{label} 公网访问"
+        checks.append(res)
+        if domain.cf_proxy:
+            if via_cf:
+                checks.append({"name": f"{label} 小黄云代理", "ok": True,
+                               "detail": "响应里有 cf-ray，确认走 Cloudflare CDN；Caddy 已按 CF 段还原访客真实 IP"})
+            else:
+                checks.append({"name": f"{label} 小黄云代理", "ok": False,
+                               "detail": "没看到 cf-ray：确认 DNS 记录是橙云、Zone 没暂停、代理状态为 Proxied，并等几十秒 DNS 生效"})
 
     failed = [c for c in checks if not c["ok"]]
     summary = "全部通过" if not failed else f"{len(failed)} 项没通过：" + "、".join(c["name"] for c in failed)

@@ -47,16 +47,7 @@ def public_base() -> str:
             return ""
     except ValueError:
         pass
-    https = bool(cfg.cf_proxy) or (bool(CONFIG.get("https", True)) and (cfg.tls_mode or "auto") != "off")
-    port = cfg.https_port if https else cfg.http_port
-    default_port = 443 if https else 80
-    authority = host
-    try:
-        if int(port) != default_port:
-            authority = f"{host}:{int(port)}"
-    except (TypeError, ValueError):
-        pass
-    return f"{'https' if https else 'http'}://{authority}"
+    return site_config.public_url(cfg, "blog")
 
 
 def recent_targets(base: str) -> list[str]:
