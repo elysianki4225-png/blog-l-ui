@@ -102,7 +102,10 @@ async function api(path, options) {
   if (!res.ok) {
     // 服务端要求人机验证（站点开了 Turnstile 入口验证 / 高频挑战）
     if (body && body.turnstile_required && window.TurnstileGate) {
-      TurnstileGate.showGate({ siteKey: body.site_key }).then(() => location.reload());
+      // 多个接口同时 403 时只保留一个验证弹层，别重复渲染 widget / 重复 reload。
+      if (!TurnstileGate.isOpen()) {
+        TurnstileGate.showGate({ siteKey: body.site_key }).then(() => location.reload());
+      }
       throw new Error('请先完成人机验证');
     }
     const msg = (body && typeof body.detail === 'string' && body.detail.trim())

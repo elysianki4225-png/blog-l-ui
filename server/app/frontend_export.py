@@ -104,7 +104,8 @@ def build_zip(base: str, host: str) -> tuple[bytes, str]:
     index = index.replace('<link rel="icon" href="/favicon.ico" type="image/svg+xml">',
                           '<link rel="icon" href="/static/shared/icon.svg" type="image/svg+xml">', 1)
     if base:
-        inject = '<script>window.MYBLOG_API_BASE = ' + json.dumps(base) + ';</script>'
+        safe_base = json.dumps(base, ensure_ascii=False).replace("</", "<\\/")
+        inject = '<script>window.MYBLOG_API_BASE = ' + safe_base + ';</script>'
         index = index.replace("<head>", "<head>\n" + inject, 1)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:

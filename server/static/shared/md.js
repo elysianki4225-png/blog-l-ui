@@ -14,6 +14,9 @@
   function sanitizeUrl(url) {
     const u = String(url || '').trim();
     if (/^(https?:|mailto:)/i.test(u)) return u;
+    // //evil.com 会被浏览器当成站外地址；/\evil.com 在部分浏览器里也会归一成 //。
+    // 站内相对路径只放行单斜杠、#、./、../，避免 Markdown 链接变成开放重定向。
+    if (u.slice(0, 2) === '//' || (u.charAt(0) === '/' && u.charAt(1) === '\\')) return '#';
     if (/^(\/|#|\.\/|\.\.\/)/.test(u)) return u;
     return '#';
   }

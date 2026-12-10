@@ -70,11 +70,13 @@ def config() -> dict:
     if _cfg_cache["cfg"] is not None and now - _cfg_cache["ts"] < 5:
         return _cfg_cache["cfg"]
     s = _settings()
-    enabled = s["turnstile_enabled"] == "1" and keys_configured()
+    site_key = (s["turnstile_site_key"] or "").strip()
+    configured = bool(site_key and (s["turnstile_secret"] or "").strip())
+    enabled = s["turnstile_enabled"] == "1" and configured
     cfg = {
         "enabled": enabled,
-        "configured": keys_configured(),
-        "site_key": (s["turnstile_site_key"] or "").strip(),
+        "configured": configured,
+        "site_key": site_key,
         "blog_gate": enabled and s["turnstile_blog_gate"] == "1",
         "api_guard": enabled and s["turnstile_api_guard"] == "1",
         "login": enabled and s["turnstile_login"] == "1",
@@ -144,9 +146,13 @@ async def verify_token(token: str, ip: str = "") -> tuple[bool, str]:
             payload = resp.json()
     except Exception:
         return False, "连不上 Cloudflare 校验服务，请稍后再试"
+    if not isinstance(payload, dict):
+        return False, "校验服务返回异常，请稍后再试"
     if payload.get("success"):
         return True, ""
-    codes = payload.get("error-codes") or []
+    codes = payload.get("error-codes")
+    if not isinstance(codes, (list, tuple, set)):
+        codes = []
     if "timeout-or-duplicate" in codes:
         return False, "验证已过期，请重新验证"
     if "invalid-input-secret" in codes:
@@ -174,10 +180,11 @@ def render_gate(site_key: str, site_name: str, next_url: str) -> str:
     """渲染「正在进行安全验证」整页（和 Cloudflare 那样的拦截页体验）。"""
     template = GATE_FILE.read_text(encoding="utf-8")
     safe_next = json.dumps(next_url, ensure_ascii=False).replace("</", "<\\/")
+    safe_key = json.dumps(site_key or "", ensure_ascii=False).replace("</", "<\\/")
     return (
         template
         .replace("__SITE_NAME__", html_lib.escape(site_name or "我的博客"))
-        .replace("__SITE_KEY__", json.dumps(site_key or "", ensure_ascii=False))
+        .replace("__SITE_KEY__", safe_key)
         .replace("__NEXT_URL__", safe_next)
     )
 
