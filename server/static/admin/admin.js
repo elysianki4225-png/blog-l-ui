@@ -4550,8 +4550,8 @@ async function applyUpdate() {
   const latest = updateInfo.latest || {};
   const ok = await confirmDialog({
     title: '更新到 GitHub 最新版',
-    bodyHTML: `将从 GitHub main 拉取 <b>${esc(latest.short || '最新版')}</b>，先备份旧代码，再装依赖、重启服务并检查 <code>/healthz</code>。失败会自动回滚。<br><br><b>更新只替换程序代码，不会覆盖 data/ 与 config.json；但新版本启动可能写入 / 迁移数据库。</b><br>升级有风险，请确认你已经备份过 data/。`,
-    confirmLabel: '我已备份，开始更新',
+    bodyHTML: `将从 GitHub main 拉取 <b>${esc(latest.short || '最新版')}</b>，先备份旧代码，再装依赖、重启服务并检查 <code>/healthz</code>。失败会自动回滚。<br><br><b>这个功能目前未在真实服务器上测试，不建议生产使用。</b><br><b>供应链投毒风险：</b>助手以 root 从 GitHub main 下载代码并执行依赖安装，没有 commit 签名或依赖哈希校验；如果仓库、账号、PyPI 包或下载链路被篡改，恶意代码可能在更新时以 root 执行。<br><br><b>更新只替换程序代码，不会覆盖 data/ 与 config.json；但新版本启动可能写入 / 迁移数据库。</b><br>请确认你已经备份过 data/，并理解上述风险。`,
+    confirmLabel: '我知道风险，仍要更新',
     danger: true,
   });
   if (!ok) return;

@@ -11,7 +11,7 @@
 #  环境变量：
 #    MYBLOG_HOME            安装目录（默认 /opt/myblog）
 #    MYBLOG_PORT            后端端口（默认 8080）
-#    说明：在线更新在后台「系统更新」里（root 助手负责下载 / 自检 / 回滚）；
+#    说明：在线更新在后台「系统更新」里（实验性，未在真实服务器测试，不建议生产使用；存在供应链投毒风险）；
 #          l-ui 继续负责运维、重装和救援
 #    L_UI_ASSUME_YES=1      跳过所有确认
 #    L_UI_BIN_DIR           --install 时的目标目录（默认 /usr/local/bin，测试用）
@@ -388,7 +388,7 @@ ${C_BOLD}l-ui${C_RESET} v${VERSION} —— 我的博客 · VPS 管理台
   l-ui uninstall --keep|--purge   卸载（默认保留数据需显式指定）
   l-ui help             显示本帮助
 
-在线更新：登录管理后台 →「系统更新」（由 root 助手下载 / 自检 / 回滚）。
+在线更新：登录管理后台 →「系统更新」（实验性；未在真实服务器测试，不建议生产使用；root 助手会从 GitHub 拉代码并装依赖，存在供应链投毒风险）。
 管理面板里也能改密码：登录后 设置 →「修改我的密码」。
 忘记面板密码且进不去时：l-ui password 或 l-ui factory-reset。
 

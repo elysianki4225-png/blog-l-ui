@@ -1,5 +1,10 @@
 """管理后台 API：在线更新（从 GitHub main 拉新版 → root 助手替换代码 → 自检）
 
+安全警告（重要）：
+- 该功能尚未在真实服务器上完整验证，不建议生产使用；
+- 更新助手以 root 从 GitHub main 下载代码并执行 pip install，缺少 commit 签名 /
+  依赖哈希校验；如果仓库、账号、PyPI 包或下载链路被篡改，存在供应链投毒风险。
+
 设计约束：
 - 生产安装是 tarball 解包，没有 .git，不能 git pull；
 - 应用以 myblog 用户运行，不能自己写 /opt/myblog 代码、也不能重启自己；

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # 我的博客 · 在线更新 root 助手
 #
+# ⚠ 实验性：目前未在真实服务器上完整测试，不建议生产使用。
+# ⚠ 供应链投毒风险：本脚本以 root 从 GitHub main 下载代码，并执行 pip install 安装
+#   未做哈希锁定的依赖；仓库 / 账号 / PyPI 包 / 下载链路被篡改时可能执行恶意代码。
+#
 # 由后台「系统更新」写 data/update_request.json，systemd path 单元触发本脚本。
-# 只替换程序代码（server/、static/、scripts/ 等），data/、venv/、config.json 永远不动。
+# 代码替换只动程序文件；data/、venv/、config.json 不会被覆盖（但新版启动可能写库）。
 # 流程：下载 GitHub tarball → 在临时目录编译/导入自检 → 备份旧代码 → 装依赖 →
 #       替换代码 → 重启 myblog → 轮询 /healthz；失败自动用备份回滚。
 set -uo pipefail
