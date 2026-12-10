@@ -644,21 +644,19 @@ def helper_installed() -> bool:
 
 
 def request_apply(requested_by: str = "admin") -> dict:
-    """写一个应用请求；systemd path 单元会以 root 跑 site_apply.sh。"""
+    """写一个应用请求；systemd path 单元会以 root 跑 site_apply.sh。
+
+    path 单元监听的是 REQUEST_FILE，不是 STATE_FILE：save() 用临时文件 + rename
+    原子替换 site_config.json，systemd 的 inotify watch 会跟着旧 inode 失效，之后
+    保存就再也触发不了助手。这里对请求文件用普通 open("w") 原地重写（保留 inode），
+    每次保存都会产生 IN_MODIFY，root 助手才能真正被叫醒。
+    """
     payload = {"requested_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "by": requested_by}
-    REQUEST_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    # path 单元监听的是 site_config.json，而上面的 save() 用原子 replace 写入（inotify 事件是
-    # MOVED_TO，老版本 PathModified 不一定认）。这里把同样的内容原地重写一遍：文件从头到尾
-    # 都是完整 JSON，同时产生 IN_MODIFY，保证「只重新应用、配置没变」也能触发 root 助手。
-    try:
-        data = STATE_FILE.read_bytes()
-        with STATE_FILE.open("r+b") as fh:
-            fh.seek(0)
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-    except OSError:
-        pass
+    REQUEST_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with REQUEST_FILE.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps(payload, ensure_ascii=False))
+        fh.flush()
+        os.fsync(fh.fileno())
     return payload
 
 

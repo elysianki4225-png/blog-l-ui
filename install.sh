@@ -962,6 +962,16 @@ PY
     chown myblog:myblog "$INSTALL_DIR/data/site_config.json"
     chmod 600 "$INSTALL_DIR/data/site_config.json"
   fi
+
+  # path 单元不能监听 site_config.json：后台保存用「临时文件 + rename」原子替换，
+  # systemd 的 inotify watch 会跟着旧 inode 失效，之后保存就不会再触发 root 助手。
+  # 单独准备一个只做「触发器」的请求文件，后台每次都原地重写它（不 rename），
+  # 这样第一保存和后续每次保存都能稳定触发应用。
+  if [ ! -f "$INSTALL_DIR/data/site_apply_request.json" ]; then
+    printf '{}\n' > "$INSTALL_DIR/data/site_apply_request.json"
+    chown myblog:myblog "$INSTALL_DIR/data/site_apply_request.json"
+    chmod 600 "$INSTALL_DIR/data/site_apply_request.json"
+  fi
 fi
 
 if [ "$DRY_RUN" != "1" ]; then
@@ -1109,14 +1119,17 @@ EOF
 Description=Watch MyBlog site config for changes
 
 [Path]
-PathModified=$INSTALL_DIR/data/site_config.json
+PathModified=$INSTALL_DIR/data/site_apply_request.json
 Unit=myblog-site.service
 
 [Install]
 WantedBy=paths.target
 EOF
     systemctl daemon-reload
-    systemctl enable --now myblog-site.path >/dev/null 2>&1 && \
+    # 升级安装时 path 单元可能已经在跑；enable --now 不会重启它，旧 unit 仍监听旧文件。
+    # 先 enable 再 restart，确保新的 PathModified 立即生效。
+    systemctl enable myblog-site.path >/dev/null 2>&1 || true
+    systemctl restart myblog-site.path >/dev/null 2>&1 && \
       ok "已启用「站点与访问」助手：后台改域名 / 端口 / SSL 后自动热重载 Caddy" || \
       warn "站点配置助手启用失败（后台仍可保存，但需手动执行 sudo myblog-site-apply）"
   fi
