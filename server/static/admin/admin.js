@@ -673,11 +673,17 @@ if ($('#aiPrompt')) {
   });
 }
 
-/* ---------- 封面选择器 ---------- */
-async function openCoverPicker() {
+/* ---------- 图片选择器（封面 / 广告共用） ---------- */
+let pickerOnPick = null;
+
+async function openCoverPicker(onPick, opts) {
   const dlg = $('#coverPicker');
   const grid = $('#coverPickerGrid');
   if (!dlg || !grid) return;
+  pickerOnPick = typeof onPick === 'function' ? onPick : null;
+  const title = (opts && opts.title) || '选择封面';
+  if ($('#pickerTitle')) $('#pickerTitle').textContent = title;
+  if ($('#coverPickerHint')) $('#coverPickerHint').textContent = '只显示图片文件；点一张即可。';
   dlg.hidden = false;
   grid.innerHTML = '<div class="picker-empty">正在加载媒体库…</div>';
   try {
@@ -698,9 +704,19 @@ async function openCoverPicker() {
 function closeCoverPicker() {
   const dlg = $('#coverPicker');
   if (dlg) dlg.hidden = true;
+  pickerOnPick = null;
 }
 
-if ($('#coverPickBtn')) $('#coverPickBtn').addEventListener('click', openCoverPicker);
+function finishPicker(mediaId) {
+  const cb = pickerOnPick;
+  closeCoverPicker();
+  if (cb) cb(mediaId);
+}
+
+if ($('#coverPickBtn')) $('#coverPickBtn').addEventListener('click', () => openCoverPicker(
+  (id) => { editorState.coverId = id; renderCover(); },
+  { title: '选择封面' }
+));
 if ($('#coverClearBtn')) $('#coverClearBtn').addEventListener('click', () => { editorState.coverId = null; renderCover(); });
 if ($('#coverPickerClose')) $('#coverPickerClose').addEventListener('click', closeCoverPicker);
 if ($('#coverPicker')) {
@@ -708,9 +724,8 @@ if ($('#coverPicker')) {
     if (e.target === $('#coverPicker')) { closeCoverPicker(); return; }
     const item = e.target.closest ? e.target.closest('.picker-item') : null;
     if (!item) return;
-    editorState.coverId = Number(item.getAttribute('data-media-id')) || null;
-    renderCover();
-    closeCoverPicker();
+    const id = Number(item.getAttribute('data-media-id')) || null;
+    finishPicker(id);
   });
 }
 if ($('#coverUploadBtn')) {
@@ -726,14 +741,17 @@ if ($('#coverUploadBtn')) {
     try {
       snack('正在上传封面…');
       const up = await api('/api/admin/media', { method: 'POST', body: fd, timeout: 60000 });
-      editorState.coverId = up.id || null;
-      if (!editorState.coverId) {
+      let mediaId = up.id || null;
+      if (!mediaId) {
         const m = String(up.url || '').match(/\/media\/(\d+)/);
-        editorState.coverId = m ? Number(m[1]) : null;
+        mediaId = m ? Number(m[1]) : null;
       }
-      renderCover();
-      closeCoverPicker();
-      snack('封面已选好，记得保存文章');
+      if (mediaId) {
+        finishPicker(mediaId);
+        snack('图片已选好');
+      } else {
+        snack('上传成功，但没有拿到图片地址，刷新媒体库后再选一次');
+      }
     } catch (err) { snack(err.message); }
   });
 }
@@ -809,6 +827,28 @@ $('#saveDraftBtn').addEventListener('click', () => savePost('draft'));
 $('#publishBtn').addEventListener('click', () => savePost('published'));
 
 $('#editorUploadBtn').addEventListener('click', () => $('#editorFileInput').click());
+if ($('#insertLinkBtn')) $('#insertLinkBtn').addEventListener('click', () => {
+  const ta = editorBody;
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  const picked = ta.value.slice(start, end);
+  const label = picked || '链接文字';
+  const md = `[${label}](https://)`;
+  ta.value = ta.value.slice(0, start) + md + ta.value.slice(end);
+  if (picked) {
+    // 光标落在 https:// 上，直接打字就能替换
+    const urlAt = start + label.length + 3;
+    ta.selectionStart = urlAt;
+    ta.selectionEnd = urlAt + 8;
+  } else {
+    ta.selectionStart = start + 1;
+    ta.selectionEnd = start + 1 + label.length;
+  }
+  ta.focus();
+  renderPreview();
+  updateWordCount();
+  snack('方括号里是显示的文字，把 https:// 换成真实网址；选中一段文字再点「链接」可以直接包起来');
+});
 if ($('#insertBiliBtn')) $('#insertBiliBtn').addEventListener('click', () => {
   insertAtCursor(editorBody, '\n@bilibili()\n');
   snack('把括号里的 BV 号填上，例如 @bilibili(BV1xx411c7mD)');
@@ -1212,6 +1252,12 @@ async function loadSettings() {
     if ($('#adsSlotPost')) $('#adsSlotPost').value = s.ads_slot_post || '';
     if ($('#adsScript')) $('#adsScript').value = s.ads_script || '';
     if ($('#adblockBlock')) $('#adblockBlock').checked = !!s.adblock_block;
+    if ($('#adsHomeList')) {
+      adsState.home = Array.isArray(s.ads_home) ? s.ads_home.map(normalizeAd) : [];
+      adsState.post = Array.isArray(s.ads_post) ? s.ads_post.map(normalizeAd) : [];
+      adsState.rotate = Number(s.ads_rotate_seconds) || 6;
+      renderAdsEditor();
+    }
     if ($('#icpEnabled')) $('#icpEnabled').checked = !!s.icp_enabled;
     if ($('#icpNumber')) $('#icpNumber').value = s.icp_number || '';
     applyCors(s);
@@ -1827,20 +1873,189 @@ if ($('#siteSaveBtn')) {
 }
 
 /* ---------- 广告与备案 ---------- */
+const adsState = { home: [], post: [], rotate: 6 };
+
+function normalizeAd(raw) {
+  const it = raw && typeof raw === 'object' ? raw : {};
+  return {
+    kind: it.kind === 'text' ? 'text' : 'image',
+    media_id: it.media_id ? Number(it.media_id) || null : null,
+    text: String(it.text || ''),
+    link: String(it.link || ''),
+    alt: String(it.alt || ''),
+  };
+}
+
+function adListEl(slot) {
+  return slot === 'home' ? $('#adsHomeList') : $('#adsPostList');
+}
+
+function adItemHTML(item, index, total, slot) {
+  const isImage = item.kind === 'image';
+  const thumb = item.media_id
+    ? `<img src="/media/${Number(item.media_id)}" alt="" loading="lazy">`
+    : '<span>还没选图</span>';
+  return `<div class="ad-item" data-ad-slot="${slot}" data-ad-index="${index}">
+    <div class="ad-item-head">
+      <span class="chip outline">${isImage ? '图片' : '文字'}</span>
+      <span class="ad-item-order">第 ${index + 1} 条</span>
+      <div class="ad-item-tools">
+        <button class="icon-btn small" type="button" data-ad-move="-1" title="上移" aria-label="上移" ${index === 0 ? 'disabled' : ''}>${icon('arrowUp', 'sm')}</button>
+        <button class="icon-btn small" type="button" data-ad-move="1" title="下移" aria-label="下移" ${index === total - 1 ? 'disabled' : ''}>${icon('chevronDown', 'sm')}</button>
+        <button class="icon-btn small danger" type="button" data-ad-remove title="删除" aria-label="删除这条广告">${icon('trash', 'sm')}</button>
+      </div>
+    </div>
+    <div class="ad-item-body${isImage ? '' : ' text-only'}">
+      ${isImage ? `<div class="ad-thumb-col">
+        <div class="ad-thumb${item.media_id ? '' : ' empty'}">${thumb}</div>
+        <button class="btn btn-outlined btn-sm" type="button" data-ad-pick>${item.media_id ? '更换图片' : '选择图片'}</button>
+      </div>` : ''}
+      <div class="ad-fields">
+        ${isImage ? '' : `<label class="ad-field"><span>文字（最多 120 字）</span><input maxlength="120" data-ad-field="text" value="${esc(item.text)}" placeholder="例如：独立博客，记录折腾过程"></label>`}
+        <label class="ad-field"><span>链接（可选）</span><input maxlength="500" data-ad-field="link" value="${esc(item.link)}" placeholder="https://example.com"></label>
+        ${isImage ? `<label class="ad-field"><span>图片说明（可选，给读屏用）</span><input maxlength="100" data-ad-field="alt" value="${esc(item.alt)}"></label>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderAdsEditor() {
+  ['home', 'post'].forEach((slot) => {
+    const list = adListEl(slot);
+    if (!list) return;
+    const items = adsState[slot];
+    list.innerHTML = items.length
+      ? items.map((item, i) => adItemHTML(item, i, items.length, slot)).join('')
+      : '<div class="ad-empty">还没有广告，点右上角添加一条；不加也能正常保存</div>';
+  });
+  const rotate = $('#adsRotateSeconds');
+  if (rotate) rotate.value = String(adsState.rotate || 6);
+}
+
+function wireAdList(slot) {
+  const list = adListEl(slot);
+  if (!list) return;
+  list.addEventListener('click', (e) => {
+    const card = e.target.closest ? e.target.closest('.ad-item') : null;
+    if (!card) return;
+    const index = Number(card.dataset.adIndex);
+    const item = adsState[slot][index];
+    if (!item) return;
+    if (e.target.closest('[data-ad-remove]')) {
+      adsState[slot].splice(index, 1);
+      renderAdsEditor();
+      return;
+    }
+    const move = e.target.closest('[data-ad-move]');
+    if (move) {
+      const step = Number(move.dataset.adMove) || 0;
+      const next = index + step;
+      if (!step || next < 0 || next >= adsState[slot].length) return;
+      [adsState[slot][index], adsState[slot][next]] = [adsState[slot][next], adsState[slot][index]];
+      renderAdsEditor();
+      return;
+    }
+    if (e.target.closest('[data-ad-pick]')) {
+      openCoverPicker((mediaId) => {
+        if (mediaId) { item.media_id = mediaId; renderAdsEditor(); }
+      }, { title: '选择广告图片' });
+    }
+  });
+  list.addEventListener('input', (e) => {
+    const input = e.target.closest ? e.target.closest('[data-ad-field]') : null;
+    if (!input) return;
+    const card = input.closest('.ad-item');
+    const item = card && adsState[slot][Number(card.dataset.adIndex)];
+    if (item) item[input.dataset.adField] = input.value;
+  });
+}
+
+['home', 'post'].forEach(wireAdList);
+
+document.querySelectorAll('[data-ad-add]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const parts = String(btn.dataset.adAdd || '').split(':');
+    const slot = parts[0] === 'post' ? 'post' : 'home';
+    const kind = parts[1] === 'text' ? 'text' : 'image';
+    if (adsState[slot].length >= 8) {
+      snack('每个广告位最多 8 条，先删掉一条再加');
+      return;
+    }
+    const item = kind === 'image'
+      ? { kind: 'image', media_id: null, text: '', link: '', alt: '' }
+      : { kind: 'text', media_id: null, text: '', link: '', alt: '' };
+    adsState[slot].push(item);
+    renderAdsEditor();
+    const list = adListEl(slot);
+    if (list) list.lastElementChild?.scrollIntoView({ block: 'nearest' });
+    if (kind === 'image') {
+      openCoverPicker((mediaId) => {
+        if (mediaId) { item.media_id = mediaId; renderAdsEditor(); }
+      }, { title: '选择广告图片' });
+    } else {
+      list?.querySelector('.ad-item:last-child [data-ad-field="text"]')?.focus();
+    }
+  });
+});
+
+function collectAds(slot, label) {
+  const out = [];
+  for (const item of adsState[slot]) {
+    if (item.kind === 'image') {
+      if (!item.media_id) {
+        if (String(item.link || '').trim() || String(item.alt || '').trim()) {
+          snack(`${label}有一条图片广告还没选图`);
+          return null;
+        }
+        continue;
+      }
+      out.push({
+        kind: 'image',
+        media_id: Number(item.media_id),
+        link: String(item.link || '').trim(),
+        alt: String(item.alt || '').trim(),
+      });
+    } else {
+      const text = String(item.text || '').trim();
+      if (!text) {
+        if (String(item.link || '').trim()) {
+          snack(`${label}有一条文字广告还没写文字`);
+          return null;
+        }
+        continue;
+      }
+      out.push({ kind: 'text', text, link: String(item.link || '').trim() });
+    }
+  }
+  return out;
+}
+
 async function saveAds() {
   const btn = $('#adsSaveBtn');
-  if (btn) btn.disabled = true;
   const hint = $('#adsHint');
+  const home = collectAds('home', '首页');
+  if (!home) return;
+  const post = collectAds('post', '文章页');
+  if (!post) return;
+  const rotate = Math.min(60, Math.max(3, Number($('#adsRotateSeconds')?.value) || 6));
+  if (btn) btn.disabled = true;
   try {
     await api('/api/admin/settings', { method: 'PUT', body: {
       verify: false,
-      ads_enabled: !!$('#adsEnabled').checked,
-      ads_slot_top: $('#adsSlotTop').value,
-      ads_slot_post: $('#adsSlotPost').value,
-      ads_script: $('#adsScript').value,
-      adblock_block: !!$('#adblockBlock').checked,
+      ads_enabled: !!$('#adsEnabled')?.checked,
+      ads_home: home,
+      ads_post: post,
+      ads_rotate_seconds: rotate,
+      ads_slot_top: $('#adsSlotTop')?.value || '',
+      ads_slot_post: $('#adsSlotPost')?.value || '',
+      ads_script: $('#adsScript')?.value || '',
+      adblock_block: !!$('#adblockBlock')?.checked,
     } });
-    if (hint) { hint.textContent = '已保存，刷新博客首页就能看到'; hint.style.color = ''; }
+    adsState.home = home.map(normalizeAd);
+    adsState.post = post.map(normalizeAd);
+    adsState.rotate = rotate;
+    renderAdsEditor();
+    if (hint) { hint.textContent = '已保存，刷新博客就能看到'; hint.style.color = ''; }
     snack('广告设置已保存');
   } catch (e) {
     if (hint) { hint.textContent = e.message; hint.style.color = 'var(--md-error, #b3261e)'; }
@@ -1849,6 +2064,10 @@ async function saveAds() {
   if (btn) btn.disabled = false;
 }
 $('#adsSaveBtn')?.addEventListener('click', saveAds);
+$('#adsRotateSeconds')?.addEventListener('change', () => {
+  adsState.rotate = Math.min(60, Math.max(3, Number($('#adsRotateSeconds').value) || 6));
+  $('#adsRotateSeconds').value = String(adsState.rotate);
+});
 
 async function saveIcp() {
   const btn = $('#icpSaveBtn');

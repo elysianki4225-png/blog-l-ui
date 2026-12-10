@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFil
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import common, cors, db, security, turnstile
+from . import ads, common, cors, db, security, turnstile
 from .config import CONFIG, DEV_MODE
 from .telegram import TelegramClient, TelegramError
 
@@ -362,6 +362,9 @@ class SettingsPayload(BaseModel):
     ads_slot_top: Optional[str] = None     # 首页列表顶部（自定义 HTML / 第三方广告位代码）
     ads_slot_post: Optional[str] = None    # 文章正文下方
     ads_script: Optional[str] = None       # 全站第三方脚本（如 AdSense loader）
+    ads_home: Optional[list] = None        # 首页结构化广告（图片 / 文字，可多条轮换）
+    ads_post: Optional[list] = None        # 文章页结构化广告
+    ads_rotate_seconds: Optional[int] = None
     adblock_block: Optional[bool] = None   # 检测到广告拦截器时阻止阅读
     # ---- 跨域（CORS）----
     cors_enabled: Optional[bool] = None
@@ -384,6 +387,7 @@ async def get_settings(request: Request):
         "tg_backup_file_id", "tg_backup_at", "tg_backup_name",
         "icp_enabled", "icp_number",
         "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+        "ads_home", "ads_post", "ads_rotate_seconds",
         "cors_enabled", "cors_mode", "cors_origins",
     ])
     return {
@@ -420,6 +424,9 @@ async def get_settings(request: Request):
         "ads_slot_top": s["ads_slot_top"] or "",
         "ads_slot_post": s["ads_slot_post"] or "",
         "ads_script": s["ads_script"] or "",
+        "ads_home": ads.load_stored(s["ads_home"]),
+        "ads_post": ads.load_stored(s["ads_post"]),
+        "ads_rotate_seconds": ads.rotate_seconds(s["ads_rotate_seconds"] or ads.DEFAULT_ROTATE),
         "adblock_block": s["adblock_block"] == "1",
         "cors_enabled": s["cors_enabled"] == "1",
         "cors_mode": s["cors_mode"] or "whitelist",
@@ -523,6 +530,29 @@ async def put_settings(payload: SettingsPayload, request: Request):
     if payload.icp_enabled is not None:
         common.set_setting("icp_enabled", "1" if payload.icp_enabled else "0")
     # ---- 博客广告 ----
+    # 先全部校验，再一起写入：避免首页存成功、文章页报错留下半套配置。
+    # 图片存在性在同一个连接里查，最多 16 次查询，不反复开关数据库。
+    cleaned_ads = {}
+    with db.connect() as conn:
+        def _ad_image_ok(media_id: int) -> bool:
+            row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+            return bool(row and str(row["mime"] or "").startswith("image/"))
+
+        for field, key, label in (
+            ("ads_home", "ads_home", "首页广告"),
+            ("ads_post", "ads_post", "文章页广告"),
+        ):
+            value = getattr(payload, field)
+            if value is None:
+                continue
+            try:
+                cleaned_ads[key] = ads.clean_items(value, image_ok=_ad_image_ok)
+            except ads.AdError as e:
+                raise HTTPException(status_code=400, detail=f"{label}：{e}") from e
+    for key, items in cleaned_ads.items():
+        common.set_setting(key, ads.serialize(items))
+    if payload.ads_rotate_seconds is not None:
+        common.set_setting("ads_rotate_seconds", str(ads.rotate_seconds(payload.ads_rotate_seconds)))
     for field, key, label in (
         ("ads_slot_top", "ads_slot_top", "列表广告代码"),
         ("ads_slot_post", "ads_slot_post", "文章广告代码"),
@@ -601,6 +631,8 @@ def build_backup_payload() -> bytes:
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
+        "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+        "ads_home", "ads_post", "ads_rotate_seconds",
     ]
     settings = common.get_settings_dict(safe_settings)
     with db.connect() as conn:
@@ -805,6 +837,7 @@ SETTINGS_EXPORT_KEYS = [
     "risk_scan_block", "risk_preview_block",
     "icp_enabled", "icp_number",
     "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+    "ads_home", "ads_post", "ads_rotate_seconds",
     "cors_enabled", "cors_mode", "cors_origins",
     "xray_download_url", "xray_autostart",
 ]
@@ -838,6 +871,15 @@ def _sanitize_setting(key: str, value) -> str:
         raw = value.strip()
     else:
         raise ValueError("类型不支持")
+    if key in ("ads_home", "ads_post"):
+        raw = raw[:20000]
+        try:
+            items = ads.clean_items(json.loads(raw), require_media=False)
+        except (ValueError, TypeError):
+            raise ValueError("广告数据格式不对") from None
+        return ads.serialize(items)
+    if key == "ads_rotate_seconds":
+        return str(ads.rotate_seconds(raw))
     raw = raw[:4000]
     if key in _SETTINGS_SWITCHES:
         return "1" if raw in ("1", "true", "yes", "on") or value is True else "0"

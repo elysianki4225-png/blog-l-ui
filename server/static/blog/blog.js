@@ -332,7 +332,6 @@ async function openPost(slug) {
     renderReaderTags(p.tags || []);
     $('#readerBody').innerHTML = MyBlogMarkdown.renderMarkdown(p.content_md || '');
     applyPostCustom(p.post_css, p.post_js);
-    renderPostAd();
   } catch (e) {
     if (e && e.name === 'AbortError') return;
     $('#readerBody').innerHTML = `<div class="reader-error">${icon('alert', 'lg')}
@@ -712,7 +711,6 @@ if (siteBoot) {
   }
 }
 
-let adState = null;
 let adsScriptLoaded = false;
 
 function applyIcp(icp) {
@@ -753,37 +751,136 @@ function injectHtmlWithScripts(target, html) {
   target.hidden = !target.innerHTML.trim();
 }
 
-function renderPostAd() {
-  const slot = $('#adPostSlot');
-  if (!slot) return;
-  const html = (adState && adState.enabled) ? (adState.post || '') : '';
-  if (!html) { slot.hidden = true; slot.innerHTML = ''; return; }
-  if (!slot.dataset.filled) {
-    injectHtmlWithScripts(slot, html);
-    slot.dataset.filled = '1';
+/* ---------- 结构化广告（图片 / 纯文字，多条轮换） ---------- */
+const adTimers = { top: 0, post: 0 };
+
+function clearAdTimer(key) {
+  if (adTimers[key]) {
+    clearInterval(adTimers[key]);
+    adTimers[key] = 0;
   }
+}
+
+function safeAdLink(link) {
+  const v = String(link || '').trim();
+  return /^(https?:\/\/|\/(?!\/))/i.test(v) ? v : '';
+}
+
+function buildAdNode(item) {
+  const text = item && item.kind === 'text';
+  const href = safeAdLink(item && item.link);
+  const node = document.createElement(href ? 'a' : 'div');
+  node.className = 'ad-slide ' + (text ? 'ad-item-text' : 'ad-item-image');
+  if (href) {
+    node.href = href;
+    if (/^https?:/i.test(href)) {
+      node.target = '_blank';
+      node.rel = 'noopener noreferrer nofollow sponsored';
+    }
+  }
+  if (text) {
+    const span = document.createElement('span');
+    span.className = 'ad-copy';
+    span.textContent = item.text || '';
+    node.appendChild(span);
+  } else {
+    const img = document.createElement('img');
+    img.className = 'ad-img';
+    img.src = mediaURL(Number(item.media_id));
+    img.alt = item.alt || '广告';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    node.appendChild(img);
+  }
+  const tag = document.createElement('span');
+  tag.className = 'ad-tag';
+  tag.textContent = '广告';
+  node.appendChild(tag);
+  return node;
+}
+
+function renderAdSlot(slot, key, items, rotate) {
+  clearAdTimer(key);
+  slot.innerHTML = '';
+  if (!Array.isArray(items) || !items.length) {
+    slot.hidden = true;
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'ad-rotator';
+  let first = true;
+  items.forEach((item) => {
+    if (!item || (item.kind !== 'text' && !item.media_id)) return;
+    if (item.kind === 'text' && !String(item.text || '').trim()) return;
+    const node = buildAdNode(item);
+    node.classList.toggle('is-active', first);
+    node.setAttribute('aria-hidden', first ? 'false' : 'true');
+    first = false;
+    wrap.appendChild(node);
+  });
+  if (!wrap.children.length) {
+    slot.hidden = true;
+    return;
+  }
+  slot.appendChild(wrap);
   slot.hidden = false;
+  if (wrap.children.length < 2) return;
+  const ms = Math.max(3, Math.min(60, Number(rotate) || 6)) * 1000;
+  let index = 0;
+  adTimers[key] = setInterval(() => {
+    // 标签页在后台时不空转，回来继续轮换
+    if (document.hidden) return;
+    const nodes = wrap.children;
+    if (nodes.length < 2) return;
+    nodes[index].classList.remove('is-active');
+    nodes[index].setAttribute('aria-hidden', 'true');
+    index = (index + 1) % nodes.length;
+    nodes[index].classList.add('is-active');
+    nodes[index].setAttribute('aria-hidden', 'false');
+  }, ms);
 }
 
 function loadAdsScript(script) {
   if (!script || adsScriptLoaded) return;
   adsScriptLoaded = true;
   try {
-    injectHtmlWithScripts(document.body.appendChild(Object.assign(document.createElement('div'), { className: 'ads-script-host', hidden: true })), script);
+    const host = document.createElement('div');
+    host.className = 'ads-script-host';
+    host.hidden = true;
+    document.body.appendChild(host);
+    injectHtmlWithScripts(host, script);
   } catch (e) { /* 第三方脚本失败不影响阅读 */ }
 }
 
 function applyAds(ads) {
-  adState = ads || null;
+  const enabled = !!(ads && ads.enabled);
+  const homeItems = enabled && Array.isArray(ads.home_ads) ? ads.home_ads : [];
+  const postItems = enabled && Array.isArray(ads.post_ads) ? ads.post_ads : [];
+  const rotate = ads ? ads.rotate : 6;
+
   const top = $('#adTopSlot');
   if (top) {
-    if (ads && ads.enabled && ads.top) injectHtmlWithScripts(top, ads.top);
-    else { top.hidden = true; top.innerHTML = ''; }
+    if (homeItems.length) {
+      renderAdSlot(top, 'top', homeItems, rotate);
+    } else {
+      clearAdTimer('top');
+      if (enabled && ads.top) injectHtmlWithScripts(top, ads.top);
+      else { top.hidden = true; top.innerHTML = ''; }
+    }
   }
+
   const post = $('#adPostSlot');
-  if (post) post.dataset.filled = '';
-  renderPostAd();
-  const hasAds = !!(ads && ads.enabled && (ads.top || ads.post || ads.script));
+  if (post) {
+    if (postItems.length) {
+      renderAdSlot(post, 'post', postItems, rotate);
+    } else {
+      clearAdTimer('post');
+      if (enabled && ads.post) injectHtmlWithScripts(post, ads.post);
+      else { post.hidden = true; post.innerHTML = ''; }
+    }
+  }
+
+  const hasAds = enabled && (homeItems.length || postItems.length || ads.top || ads.post || ads.script);
   if (hasAds) loadAdsScript(ads.script);
   // 只有真的放了广告才检测拦截；否则开关开着也不会骚扰正常访客
   if (hasAds && ads.block_adblock) checkAdblock();

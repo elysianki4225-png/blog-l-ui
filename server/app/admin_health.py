@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Request
 
-from . import common, cors, db, site_config
+from . import ads, common, cors, db, site_config
 from .config import DATA_DIR
 
 router = APIRouter()
@@ -53,6 +53,7 @@ def build_health() -> dict:
     s = common.get_settings_dict([
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_site_key",
         "turnstile_secret", "turnstile_api_guard", "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script",
+        "ads_home", "ads_post", "ads_rotate_seconds",
         "adblock_block", "icp_enabled", "icp_number", "media_storage", "tg_bot_token",
         "tg_chat_id", "auto_backup", "cors_enabled", "cors_mode", "cors_origins",
     ])
@@ -83,7 +84,16 @@ def build_health() -> dict:
             "如果前台导出去放在 Cloudflare Pages，访客无法完成入口验证；这种部署方式建议关掉入口验证。", "security")
 
     ads_on = s["ads_enabled"] == "1"
-    if ads_on and not (s["ads_slot_top"] or s["ads_slot_post"] or s["ads_script"]):
+    # 用前台同一套规则判断：图片已被删掉的广告等于没展示，别让健康检查误以为广告位有内容
+    with db.connect() as ad_conn:
+        def _ad_image_ok(media_id: int) -> bool:
+            row = ad_conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+            return bool(row and str(row["mime"] or "").startswith("image/"))
+
+        structured_ads = bool(
+            ads.for_public(s["ads_home"], _ad_image_ok) or ads.for_public(s["ads_post"], _ad_image_ok)
+        )
+    if ads_on and not (structured_ads or s["ads_slot_top"] or s["ads_slot_post"] or s["ads_script"]):
         add("warn", "广告开关开着，但广告位是空的", "至少填一个广告位或第三方脚本，否则开关不起作用。", "ads")
     if s["adblock_block"] == "1" and not ads_on:
         add("info", "阻止广告拦截器不会生效", "广告总开关是关的，这项设置在广告打开后才有意义。", "ads")

@@ -242,6 +242,7 @@
           <div class="editor-actions">
             <button class="btn btn-outlined" id="editorUploadBtn"><span data-icon="image"></span>插入图片/视频</button>
             <input type="file" id="editorFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden>
+            <button class="btn btn-text btn-sm" id="insertLinkBtn" type="button" title="把选中的文字变成链接"><span data-icon="link" data-icon-class="sm"></span>链接</button>
             <button class="btn btn-text btn-sm" id="insertBiliBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>B站</button>
             <button class="btn btn-text btn-sm" id="insertYtBtn" type="button"><span data-icon="link" data-icon-class="sm"></span>YouTube</button>
             <button class="btn btn-text btn-sm" id="aiHelpBtn" type="button"><span data-icon="fileText" data-icon-class="sm"></span>AI 起草</button>
@@ -253,7 +254,7 @@
         <div class="editor-layout">
           <div class="card editor-pane">
             <div class="pane-head"><span data-icon="edit" data-icon-class="sm"></span>Markdown</div>
-            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 链接&#10;视频：单独一行贴 B站 / YouTube 链接，点图上的播放按钮即可内嵌播放" spellcheck="false"></textarea>
+            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 内嵌链接（选中文字点「链接」）&#10;视频：单独一行贴 B站 / YouTube 链接，点图上的播放按钮即可内嵌播放" spellcheck="false"></textarea>
           </div>
           <div class="card editor-pane">
             <div class="pane-head"><span data-icon="eye" data-icon-class="sm"></span>实时预览</div>
@@ -1060,27 +1061,69 @@
           <div class="card panel" data-pane="ads" id="adsCard">
             <h2><span data-icon="megaphone" data-icon-class="sm"></span>博客广告</h2>
             <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
-              自己写广告（任意 HTML）或接入第三方联盟（把对方的脚本贴进「全站第三方脚本」）。关掉总开关后前台一个广告都不加载，也不会留下空位。
+              首页顶部和文章页各有一个广告位。图片广告传多大都行，前台只按固定尺寸显示；一条一个样式，多条会按顺序自动轮换。也可以只放一句话，做成纯文字广告。
             </p>
             <div class="setting-row">
               <div class="lbl"><b>开启广告</b><span>关闭时前台完全不加载广告代码，也不会执行第三方脚本</span></div>
               <label class="switch"><input type="checkbox" id="adsEnabled"><span class="switch-track"></span><span class="switch-thumb"></span></label>
             </div>
-            <div class="field" style="margin:12px 0 10px">
-              <label for="adsSlotTop">列表页广告位（HTML）</label>
-              <div class="field-box"><textarea id="adsSlotTop" rows="4" maxlength="8000" spellcheck="false" placeholder="放在文章列表上方，例如：&#10;&lt;a href=&quot;https://…&quot;&gt;&lt;img src=&quot;/media/12&quot; alt=&quot;广告&quot;&gt;&lt;/a&gt;"></textarea></div>
-              <span class="field-hint">可以直接写 HTML（含 &lt;ins&gt; / &lt;iframe&gt; 等第三方广告位），也可以写 &lt;script&gt;，保存后会执行。</span>
+
+            <div class="ad-editor-section">
+              <div class="ad-editor-head">
+                <div>
+                  <b>首页顶部</b>
+                  <span>放在文章列表上方，多条按顺序轮换</span>
+                </div>
+                <div class="ad-add-row">
+                  <button class="btn btn-outlined btn-sm" type="button" data-ad-add="home:image"><span data-icon="image" data-icon-class="sm"></span>图片广告</button>
+                  <button class="btn btn-text btn-sm" type="button" data-ad-add="home:text"><span data-icon="edit" data-icon-class="sm"></span>文字广告</button>
+                </div>
+              </div>
+              <div class="ad-list" id="adsHomeList"></div>
             </div>
-            <div class="field" style="margin:0 0 10px">
-              <label for="adsSlotPost">文章页广告位（HTML）</label>
-              <div class="field-box"><textarea id="adsSlotPost" rows="4" maxlength="8000" spellcheck="false" placeholder="放在文章正文下方"></textarea></div>
+
+            <div class="ad-editor-section">
+              <div class="ad-editor-head">
+                <div>
+                  <b>文章页</b>
+                  <span>放在正文下方，同样支持图片或文字</span>
+                </div>
+                <div class="ad-add-row">
+                  <button class="btn btn-outlined btn-sm" type="button" data-ad-add="post:image"><span data-icon="image" data-icon-class="sm"></span>图片广告</button>
+                  <button class="btn btn-text btn-sm" type="button" data-ad-add="post:text"><span data-icon="edit" data-icon-class="sm"></span>文字广告</button>
+                </div>
+              </div>
+              <div class="ad-list" id="adsPostList"></div>
             </div>
-            <div class="field" style="margin:0 0 12px">
-              <label for="adsScript">全站第三方脚本（可选）</label>
-              <div class="field-box"><textarea id="adsScript" rows="4" maxlength="8000" spellcheck="false" placeholder="例如 Google AdSense 的 &lt;script async src=&quot;…&quot;&gt;&lt;/script&gt;"></textarea></div>
-              <span class="field-hint">只在广告总开关打开时加载，只加载一次；粘整段 &lt;script&gt; 即可。</span>
+
+            <div class="ad-rotate-row">
+              <label for="adsRotateSeconds">轮换间隔</label>
+              <input id="adsRotateSeconds" type="number" min="3" max="60" step="1" value="6" inputmode="numeric">
+              <span>秒一张</span>
+              <span class="field-hint" style="margin:0">只有多条广告时才轮换</span>
             </div>
-            <div class="setting-row">
+
+            <details class="post-custom" id="adsAdvanced">
+              <summary>进阶：自定义 HTML / 第三方广告位</summary>
+              <div class="post-custom-body">
+                <p class="field-hint">上面的结构化广告优先。某个广告位没有结构化广告时，才会使用下面这一段 HTML；第三方联盟的代码也放这里。</p>
+                <div class="field">
+                  <label for="adsSlotTop">列表页广告位（HTML）</label>
+                  <div class="field-box"><textarea id="adsSlotTop" rows="3" maxlength="8000" spellcheck="false" placeholder="放在文章列表上方，例如：&#10;&lt;a href=&quot;https://…&quot;&gt;&lt;img src=&quot;/media/12&quot; alt=&quot;广告&quot;&gt;&lt;/a&gt;"></textarea></div>
+                </div>
+                <div class="field">
+                  <label for="adsSlotPost">文章页广告位（HTML）</label>
+                  <div class="field-box"><textarea id="adsSlotPost" rows="3" maxlength="8000" spellcheck="false" placeholder="放在文章正文下方"></textarea></div>
+                </div>
+                <div class="field">
+                  <label for="adsScript">全站第三方脚本（可选）</label>
+                  <div class="field-box"><textarea id="adsScript" rows="3" maxlength="8000" spellcheck="false" placeholder="例如 Google AdSense 的 &lt;script async src=&quot;…&quot;&gt;&lt;/script&gt;"></textarea></div>
+                  <span class="field-hint">广告总开关打开时加载，只加载一次；粘整段 &lt;script&gt; 即可。</span>
+                </div>
+              </div>
+            </details>
+
+            <div class="setting-row" style="margin-top:14px">
               <div class="lbl"><b>阻止广告拦截器</b><span>检测到访客装了 AdBlock / uBlock 时，用一层提示挡住内容，直到关闭或把本站加白名单</span></div>
               <label class="switch"><input type="checkbox" id="adblockBlock"><span class="switch-track"></span><span class="switch-thumb"></span></label>
             </div>
@@ -1161,9 +1204,9 @@
 
 <!-- 封面选择器 -->
 <div class="picker-scrim" id="coverPicker" hidden>
-  <div class="picker-card" role="dialog" aria-modal="true" aria-label="选择封面">
+  <div class="picker-card" role="dialog" aria-modal="true" aria-label="选择图片">
     <div class="picker-head">
-      <h3>选择封面</h3>
+      <h3 id="pickerTitle">选择封面</h3>
       <div class="spacer" style="flex:1"></div>
       <button class="btn btn-text btn-sm" id="coverUploadBtn" type="button"><span data-icon="upload" data-icon-class="sm"></span>上传新图</button>
       <input type="file" id="coverUploadFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
