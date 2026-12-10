@@ -6,7 +6,7 @@
 #   3) 备份旧 Caddyfile → 原子替换 → systemctl reload caddy
 #   4) 成功后把域名写进 config.json（应用 3 秒内自动生效，无需重启）
 #   失败自动回滚，并把结果写进 data/site_apply_status.json 供后台显示
-# 由 systemd path(myblog-site.path) 监听 data/site_config.json 自动触发，
+# 由 systemd path(myblog-site.path) 监听 data/site_apply_request.json 自动触发，
 # 也可以手动执行：sudo bash /opt/myblog/scripts/site_apply.sh
 # ============================================================
 set -uo pipefail

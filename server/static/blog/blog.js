@@ -31,6 +31,11 @@ const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
 const API_BASE = String(window.MYBLOG_API_BASE || '').replace(/\/+$/, '');
 function apiURL(path) { return API_BASE ? API_BASE + path : path; }
 function mediaURL(id) { return apiURL('/media/' + encodeURIComponent(String(id))); }
+// 导出到 Cloudflare Pages 时正文里的 /media/… 也要指回后端；站内 API_BASE 为空，原文不变。
+function absoluteMediaInHtml(html) {
+  if (!API_BASE) return html;
+  return String(html).replace(/(\s(?:src|href)=")\/media\//g, (_, attr) => attr + API_BASE + '/media/');
+}
 
 const listView = $('#viewHome');
 const readerView = $('#viewReader');
@@ -354,7 +359,7 @@ async function openPost(slug) {
     }
     // 内容由 md 渲染器安全输出（HTML 已转义，链接协议白名单）
     renderReaderTags(p.tags || []);
-    $('#readerBody').innerHTML = MyBlogMarkdown.renderMarkdown(p.content_md || '');
+    $('#readerBody').innerHTML = absoluteMediaInHtml(MyBlogMarkdown.renderMarkdown(p.content_md || ''));
     animateReaderBody();
     applyPostCustom(p.post_css, p.post_js);
   } catch (e) {

@@ -54,6 +54,7 @@ ADMIN_CSP = (
     "default-src 'self'; "
     # 登录失败较多时后台会加载 Cloudflare Turnstile；它的脚本、iframe 和回调都不在本站
     "img-src 'self' data: blob: https://challenges.cloudflare.com; "
+    "media-src 'self' https: blob:; "
     "style-src 'self' 'unsafe-inline'; "
     "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; "
     "connect-src 'self' https://challenges.cloudflare.com; "
