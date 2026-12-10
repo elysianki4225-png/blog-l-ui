@@ -2569,7 +2569,7 @@ function adItemHTML(item, index, total, slot) {
         <button class="btn btn-outlined btn-sm" type="button" data-ad-pick>${item.media_id ? '更换图片' : '选择图片'}</button>
       </div>` : ''}
       <div class="ad-fields">
-        ${isImage ? '' : `<label class="ad-field"><span>文字（最多 120 字）</span><input maxlength="120" data-ad-field="text" value="${esc(item.text)}" placeholder="例如：独立博客，记录折腾过程"></label>`}
+        ${isImage ? '' : `<label class="ad-field"><span>广告文字（必填，最多 120 字）</span><textarea rows="2" maxlength="120" data-ad-field="text" placeholder="例如：独立博客，记录折腾过程">${esc(item.text)}</textarea></label>`}
         <label class="ad-field"><span>链接（可选）</span><input maxlength="500" data-ad-field="link" value="${esc(item.link)}" placeholder="https://example.com"></label>
         ${isImage ? `<label class="ad-field"><span>图片说明（可选，给读屏用）</span><input maxlength="100" data-ad-field="alt" value="${esc(item.alt)}"></label>` : ''}
       </div>
@@ -2584,7 +2584,7 @@ function renderAdsEditor() {
     const items = adsState[slot];
     list.innerHTML = items.length
       ? items.map((item, i) => adItemHTML(item, i, items.length, slot)).join('')
-      : '<div class="ad-empty">还没有广告，点右上角添加一条；不加也能正常保存</div>';
+      : '<div class="ad-empty">还没有广告：点右上角「图片广告」或「文字广告」添加，文字广告会出现输入框；不加也能正常保存</div>';
   });
   const rotate = $('#adsRotateSeconds');
   if (rotate) rotate.value = String(adsState.rotate || 6);
@@ -2645,11 +2645,12 @@ document.querySelectorAll('[data-ad-add]').forEach((btn) => {
     adsState[slot].push(item);
     renderAdsEditor();
     const list = adListEl(slot);
-    if (list) list.lastElementChild?.scrollIntoView({ block: 'nearest' });
+    const last = list && list.lastElementChild;
+    if (last && typeof last.scrollIntoView === 'function') last.scrollIntoView({ block: 'nearest' });
     if (kind === 'image') {
-      openCoverPicker((mediaId) => {
-        if (mediaId) { item.media_id = mediaId; renderAdsEditor(); }
-      }, { title: '选择广告图片' });
+      // 不自动弹出媒体库：弹窗会挡住「文字广告」按钮，用户连点两次都加不上文字广告。
+      // 卡片里已经有「选择图片」按钮，点它再打开媒体库。
+      list?.querySelector('.ad-item:last-child [data-ad-pick]')?.focus();
     } else {
       list?.querySelector('.ad-item:last-child [data-ad-field="text"]')?.focus();
     }
