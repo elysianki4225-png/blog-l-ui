@@ -20,9 +20,9 @@
 })();
 </script>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/static/shared/m3.css?v=20261210d">
-<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261210d">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261210d">
+<link rel="stylesheet" href="/static/shared/m3.css?v=20261210e">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261210e">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261210e">
 </head>
 <body>
 
@@ -1423,6 +1423,11 @@
       </section>
 
       <section class="admin-page" data-page="update" aria-label="系统更新">
+        <div class="update-callout" role="note" style="margin:0 0 14px">
+          <b>⚠ 实验性功能：目前未在真实服务器上测试，不建议使用</b>
+          <p>它只在开发环境和沙箱仿真里验证过，还没有在真实 VPS 上完整跑过一次“检查 → 更新 → 重启 → 回滚”流程。生产站请先不要用它自动升级，仍建议先备份 <code>data/</code>。</p>
+          <p><b>供应链投毒风险：</b>更新助手以 root 从 GitHub <code>main</code> 下载代码并执行 <code>pip install</code>，依赖版本没有哈希锁定；如果 GitHub 账号 / 仓库、PyPI 包或下载链路被篡改，恶意代码可能在更新时以 root 执行。只在你理解并接受这个风险时试用。</p>
+        </div>
         <div class="settings-grid">
           <div class="card panel" id="updateCard">
             <h2><span data-icon="refresh" data-icon-class="sm"></span>在线更新</h2>
@@ -1521,12 +1526,12 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
   </div>
 </div>
 
-<script src="/static/shared/icons.js?v=20261210d"></script>
-<script src="/static/shared/theme.js?v=20261210d"></script>
-<script src="/static/shared/md.js?v=20261210d"></script>
-<script src="/static/shared/geo-names.js?v=20261210d"></script>
-<script src="/static/shared/avatar-frame.js?v=20261210d"></script>
-<script src="/static/shared/turnstile.js?v=20261210d"></script>
-<script src="/static/admin/admin.js?v=20261210d"></script>
+<script src="/static/shared/icons.js?v=20261210e"></script>
+<script src="/static/shared/theme.js?v=20261210e"></script>
+<script src="/static/shared/md.js?v=20261210e"></script>
+<script src="/static/shared/geo-names.js?v=20261210e"></script>
+<script src="/static/shared/avatar-frame.js?v=20261210e"></script>
+<script src="/static/shared/turnstile.js?v=20261210e"></script>
+<script src="/static/admin/admin.js?v=20261210e"></script>
 </body>
 </html>

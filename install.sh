@@ -1172,6 +1172,7 @@ EOF
     systemctl restart myblog-update.path >/dev/null 2>&1 && \
       ok "已启用「系统更新」助手：后台可从 GitHub 拉新版并自检 / 回滚" || \
       warn "系统更新助手启用失败（后台仍可检查版本，但不能一键更新；可重跑 install.sh）"
+    warn "注意：「系统更新」是实验性功能，目前未在真实服务器上测试，不建议生产使用；助手会以 root 从 GitHub 拉代码并安装依赖，存在供应链投毒风险。"
   fi
 fi
 step services done
