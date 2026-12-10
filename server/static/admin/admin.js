@@ -1424,7 +1424,11 @@ async function loadSettings() {
     $('#proxyCacheMb').value = s.proxy_cache_mb;
     $('#autoBackupSwitch').checked = !!s.auto_backup;
     $('#autoBlockSwitch').checked = !!s.auto_block;
-    $('#siteTitle').value = s.site_title || '我的博客';
+    const siteTitle = s.site_title || '我的博客';
+    $('#siteTitle').value = siteTitle;
+    document.title = `${siteTitle} · 管理后台`;
+    const brandTitle = $('.sidenav-brand b');
+    if (brandTitle) brandTitle.textContent = siteTitle;
     if ($('#adsEnabled')) $('#adsEnabled').checked = !!s.ads_enabled;
     if ($('#adsSlotTop')) $('#adsSlotTop').value = s.ads_slot_top || '';
     if ($('#adsSlotPost')) $('#adsSlotPost').value = s.ads_slot_post || '';
@@ -1688,11 +1692,34 @@ $('#generalSaveBtn').addEventListener('click', async () => {
         proxy_cache_mb: Number($('#proxyCacheMb').value || 0),
         auto_backup: $('#autoBackupSwitch').checked,
         auto_block: $('#autoBlockSwitch').checked,
-        site_title: $('#siteTitle').value.trim() || '我的博客',
       },
     });
     snack('已保存');
   } catch (e) { snack(e.message); }
+});
+
+$('#siteTitleSaveBtn').addEventListener('click', async () => {
+  const btn = $('#siteTitleSaveBtn');
+  const title = ($('#siteTitle').value || '').trim() || '我的博客';
+  btn.disabled = true;
+  try {
+    await api('/api/admin/settings', { method: 'PUT', body: { site_title: title } });
+    $('#siteTitle').value = title;
+    document.title = `${title} · 管理后台`;
+    const brand = $('.sidenav-brand b');
+    if (brand) brand.textContent = title;
+    snack('博客名称已保存');
+  } catch (e) {
+    snack(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+$('#siteTitle').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    $('#siteTitleSaveBtn').click();
+  }
 });
 function fillTurnstileSettings(s) {
   if (!$('#tsEnabled')) return;
