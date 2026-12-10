@@ -12,6 +12,7 @@
   var KEY = 'myblog-theme-mode';
   var PALETTE_KEY = 'myblog-palette';
   var PALETTES = [
+    { id: 'autumn', name: '秋叶信笺', color: '#C2604F' },
     { id: 'ocean', name: '深海蔚蓝', color: '#1A73E8' },
     { id: 'purple', name: '紫雾暮光', color: '#7B3FE4' },
     { id: 'green', name: '松柏林翠', color: '#1E8E3E' },
@@ -24,8 +25,8 @@
   var LABELS = { light: '亮色', dark: '暗色', system: '跟随设备' };
   var ICON_NAMES = { light: 'sun', dark: 'moon', system: 'monitor' };
   var FALLBACK_URL = '/static/shared/avatar-placeholder.jpg';
-  var DARK_BG = '#202124';
-  var LIGHT_BG = '#FFFFFF';
+  var DARK_BG = '#181825';
+  var LIGHT_BG = '#FFFCF9';
 
   var root = document.documentElement;
   var mql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
@@ -58,15 +59,20 @@
     try { localStorage.setItem(KEY, m); } catch (e) { /* 忽略 */ }
   }
 
+  /* 博客前台默认「秋叶信笺」，后台保留原来的深海蔚蓝 */
+  function defaultPalette() {
+    return (document.body && document.body.classList.contains('blog-body')) ? 'autumn' : 'ocean';
+  }
+
   function readPalette() {
     var saved = null;
     try { saved = localStorage.getItem(PALETTE_KEY); } catch (e) { saved = null; }
     for (var i = 0; i < PALETTES.length; i += 1) if (PALETTES[i].id === saved) return saved;
-    return 'ocean';
+    return defaultPalette();
   }
 
   function applyPalette(id, persist) {
-    var found = 'ocean';
+    var found = defaultPalette();
     for (var i = 0; i < PALETTES.length; i += 1) if (PALETTES[i].id === id) found = id;
     palette = found;
     root.setAttribute('data-palette', palette);
@@ -77,13 +83,20 @@
     return typeof window.icon === 'function' ? window.icon(name) : '';
   }
 
+  /* 博客前台用暖纸底色，管理后台沿用原来的白 / 深灰 */
+  function pageBg(resolved) {
+    var isBlog = !!(document.body && document.body.classList && document.body.classList.contains('blog-body'));
+    if (isBlog) return resolved === 'dark' ? DARK_BG : LIGHT_BG;
+    return resolved === 'dark' ? '#202124' : '#FFFFFF';
+  }
+
   /* 浏览器地址栏配色跟随“实际生效”的主题，而不是系统主题 */
   function syncThemeColor(resolved) {
     var metas = document.querySelectorAll('meta[name="theme-color"]');
     for (var i = 0; i < metas.length; i += 1) metas[i].parentNode.removeChild(metas[i]);
     var meta = document.createElement('meta');
     meta.setAttribute('name', 'theme-color');
-    meta.setAttribute('content', resolved === 'dark' ? DARK_BG : LIGHT_BG);
+    meta.setAttribute('content', pageBg(resolved));
     document.head.appendChild(meta);
   }
 
@@ -129,7 +142,7 @@
   function rippleOverlay(commit, targetResolved, done) {
     var mask = document.createElement('div');
     mask.className = 'theme-ripple';
-    mask.style.background = targetResolved === 'dark' ? DARK_BG : LIGHT_BG;
+    mask.style.background = pageBg(targetResolved);
     mask.setAttribute('aria-hidden', 'true');
     document.body.appendChild(mask);
     var r = Math.ceil(Math.hypot(window.innerWidth, window.innerHeight) * 1.02);
@@ -225,7 +238,7 @@
   /* ---------- 「主题与外观」对话框（显示模式 + 配色） ---------- */
   var dialogEl = null;
   var draftMode = 'system';
-  var draftPalette = 'ocean';
+  var draftPalette = 'autumn';
 
   function closeDialog() {
     if (!dialogEl) return;
