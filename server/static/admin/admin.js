@@ -2728,11 +2728,9 @@ function collectAds(slot, label) {
   for (const item of adsState[slot]) {
     if (item.kind === 'image') {
       if (!item.media_id) {
-        if (String(item.link || '').trim() || String(item.alt || '').trim()) {
-          snack(`${label}有一条图片广告还没选图`);
-          return null;
-        }
-        continue;
+        // 不要静默跳过：保存成功但前台没有这条广告，最容易让人以为“设置没生效”
+        snack(`${label}有一条图片广告还没选图，先选图或删掉这条`);
+        return null;
       }
       out.push({
         kind: 'image',
@@ -2743,11 +2741,8 @@ function collectAds(slot, label) {
     } else {
       const text = String(item.text || '').trim();
       if (!text) {
-        if (String(item.link || '').trim()) {
-          snack(`${label}有一条文字广告还没写文字`);
-          return null;
-        }
-        continue;
+        snack(`${label}有一条文字广告还没写文字，先填写或删掉这条`);
+        return null;
       }
       out.push({ kind: 'text', text, link: String(item.link || '').trim() });
     }
@@ -3001,13 +2996,27 @@ async function saveAnnouncement() {
 }
 $('#announcementSaveBtn')?.addEventListener('click', saveAnnouncement);
 
+const ICP_NUMBER_RE = /^[京津冀晋蒙辽吉黑沪苏浙皖闽赣鲁豫鄂湘粤桂琼渝川贵云藏陕甘青宁新]ICP备(?:\d{8}|\d{10})号(?:-[1-9]\d{0,5})?$/;
+
 async function saveIcp() {
   const btn = $('#icpSaveBtn');
   if (btn) btn.disabled = true;
   const hint = $('#icpHint');
   const number = ($('#icpNumber').value || '').trim();
   const enabled = !!$('#icpEnabled').checked;
-  if (enabled && !number) { snack('先填备案号再开启'); if (btn) btn.disabled = false; return; }
+  if (number && !ICP_NUMBER_RE.test(number)) {
+    const msg = '备案号格式不对：省份简称 + ICP备 + 8 位或 10 位数字 + 号，可带 -序号（如 京ICP备2021000000号-1）';
+    if (hint) { hint.textContent = msg; hint.style.color = 'var(--md-error, #b3261e)'; }
+    snack(msg);
+    if (btn) btn.disabled = false;
+    return;
+  }
+  if (enabled && !number) {
+    if (hint) { hint.textContent = '显示备案号前，请先填写备案号'; hint.style.color = 'var(--md-error, #b3261e)'; }
+    snack('先填备案号再开启');
+    if (btn) btn.disabled = false;
+    return;
+  }
   try {
     await api('/api/admin/settings', { method: 'PUT', body: {
       verify: false, icp_enabled: enabled, icp_number: number,

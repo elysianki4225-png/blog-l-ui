@@ -330,39 +330,40 @@ body {
 .footer-icp-link:hover { color: var(--md-primary); }
 
 /* —— 广告位（管理员自己开，默认不显示） —— */
-.ad-slot { margin: 6px 0 18px; display: grid; place-items: center; }
-.ad-slot[hidden] { display: none; }
-.ad-slot:empty { display: none; }
-.ad-slot > * { max-width: 100%; }
-#adTopSlot { margin: 2px 0 22px; }
-#adPostSlot { margin: 28px 0 6px; }
-.ads-script-host { display: none; }
+/* 不要改回 .ad-slot / .ad-*：Ghostery、EasyList 会把这些选择器直接隐藏 */
+.listing-slot { margin: 6px 0 18px; display: grid; place-items: center; }
+.listing-slot[hidden] { display: none; }
+.listing-slot:empty { display: none; }
+.listing-slot > * { max-width: 100%; }
+#listingTopSlot { margin: 2px 0 22px; }
+#listingPostSlot { margin: 28px 0 6px; }
+.listing-script-host { display: none; }
 
 /* 多条广告叠在同一格里轮换；图片无论多大都装进固定画框，不撑破版面 */
-.ad-rotator { display: grid; width: 100%; max-width: 720px; justify-self: center; }
-.ad-slide {
+.listing-rotator { display: grid; width: 100%; max-width: 720px; justify-self: center; }
+.listing-slide {
   grid-area: 1 / 1; position: relative; width: 100%;
   display: grid; place-items: center;
   opacity: 0; visibility: hidden; transform: translateY(4px);
   transition: opacity .35s ease, transform .35s ease, visibility .35s;
   pointer-events: none; text-decoration: none; color: inherit;
 }
-.ad-slide.is-active { opacity: 1; visibility: visible; transform: none; pointer-events: auto; }
-.ad-item-image {
+.listing-slide.is-active { opacity: 1; visibility: visible; transform: none; pointer-events: auto; }
+.listing-item-image {
   overflow: hidden; border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 52%, transparent);
   background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
 }
-.ad-img { display: block; width: 100%; aspect-ratio: 16 / 6; object-fit: contain; }
-.ad-item-text {
+.listing-img { display: block; width: 100%; aspect-ratio: 16 / 6; object-fit: contain; }
+.listing-item-text {
   min-height: 58px; padding: 14px 52px 14px 20px; border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 52%, transparent);
   background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
   justify-items: start; text-align: left;
 }
-.ad-copy { font-size: 13.5px; line-height: 1.75; color: var(--md-on-surface); overflow-wrap: anywhere; }
-.ad-slide:hover .ad-copy { color: var(--md-primary); }
-.ad-tag {
+.listing-copy { font-size: 13.5px; line-height: 1.75; color: var(--md-on-surface); overflow-wrap: anywhere; }
+.listing-slide:hover .listing-copy { color: var(--md-primary); }
+.listing-tag {
   position: absolute; top: 8px; right: 8px;
   padding: 2px 6px; border-radius: 6px;
   font-size: 10px; line-height: 1.5; letter-spacing: .04em;
@@ -370,16 +371,16 @@ body {
   pointer-events: none;
 }
 @media (max-width: 640px) {
-  #adTopSlot { margin-bottom: 18px; }
-  .ad-img { aspect-ratio: 16 / 8; }
-  .ad-item-text { min-height: 52px; padding: 12px 46px 12px 16px; }
+  #listingTopSlot { margin-bottom: 18px; }
+  .listing-img { aspect-ratio: 16 / 8; }
+  .listing-item-text { min-height: 52px; padding: 12px 46px 12px 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ad-slide { transition: opacity .01s linear; transform: none; }
+  .listing-slide { transition: opacity .01s linear; transform: none; }
 }
 
 /* —— 广告拦截提示（后台可关） —— */
-.adblock-overlay {
+.reading-shield {
   position: fixed; inset: 0; z-index: 200;
   display: grid; place-items: center; padding: 16px;
   overflow-y: auto;
@@ -388,18 +389,18 @@ body {
     radial-gradient(680px 420px at 50% 18%, color-mix(in srgb, var(--md-primary) 10%, transparent), transparent 72%),
     color-mix(in srgb, #141218 62%, transparent);
 }
-.adblock-overlay[hidden] { display: none; }
-.adblock-card {
+.reading-shield[hidden] { display: none; }
+.reading-shield-card {
   max-width: 440px; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow-y: auto;
   padding: 34px 30px; border-radius: 28px; text-align: center;
   background: var(--glass-faux);
   border: 1px solid var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-highlight), 0 30px 70px rgba(0, 0, 0, .28);
 }
-.adblock-ic { display: inline-grid; place-items: center; width: 56px; height: 56px; margin-bottom: 14px; border-radius: 20px; background: color-mix(in srgb, var(--md-primary) 14%, transparent); color: var(--md-primary); }
-.adblock-card h2 { font-size: 20px; margin: 0 0 10px; }
-.adblock-card p { margin: 0 0 20px; font-size: 13px; line-height: 1.9; color: var(--md-on-surface-variant); }
-.adblock-lock { overflow: hidden; }
+.reading-shield-ic { display: inline-grid; place-items: center; width: 56px; height: 56px; margin-bottom: 14px; border-radius: 20px; background: color-mix(in srgb, var(--md-primary) 14%, transparent); color: var(--md-primary); }
+.reading-shield-card h2 { font-size: 20px; margin: 0 0 10px; }
+.reading-shield-card p { margin: 0 0 20px; font-size: 13px; line-height: 1.9; color: var(--md-on-surface-variant); }
+.reading-shield-lock { overflow: hidden; }
 
 /* ============================================================
    浮层控件
@@ -653,8 +654,8 @@ body {
   .post-card h2, .md-body { overflow-wrap: anywhere; }
   .md-body pre { padding: 13px 14px; }
   .list-status { padding: 10px; }
-  .adblock-card { padding: 26px 20px; border-radius: 24px; }
-  .blocker-overlay, .adblock-overlay { padding: 12px; }
+  .reading-shield-card { padding: 26px 20px; border-radius: 24px; }
+  .blocker-overlay, .reading-shield { padding: 12px; }
   .blocker-card { padding: 22px 18px 16px; border-radius: 24px; }
 }
 
@@ -664,7 +665,7 @@ body {
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .post-card, .about-card.glass, .adblock-card, .blocker-card {
+  .post-card, .about-card.glass, .reading-shield-card, .blocker-card {
     background: var(--md-surface-container-low);
   }
 }
@@ -1416,28 +1417,28 @@ body.blog-body .theme-toast {
 body.blog-body .snackbar {
   border-radius: 3px; background: var(--paper-ink); color: var(--paper-bg);
 }
-body.blog-body .adblock-overlay, body.blog-body .blocker-overlay {
+body.blog-body .reading-shield, body.blog-body .blocker-overlay {
   background: rgba(32, 22, 14, .56);
   background:
     radial-gradient(680px 420px at 50% 18%, color-mix(in srgb, var(--md-primary) 10%, transparent), transparent 72%),
     rgba(32, 22, 14, .56);
 }
-body.blog-body .adblock-card, body.blog-body .blocker-card {
+body.blog-body .reading-shield-card, body.blog-body .blocker-card {
   border: 1px solid var(--paper-line); border-radius: 4px;
   background: var(--paper-card); box-shadow: var(--paper-shadow-lift);
 }
-body.blog-body .adblock-ic, body.blog-body .blocker-icon {
+body.blog-body .reading-shield-ic, body.blog-body .blocker-icon {
   border-radius: 2px; background: var(--paper-bg-warm); color: var(--md-primary);
 }
-body.blog-body .adblock-card h2, body.blog-body .blocker-card h2 { color: var(--paper-ink); }
-body.blog-body .adblock-card p, body.blog-body .blocker-text { color: var(--paper-soft); }
+body.blog-body .reading-shield-card h2, body.blog-body .blocker-card h2 { color: var(--paper-ink); }
+body.blog-body .reading-shield-card p, body.blog-body .blocker-text { color: var(--paper-soft); }
 
 /* —— 广告位：跟着纸的边界走 —— */
-body.blog-body .ad-item-image, body.blog-body .ad-item-text {
+body.blog-body .listing-item-image, body.blog-body .listing-item-text {
   border-radius: 2px; border: 1px solid var(--paper-line);
   background: var(--paper-bg-deep);
 }
-body.blog-body .ad-copy { color: var(--paper-ink); }
+body.blog-body .listing-copy { color: var(--paper-ink); }
 
 /* —— 键盘焦点：2px 墨线 —— */
 body.blog-body a:focus-visible,

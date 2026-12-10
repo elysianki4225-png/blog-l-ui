@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Request
 
-from . import ads, archive_sync, common, cors, db, site_config, site_guard
+from . import ads, archive_sync, common, cors, db, public, site_config, site_guard
 from .config import DATA_DIR
 
 router = APIRouter()
@@ -107,6 +107,8 @@ def build_health() -> dict:
         add("info", "阻止广告拦截器没有可拦截的广告", "当前没有可展示的广告，拦截守卫不会启动，访客不会看到提示。", "ads")
     if s["icp_enabled"] == "1" and not s["icp_number"]:
         add("warn", "备案开关开着但没有备案号", "填上备案号后页脚才会显示；没填时前台不会出现备案信息。", "ads")
+    elif s["icp_enabled"] == "1" and not public.is_valid_icp_number(s["icp_number"]):
+        add("warn", "备案号格式不对，前台不会显示", f"请改成：{public.ICP_FORMAT_HINT}。", "ads")
     if s["maintenance_enabled"] == "1":
         add("warn", "维护模式开着", "现在所有访客（包括搜索引擎和互联网档案馆）看到的是维护页；处理完记得关掉。", "site")
     if s["archive_enabled"] == "1" and not archive_sync.public_base():

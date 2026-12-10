@@ -561,13 +561,30 @@ async def put_settings(payload: SettingsPayload, request: Request):
             raise HTTPException(status_code=400, detail="media_storage 必须是 auto / telegram / local")
         common.set_setting("media_storage", pref)
     # ---- 备案信息 ----
-    if payload.icp_number is not None:
-        number = payload.icp_number.strip()[:60]
-        if number and not re.fullmatch(r"[\u4e00-\u9fa5A-Za-z0-9()（）\-—·]{2,60}", number):
-            raise HTTPException(status_code=400, detail="备案号格式不对（示例：京ICP备12345678号-1）")
-        common.set_setting("icp_number", number)
-    if payload.icp_enabled is not None:
-        common.set_setting("icp_enabled", "1" if payload.icp_enabled else "0")
+    # 只有涉及备案字段时才校验，避免历史数据把「保存站点名」等其他操作也卡住；
+    # 真正开启显示时必须有一个格式完全合规的备案号。
+    if payload.icp_number is not None or payload.icp_enabled is not None:
+        number_new = (
+            payload.icp_number.strip()[:60]
+            if payload.icp_number is not None
+            else (common.get_setting("icp_number", "") or "").strip()
+        )
+        enabled_new = (
+            payload.icp_enabled
+            if payload.icp_enabled is not None
+            else common.get_setting("icp_enabled", "") == "1"
+        )
+        if number_new and not public.is_valid_icp_number(number_new):
+            raise HTTPException(
+                status_code=400,
+                detail=f"备案号格式不对：{public.ICP_FORMAT_HINT}",
+            )
+        if enabled_new and not number_new:
+            raise HTTPException(status_code=400, detail="显示备案号前，请先填写备案号")
+        if payload.icp_number is not None:
+            common.set_setting("icp_number", number_new)
+        if payload.icp_enabled is not None:
+            common.set_setting("icp_enabled", "1" if enabled_new else "0")
     # ---- 首页公告 ----
     announcement_text = None
     if payload.announcement_text is not None:
@@ -1018,6 +1035,10 @@ def _sanitize_setting(key: str, value) -> str:
         raw = raw[:500]
         if raw and not _safe_avatar_url(raw):
             raise ValueError("站点图标地址无效")
+    elif key == "icp_number":
+        raw = raw[:60]
+        if raw and not public.is_valid_icp_number(raw):
+            raise ValueError(f"备案号格式不对：{public.ICP_FORMAT_HINT}")
     elif key == "author_frame":
         frame = raw.lower() or "none"
         if frame not in ("none", "custom") and not FRAME_ID_RE.match(frame):

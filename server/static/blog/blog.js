@@ -928,7 +928,8 @@ function buildAdNode(item) {
   // 静态托管时站内媒体链接要指回后端；普通站内文章链接仍留在当前站
   if (href && API_BASE && href.startsWith('/media/')) href = API_BASE + href;
   const node = document.createElement(href ? 'a' : 'div');
-  node.className = 'ad-slide ' + (text ? 'ad-item-text' : 'ad-item-image');
+  // 类名不要改回 ad-*：广告拦截器的 cosmetic filter 会按 .ad-slot / .ad-* 隐藏
+  node.className = 'listing-slide ' + (text ? 'listing-item-text' : 'listing-item-image');
   if (href) {
     node.href = href;
     if (/^https?:/i.test(href)) {
@@ -938,12 +939,12 @@ function buildAdNode(item) {
   }
   if (text) {
     const span = document.createElement('span');
-    span.className = 'ad-copy';
+    span.className = 'listing-copy';
     span.textContent = item.text || '';
     node.appendChild(span);
   } else {
     const img = document.createElement('img');
-    img.className = 'ad-img';
+    img.className = 'listing-img';
     img.src = mediaURL(Number(item.media_id));
     img.alt = item.alt || '广告';
     img.loading = 'lazy';
@@ -951,7 +952,7 @@ function buildAdNode(item) {
     node.appendChild(img);
   }
   const tag = document.createElement('span');
-  tag.className = 'ad-tag';
+  tag.className = 'listing-tag';
   tag.textContent = '广告';
   node.appendChild(tag);
   return node;
@@ -965,7 +966,7 @@ function renderAdSlot(slot, key, items, rotate) {
     return;
   }
   const wrap = document.createElement('div');
-  wrap.className = 'ad-rotator';
+  wrap.className = 'listing-rotator';
   let first = true;
   items.forEach((item) => {
     if (!item || (item.kind !== 'text' && !item.media_id)) return;
@@ -1017,7 +1018,7 @@ function loadAdsScript(script) {
   adsScriptLoaded = true;
   try {
     const host = document.createElement('div');
-    host.className = 'ads-script-host';
+    host.className = 'listing-script-host';
     host.hidden = true;
     document.body.appendChild(host);
     injectHtmlWithScripts(host, script);
@@ -1026,37 +1027,40 @@ function loadAdsScript(script) {
   } catch (e) { /* 第三方脚本失败不影响阅读 */ }
 }
 
-function applyAds(ads) {
+function applyAds(ads, renderOnly) {
   const enabled = !!(ads && ads.enabled);
   const homeItems = enabled && Array.isArray(ads.home_ads) ? ads.home_ads : [];
   const postItems = enabled && Array.isArray(ads.post_ads) ? ads.post_ads : [];
   const rotate = ads ? ads.rotate : 6;
   const hasHtml = (v) => typeof v === 'string' && !!v.trim();
 
-  const top = $('#adTopSlot');
+  const top = $('#listingTopSlot');
   if (top) {
     if (homeItems.length) {
       renderAdSlot(top, 'top', homeItems, rotate);
     } else {
       clearAdTimer('top');
-      if (enabled && hasHtml(ads.top)) injectHtmlWithScripts(top, ads.top);
+      if (enabled && hasHtml(ads.top) && !renderOnly) injectHtmlWithScripts(top, ads.top);
       else { top.hidden = true; top.innerHTML = ''; }
     }
   }
 
-  const post = $('#adPostSlot');
+  const post = $('#listingPostSlot');
   if (post) {
     if (postItems.length) {
       renderAdSlot(post, 'post', postItems, rotate);
     } else {
       clearAdTimer('post');
-      if (enabled && hasHtml(ads.post)) injectHtmlWithScripts(post, ads.post);
+      if (enabled && hasHtml(ads.post) && !renderOnly) injectHtmlWithScripts(post, ads.post);
       else { post.hidden = true; post.innerHTML = ''; }
     }
   }
 
   const hasAds = enabled && (homeItems.length || postItems.length ||
     hasHtml(ads.top) || hasHtml(ads.post) || hasHtml(ads.script));
+  // 首帧只负责把广告画出来；第三方脚本和拦截检测等 /api/site/meta 回来后再跑，
+  // 避免在入口验证之前加载广告脚本，也避免两个全屏提示抢层级。
+  if (renderOnly) return;
   // 让旧的「检测到广告 / 跟踪器拦截」提示知道：广告拦截守卫是否已经接管，
   // 避免两个全屏提示叠在一起。
   const guard = enabled && hasAds && !!ads.block_adblock;
@@ -1109,12 +1113,12 @@ function detectAdblock() {
 }
 
 function showAdblockLock(show) {
-  const overlay = $('#adblockOverlay');
+  const overlay = $('#readingShield');
   if (!overlay) return;
   overlay.hidden = !show;
-  document.body.classList.toggle('adblock-lock', !!show);
+  document.body.classList.toggle('reading-shield-lock', !!show);
   if (show) {
-    const btn = $('#adblockRetry');
+    const btn = $('#readingShieldRetry');
     if (btn) btn.focus({ preventScroll: true });
   }
 }
@@ -1125,13 +1129,16 @@ async function checkAdblock() {
   return blocked;
 }
 
-const adblockRetry = $('#adblockRetry');
-if (adblockRetry) {
-  adblockRetry.addEventListener('click', async () => {
+const readingShieldRetry = $('#readingShieldRetry');
+if (readingShieldRetry) {
+  readingShieldRetry.addEventListener('click', async () => {
     const blocked = await checkAdblock();
     if (blocked) snack('还是检测到广告拦截，请把本站加入白名单后重试');
   });
 }
+
+// 首帧广告由服务端塞进 __SITE_BOOT__，先只渲染；随后 /api/site/meta 再跑脚本和拦截检测
+if (siteBoot && siteBoot.ads) applyAds(siteBoot.ads, true);
 
 async function loadSiteMeta() {
   try {
