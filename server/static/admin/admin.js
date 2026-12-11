@@ -3495,7 +3495,6 @@ function applyAboutForm(s) {
   set('aboutLongBio', s && s.about_bio);
   set('aboutEmail', s && s.about_email);
   set('aboutWebsite', s && s.about_website);
-  set('aboutQuote', s && s.about_quote);
   set('aboutSocial', s && s.about_social);
   updateAboutCount();
 }
@@ -3515,7 +3514,6 @@ $('#aboutSaveBtn')?.addEventListener('click', async () => {
         about_bio: $('#aboutLongBio').value.trim(),
         about_email: $('#aboutEmail').value.trim(),
         about_website: $('#aboutWebsite').value.trim(),
-        about_quote: $('#aboutQuote').value.trim(),
         about_social: $('#aboutSocial').value.trim(),
       },
     });

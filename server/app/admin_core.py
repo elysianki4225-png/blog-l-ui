@@ -373,7 +373,6 @@ class SettingsPayload(BaseModel):
     about_bio: Optional[str] = None
     about_email: Optional[str] = None
     about_website: Optional[str] = None
-    about_quote: Optional[str] = None
     about_social: Optional[str] = None
     turnstile_enabled: Optional[bool] = None
     turnstile_login: Optional[bool] = None
@@ -457,7 +456,7 @@ async def get_settings(request: Request):
         "site_title", "setup_done", "media_storage",
         "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
-        "about_bio", "about_email", "about_website", "about_quote", "about_social",
+        "about_bio", "about_email", "about_website", "about_social",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_secret", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
@@ -494,7 +493,6 @@ async def get_settings(request: Request):
         "about_bio": s["about_bio"] or "",
         "about_email": s["about_email"] or "",
         "about_website": s["about_website"] or "",
-        "about_quote": s["about_quote"] or "",
         "about_social": s["about_social"] or "",
         "turnstile_enabled": s["turnstile_enabled"] == "1",
         "turnstile_login": s["turnstile_login"] == "1",
@@ -616,8 +614,6 @@ async def put_settings(payload: SettingsPayload, request: Request):
         if website and not website.lower().startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail="个人网站必须以 http:// 或 https:// 开头")
         updates["about_website"] = website
-    if payload.about_quote is not None:
-        updates["about_quote"] = payload.about_quote.strip()[:200]
     if payload.about_social is not None:
         updates["about_social"] = public.normalize_social_links(payload.about_social)[:2000]
     # ---- Cloudflare Turnstile ----
@@ -831,7 +827,7 @@ def build_backup_payload() -> bytes:
     safe_settings = [
         "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
-        "about_bio", "about_email", "about_website", "about_quote", "about_social",
+        "about_bio", "about_email", "about_website", "about_social",
         "announcement_enabled", "announcement_text",
         "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
@@ -1180,7 +1176,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
 SETTINGS_EXPORT_KEYS = [
     "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
     "author_frame", "author_frame_css",
-    "about_bio", "about_email", "about_website", "about_quote", "about_social",
+    "about_bio", "about_email", "about_website", "about_social",
     "announcement_enabled", "announcement_text",
     "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
     "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
@@ -1312,8 +1308,6 @@ def _sanitize_setting(key: str, value) -> str:
         raw = raw[:500]
         if raw and not raw.lower().startswith(("http://", "https://")):
             raise ValueError("个人网站必须以 http:// 或 https:// 开头")
-    elif key == "about_quote":
-        raw = raw[:200]
     elif key == "about_social":
         raw = public.normalize_social_links(raw)[:2000]
     elif key == "author_gender":
@@ -1485,7 +1479,7 @@ RESET_GROUPS = {
     "appearance": [
         "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
-        "about_bio", "about_email", "about_website", "about_quote", "about_social",
+        "about_bio", "about_email", "about_website", "about_social",
         "announcement_enabled", "announcement_text",
     ],
     "security": [
