@@ -4,6 +4,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -13,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from . import common, db, security
 from . import parts as parts_mod
-from .config import LOCAL_MEDIA_DIR
+from .config import LOCAL_MEDIA_DIR, PROXY_CACHE_DIR, safe_local_media_path
 from .telegram import MAX_BOT_DOWNLOAD, TelegramClient, TelegramError, upload_to_storage
 
 router = APIRouter()
@@ -414,7 +415,11 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
             content = Path(tmp_path).read_bytes()
             try:
                 client = TelegramClient(s["tg_bot_token"])
-                tg_file_id, tg_unique, storage, tg_message_id = await upload_to_storage(client, s["tg_chat_id"], filename, content, mime)
+                tg_file_id, tg_unique, storage, tg_message_id, tg_size = await upload_to_storage(
+                    client, s["tg_chat_id"], filename, content, mime
+                )
+                # Telegram 可能压缩图片 / 视频，媒体库要记录实际大小
+                size = tg_size
             except TelegramError as e:
                 if pref == "telegram":
                     raise HTTPException(status_code=502, detail=f"上传到 Telegram 失败：{e}。文件未保存。") from e
@@ -440,7 +445,9 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
             ext = Path(filename).suffix[:10]
             name = f"{security.today_str()}_{secrets.token_hex(6)}{ext}"
             path = LOCAL_MEDIA_DIR / name
-            path.write_bytes(Path(tmp_path).read_bytes())
+            # 先生成好临时文件再分块拷贝，不能 read_bytes()：媒体上限 2GB，
+            # 一次性读进内存会直接把小内存 VPS 打爆。
+            shutil.copyfile(tmp_path, path)
             local_path = str(path)
         else:
             local_path = None
@@ -481,8 +488,17 @@ async def delete_media(media_id: int, request: Request):
         conn.execute("DELETE FROM media WHERE id = ?", (media_id,))
         conn.commit()
     if row["storage"] == "local" and row["local_path"]:
-        try:
-            Path(row["local_path"]).unlink(missing_ok=True)
-        except OSError:
-            pass
+        local = safe_local_media_path(row["local_path"])
+        if local is not None:
+            try:
+                local.unlink(missing_ok=True)
+            except OSError:
+                pass
+    # Telegram 媒体的代理缓存（{id}_{unique} / {id}_parts）也要删掉；
+    # 否则删得越多、proxycache 里的孤儿文件越多，小磁盘迟早被占满。
+    try:
+        for cached in PROXY_CACHE_DIR.glob(f"{media_id}_*"):
+            cached.unlink(missing_ok=True)
+    except OSError:
+        pass
     return {"ok": True}

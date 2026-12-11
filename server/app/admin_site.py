@@ -289,13 +289,19 @@ async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
         url = f"http://{host}" + ("" if domain.http_port == 80 else f":{domain.http_port}") + "/healthz"
     else:
         url = f"https://{host}" + ("" if domain.https_port == 443 else f":{domain.https_port}") + "/healthz"
+    # internal = Caddy 自签内部 CA；origin = Cloudflare Origin CA。两者都不在
+    # 系统信任库里，用 verify=True 去测公网地址会「明明能访问却报证书错误」。
+    # 这只影响后台的自检请求，不会放宽浏览器或业务请求的 TLS 校验。
+    verify_tls = domain.tls_mode not in ("internal", "origin")
     try:
-        async with httpx.AsyncClient(timeout=10.0, verify=True, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=10.0, verify=verify_tls, follow_redirects=True) as client:
             r = await client.get(url)
         cf_ray = r.headers.get("cf-ray")
         server = r.headers.get("server", "")
         via_cf = bool(cf_ray) or "cloudflare" in server.lower()
         detail = f"{url} → {r.status_code}"
+        if domain.tls_mode in ("internal", "origin"):
+            detail += "；自检已跳过证书链校验（该模式使用内部 / 源站 CA）"
         if via_cf:
             detail += f"；Cloudflare 已代理（cf-ray {cf_ray or '有'}）"
         elif domain.cf_proxy:

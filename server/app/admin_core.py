@@ -2,14 +2,14 @@
 from typing import Optional
 import json
 import re
-from datetime import date, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import ads, archive_sync, common, cors, db, public, security, site_guard, turnstile
-from .config import CONFIG
+from .config import CONFIG, safe_local_media_path
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
@@ -53,13 +53,23 @@ LOGIN_FAIL_WINDOW_MIN = 15
 LOGIN_FAIL_LIMIT = 6  # 同一 IP + 账号 15 分钟内失败 6 次 → 锁 15 分钟
 
 
+def _normalize_login_name(username: str) -> str:
+    """审计 / 锁定用的用户名归一化。
+
+    数据库里的 username 是 ``COLLATE NOCASE``，登录查询不区分大小写；如果
+    失败记录按原始大小写比较，攻击者只要把 Admin / ADMIN 轮着试，就能绕过
+    「同一账号 15 分钟失败 6 次锁定」。
+    """
+    return (username or "").strip().casefold()[:64]
+
+
 def _audit_login(username: str, ip: str, ua: str, ok: bool, reason: str = "") -> None:
     """记录每次后台登录尝试（成功 / 失败 / 被锁），安全页可查最近记录。"""
     try:
         with db.connect() as conn:
             conn.execute(
                 "INSERT INTO admin_login_log(ts, username, ip, ok, reason, ua) VALUES (?, ?, ?, ?, ?, ?)",
-                (security.iso_now(), (username or "")[:64], (ip or "")[:64], 1 if ok else 0,
+                (security.iso_now(), _normalize_login_name(username), (ip or "")[:64], 1 if ok else 0,
                  (reason or "")[:120], (ua or "")[:200]),
             )
             # 只留最近 500 条，避免无限增长
@@ -75,8 +85,10 @@ def _recent_failures(username: str, ip: str) -> int:
     with db.connect() as conn:
         row = conn.execute(
             "SELECT COUNT(*) AS c FROM admin_login_log "
-            "WHERE ok = 0 AND username = ? AND ip = ? AND replace(ts, 'T', ' ') >= datetime('now', ?)",
-            ((username or "")[:64], (ip or "")[:64], f"-{LOGIN_FAIL_WINDOW_MIN} minutes"),
+            "WHERE ok = 0 AND username = ? COLLATE NOCASE AND ip = ? "
+            "AND reason NOT IN ('账号锁定中', 'IP 尝试过于频繁') "
+            "AND replace(ts, 'T', ' ') >= datetime('now', ?)",
+            (_normalize_login_name(username), (ip or "")[:64], f"-{LOGIN_FAIL_WINDOW_MIN} minutes"),
         ).fetchone()
     return int(row["c"] if row else 0)
 
@@ -249,7 +261,10 @@ async def me(request: Request):
 async def dashboard(request: Request):
     common.require_admin(request)
     days = []
-    today = date.today()
+    # stats_daily / counters 都按 UTC 记日期（security.today_str），后台图表也必须用
+    # UTC，否则服务器在 UTC+8 时，凌晨 0–8 点的访问会被算到「昨天」，出现图表与
+    # 仪表盘数字对不上的情况。
+    today = security.utcnow().date()
     with db.connect() as conn:
         row = conn.execute("SELECT"
                            " (SELECT COUNT(*) FROM posts WHERE status='published') AS published,"
@@ -733,6 +748,10 @@ def build_backup_payload() -> bytes:
         "ads_home", "ads_post", "ads_rotate_seconds",
         "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
         "log_retention_hours", "maintenance_enabled", "maintenance_message",
+        # 备案号和跨域属于站点行为；整站备份漏掉它们的话，换机恢复后页脚
+        # 备案信息消失、静态托管 Pages 也会突然拿不到接口数据。
+        "icp_enabled", "icp_number",
+        "cors_enabled", "cors_mode", "cors_origins",
     ]
     settings = common.get_settings_dict(safe_settings)
     with db.connect() as conn:
@@ -746,8 +765,19 @@ def build_backup_payload() -> bytes:
         for post in posts:
             post["tags"] = tag_map.get(post["id"], [])
         media = [dict(r) for r in conn.execute(
-            "SELECT id, filename, mime, size, storage, tg_file_id, created_at FROM media"
+            "SELECT id, filename, mime, size, storage, tg_file_id, tg_file_unique_id, "
+            "tg_message_id, local_path, created_at FROM media"
         ).fetchall()]
+        # 大文件在 TG 里是分片的；只备份 media 主表会丢掉 media_parts，
+        # 恢复后这些媒体永远 502（找不到 tg_file_id）。分片 ID 很小，一起带上。
+        parts_map: dict[int, list] = {}
+        for r in conn.execute(
+            "SELECT media_id, seq, tg_file_id, tg_file_unique_id, size, message_id "
+            "FROM media_parts ORDER BY media_id, seq"
+        ).fetchall():
+            parts_map.setdefault(r["media_id"], []).append(dict(r))
+        for item in media:
+            item["parts"] = parts_map.get(item["id"], [])
         counters = [dict(r) for r in conn.execute("SELECT key, value FROM counters").fetchall()]
         stats_daily = [dict(r) for r in conn.execute(
             "SELECT day, visits FROM stats_daily"
@@ -781,7 +811,11 @@ def _snapshot_db_file() -> str:
     from .config import DATA_DIR
 
     backup_dir = DATA_DIR / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        backup_dir.chmod(0o700)
+    except OSError:
+        pass
     name = f"pre-import-{_dt.utcnow().strftime('%Y%m%d-%H%M%S')}.db"
     target = backup_dir / name
     src = _sqlite3.connect(db.DB_PATH, timeout=15)
@@ -791,6 +825,12 @@ def _snapshot_db_file() -> str:
     finally:
         dst.close()
         src.close()
+    # 快照是完整数据库：里面有密码哈希、TG Token、Turnstile 密钥。
+    # 默认 umask 022 会生成 0644，任何本机用户都能读；这里收紧到 0600。
+    try:
+        target.chmod(0o600)
+    except OSError:
+        pass
     # 小磁盘 VPS：只保留最近 2 份导入前快照（整库备份文件可能很大）
     try:
         snaps = sorted(backup_dir.glob("pre-import-*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -806,8 +846,12 @@ IMPORT_PROTECTED = {"setup_done", "tg_bot_token", "tg_chat_id", "turnstile_secre
                     "tg_backup_at", "cf_api_token"}
 
 
-def restore_from_bundle(raw: bytes) -> dict:
-    """把导出的 JSON 恢复进数据库：先快照，再一个事务替换文章/媒体/封禁/统计，设置只覆盖安全子集。"""
+def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
+    """把导出的 JSON 恢复进数据库：先快照，再一个事务替换文章/媒体/封禁/统计，设置只覆盖安全子集。
+
+    allow_post_js 只给管理员：备份文件是上传的，如果副管理员也能借导入把
+    post_js 塞进文章，就绕过了「只有管理员能写文章自定义 JS」的限制。
+    """
     try:
         doc = json.loads(raw.decode("utf-8"))
     except Exception:
@@ -850,7 +894,7 @@ def restore_from_bundle(raw: bytes) -> dict:
                         "published" if val(p, "status") == "published" else "draft",
                         val(p, "cover_media_id"),
                         str(val(p, "post_css", ""))[:8000],
-                        str(val(p, "post_js", ""))[:20000],
+                        str(val(p, "post_js", ""))[:20000] if allow_post_js else "",
                         int(val(p, "view_count", 0) or 0),
                         str(val(p, "created_at", security.iso_now())), str(val(p, "updated_at", security.iso_now())),
                         val(p, "published_at"),
@@ -870,18 +914,53 @@ def restore_from_bundle(raw: bytes) -> dict:
                         [(val(p, "id"), t) for t in clean],
                     )
             for m in media:
-                conn.execute(
-                    "INSERT INTO media(id, filename, mime, size, storage, tg_file_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                media_id = val(m, "id")
+                storage_kind = "telegram" if val(m, "storage") == "telegram" else "local"
+                # 只接受解析后仍位于 localmedia/ 内的路径；备份文件是用户上传的，
+                # 不能让它借 local_path 指到 /etc/passwd 之类的系统文件。
+                restored_local = (
+                    safe_local_media_path(val(m, "local_path")) if storage_kind == "local" else None
+                )
+                local_path = str(restored_local) if restored_local is not None else None
+                cur = conn.execute(
+                    "INSERT INTO media(id, filename, mime, size, storage, tg_file_id, "
+                    "tg_file_unique_id, tg_message_id, local_path, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
-                        val(m, "id"), str(val(m, "filename", "file"))[:200], str(val(m, "mime", "application/octet-stream"))[:120],
-                        int(val(m, "size", 0) or 0), "telegram" if val(m, "storage") == "telegram" else "local",
-                        val(m, "tg_file_id"), str(val(m, "created_at", security.iso_now())),
+                        media_id, str(val(m, "filename", "file"))[:200],
+                        str(val(m, "mime", "application/octet-stream"))[:120],
+                        int(val(m, "size", 0) or 0),
+                        storage_kind,
+                        val(m, "tg_file_id"), val(m, "tg_file_unique_id"), val(m, "tg_message_id"),
+                        local_path, str(val(m, "created_at", security.iso_now())),
                     ),
                 )
+                if media_id is None:
+                    media_id = cur.lastrowid
+                raw_parts = m.get("parts") if isinstance(m.get("parts"), list) else []
+                for part in raw_parts[:512]:
+                    if not isinstance(part, dict):
+                        continue
+                    try:
+                        seq = int(val(part, "seq", 0) or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if seq < 0:
+                        continue
+                    conn.execute(
+                        "INSERT OR REPLACE INTO media_parts(media_id, seq, tg_file_id, "
+                        "tg_file_unique_id, size, message_id) VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            media_id, seq, str(val(part, "tg_file_id", ""))[:500],
+                            str(val(part, "tg_file_unique_id", ""))[:200],
+                            int(val(part, "size", 0) or 0), val(part, "message_id"),
+                        ),
+                    )
             if db.fts_mode() != "none":
                 # 旧实现只替换了 posts，没有重建索引：搜索结果会沿用旧文章的内容，
-                # 新导入的文章反而搜不到。这里整表重建一次。
-                conn.execute("INSERT INTO posts_fts(posts_fts) VALUES('rebuild')")
+                # 新导入的文章反而搜不到。这里按 posts 全量重建一次（普通 FTS5 表
+                # 不支持 external-content 的 'rebuild' 命令，会静默不生效）。
+                db.rebuild_fts(conn)
             for b in blocks:
                 cidr = security.normalize_ip_or_cidr(str(val(b, "cidr", "")))
                 if not cidr:
@@ -1176,7 +1255,7 @@ async def backup_to_telegram(request: Request):
 @router.post("/import")
 async def import_backup(request: Request, confirm: int = 0, file: UploadFile = File(...)):
     """从本地上传的 JSON 备份恢复（会先自动快照当前数据库）。"""
-    common.require_cap(request, "backup")
+    user = common.require_cap(request, "backup")
     if confirm != 1:
         raise HTTPException(status_code=400, detail="请确认导入：这会覆盖当前文章、媒体索引、封禁与统计")
     raw = await file.read()
@@ -1184,13 +1263,13 @@ async def import_backup(request: Request, confirm: int = 0, file: UploadFile = F
         raise HTTPException(status_code=400, detail="文件是空的，换一个再试")
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="备份文件太大（上限 20MB）")
-    return restore_from_bundle(raw)
+    return restore_from_bundle(raw, allow_post_js=common.has_cap(user, "accounts"))
 
 
 @router.post("/import/tg")
 async def import_from_telegram(request: Request, confirm: int = 0):
     """从 Telegram 拉回「最近一次发送的备份」并恢复。"""
-    common.require_cap(request, "backup")
+    user = common.require_cap(request, "backup")
     if confirm != 1:
         raise HTTPException(status_code=400, detail="请确认导入：这会覆盖当前文章、媒体索引、封禁与统计")
     s = common.get_settings_dict(["tg_bot_token", "tg_chat_id", "tg_backup_file_id"])
@@ -1206,7 +1285,7 @@ async def import_from_telegram(request: Request, confirm: int = 0):
         raise HTTPException(status_code=502, detail=f"从 Telegram 下载备份失败：{e}") from e
     except KeyError:
         raise HTTPException(status_code=502, detail="Telegram 返回的文件信息不完整")
-    return restore_from_bundle(raw)
+    return restore_from_bundle(raw, allow_post_js=common.has_cap(user, "accounts"))
 
 
 # ---------- 恢复默认设置 ----------

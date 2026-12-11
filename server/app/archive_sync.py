@@ -47,7 +47,10 @@ def public_base() -> str:
             return ""
     except ValueError:
         pass
-    return site_config.public_url(cfg, "blog")
+    # 显式把刚刚解析出的 host 传进去：site_config 状态文件在旧安装里可能还没有
+    # 写入（只有 config.json），否则 public_url 会读 cfg.blog.host 得到空串，
+    # 导致「明明配了域名却一直提示不能同步」。
+    return site_config.public_url(cfg, "blog", host=host)
 
 
 def recent_targets(base: str) -> list[str]:

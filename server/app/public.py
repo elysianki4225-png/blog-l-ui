@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from . import ads, common, db, security
-from .config import PROXY_CACHE_DIR
+from .config import PROXY_CACHE_DIR, safe_local_media_path
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
@@ -84,20 +84,56 @@ def _parse_range(request: Request, size: int):
     return start, end, None
 
 
-def _range_response(path: Path, mime: str, request: Request) -> Response:
+# 这些类型如果在同源 /media/ 下按原类型 inline 返回，会变成存储型 XSS：
+# 编辑上传一个 .html / .svg / .js，访客打开就执行脚本（还能带上同域 cookie）。
+# 统一降级成下载，其它图片 / 视频 / 音频仍可 inline 预览。
+UNSAFE_INLINE_MIME = {
+    "text/html", "application/xhtml+xml", "image/svg+xml",
+    "application/xml", "text/xml", "application/javascript",
+    "text/javascript", "application/ecmascript", "text/ecmascript",
+    "application/json", "text/x-json", "text/cache-manifest",
+}
+
+
+def _safe_media_mime(raw: str) -> tuple[str, bool]:
+    """返回 (可安全 inline 的 Content-Type, 是否强制下载)。"""
+    mime = (raw or "").split(";", 1)[0].strip().lower()
+    # 备份导入的 mime 是外部数据，不能带控制字符 / 引号进响应头
+    mime = re.sub(r"[^a-z0-9!#$&^_.+/-]", "", mime)
+    if not mime or mime in UNSAFE_INLINE_MIME:
+        return "application/octet-stream", True
+    return mime, False
+
+
+def _range_response(path: Path, mime: str, request: Request, attachment: bool = False) -> Response:
     """支持 Range 的文件响应（视频 seek）。"""
     size = path.stat().st_size
-    headers = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400, immutable"}
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400, immutable",
+               "X-Content-Type-Options": "nosniff"}
+    if attachment:
+        headers["Content-Disposition"] = f'attachment; filename="media-{path.stem}"'
     start, end, err = _parse_range(request, size)
     if err:
         return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
     if start is not None:
-        data = path.open("rb")
-        data.seek(start)
-        chunk = data.read(end - start + 1)
-        data.close()
+        # 不能把整个 Range 一次性读进内存：视频播放器常发 ``Range: bytes=0-``，
+        # 对 1–2GB 的本地视频会把整部文件读爆 VPS 内存。分块流式返回即可。
+        length = end - start + 1
+
+        def _iter_range():
+            with path.open("rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        return Response(content=chunk, status_code=206, media_type=mime, headers=headers)
+        headers["Content-Length"] = str(length)
+        return StreamingResponse(_iter_range(), status_code=206, media_type=mime, headers=headers)
     return FileResponse(path, media_type=mime, headers=headers)
 
 
@@ -107,13 +143,13 @@ async def media_proxy(media_id: int, request: Request):
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="媒体不存在")
-    mime = row["mime"] or "application/octet-stream"
+    mime, attachment = _safe_media_mime(row["mime"] or "")
 
     if row["storage"] == "local":
-        local = Path(row["local_path"] or "")
-        if not local.is_file():
+        local = safe_local_media_path(row["local_path"])
+        if local is None:
             raise HTTPException(status_code=404, detail="文件已从服务器磁盘移除")
-        return _range_response(local, mime, request)
+        return _range_response(local, mime, request, attachment)
 
     from . import parts as parts_mod
     part_rows = parts_mod.load_parts(media_id)
@@ -125,7 +161,7 @@ async def media_proxy(media_id: int, request: Request):
             cache_cap_mb = 64
         cache_file = PROXY_CACHE_DIR / f"{row['id']}_parts"
         if cache_file.is_file():
-            return _range_response(cache_file, mime, request)
+            return _range_response(cache_file, mime, request, attachment)
         token = common.get_setting("tg_bot_token", "")
         if not token:
             raise HTTPException(status_code=503, detail="Telegram 未配置，且本地缓存缺失")
@@ -158,7 +194,9 @@ async def media_proxy(media_id: int, request: Request):
                     yield chunk
 
             headers = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400",
-                       "Content-Length": str(want)}
+                       "Content-Length": str(want), "X-Content-Type-Options": "nosniff"}
+            if attachment:
+                headers["Content-Disposition"] = f'attachment; filename="media-{row["id"]}"'
             status_code = 200
             if start is not None:
                 status_code = 206
@@ -180,7 +218,7 @@ async def media_proxy(media_id: int, request: Request):
                     raise HTTPException(status_code=502, detail=f"从 Telegram 拉取分片失败：{e}") from e
                 os.replace(tmp, cache_file)
                 _enforce_cache_limit(cache_cap_mb)
-        return _range_response(cache_file, mime, request)
+        return _range_response(cache_file, mime, request, attachment)
 
     cache_file = PROXY_CACHE_DIR / _media_cache_name(row)
     if not cache_file.is_file():
@@ -206,7 +244,7 @@ async def media_proxy(media_id: int, request: Request):
                     _enforce_cache_limit(int(common.get_setting("proxy_cache_mb", "64") or "64"))
                 except ValueError:
                     _enforce_cache_limit(64)
-    return _range_response(cache_file, mime, request)
+    return _range_response(cache_file, mime, request, attachment)
 
 
 DEFAULT_AUTHOR_NAME = "晚风写信"
@@ -256,7 +294,7 @@ def _safe_frame_css(raw: str) -> str:
     css = (raw or "").strip()
     if not css or len(css) > 4000:
         return ""
-    if "</" in css or "@import" in css or "avatar-frame-host" not in css:
+    if "</" in css or "@import" in css.lower() or "avatar-frame-host" not in css:
         return ""
     depth = 0
     for ch in css:

@@ -8,6 +8,10 @@ TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 SEND_TIMEOUT = httpx.Timeout(180.0, connect=10.0)  # 发送大文件分片放宽
 MAX_BOT_DOWNLOAD = 20 * 1024 * 1024  # Telegram Bot API getFile 下载上限 20MB
 MAX_UPLOAD = 50 * 1024 * 1024
+# sendPhoto 的上限远小于 sendDocument：Bot API 只允许 10MB 的图片走 sendPhoto。
+# 之前这里误用了 50MB，10–50MB 的图片会被 Telegram 直接拒绝，而其实完全可以用
+# sendDocument 原样存下来（只是不会生成缩略图）。
+MAX_PHOTO = 10 * 1024 * 1024
 
 
 class TelegramError(Exception):
@@ -166,23 +170,38 @@ class TelegramClient:
 
 async def upload_to_storage(client: TelegramClient, chat_id: str, filename: str,
                             content: bytes, mime: str):
-    """按 MIME 选择最合适的发送方式，返回 (file_id, file_unique_id, kind, message_id)。"""
+    """按 MIME 选择最合适的发送方式，返回 (file_id, file_unique_id, kind, message_id, 实际大小)。
+
+    最后一个值是 Telegram 实际存下来的字节数，不能直接用上传前的 len(content)：
+    sendPhoto / sendVideo 会压缩、缩放图片和视频，媒体库里记原始大小会导致
+    「TG → 磁盘」迁移按大小校验时误报失败。
+    """
     caption = f"{filename}"
-    if mime.startswith("image/") and len(content) <= MAX_UPLOAD:
+
+    def _actual(obj: dict, fallback: int) -> int:
+        try:
+            return int(obj.get("file_size") or fallback)
+        except (TypeError, ValueError):
+            return fallback
+
+    if mime.startswith("image/") and len(content) <= MAX_PHOTO:
         result = await client.send_photo_bytes(chat_id, filename, content, mime, caption=caption)
         photos = result.get("photo") or []
         if not photos:
             raise TelegramError("Telegram 未返回图片信息")
         largest = photos[-1]
-        return largest["file_id"], largest.get("file_unique_id", ""), "telegram", result.get("message_id")
+        return (largest["file_id"], largest.get("file_unique_id", ""), "telegram",
+                result.get("message_id"), _actual(largest, len(content)))
     if mime.startswith("video/") and len(content) <= MAX_UPLOAD:
         result = await client.send_video_bytes(chat_id, filename, content, mime, caption=caption)
         video = result.get("video") or {}
         if not video.get("file_id"):
             raise TelegramError("Telegram 未返回视频信息")
-        return video["file_id"], video.get("file_unique_id", ""), "telegram", result.get("message_id")
+        return (video["file_id"], video.get("file_unique_id", ""), "telegram",
+                result.get("message_id"), _actual(video, len(content)))
     result = await client.send_document_bytes(chat_id, filename, content, mime, caption=caption)
     doc = result.get("document") or {}
     if not doc.get("file_id"):
         raise TelegramError("Telegram 未返回文件信息")
-    return doc["file_id"], doc.get("file_unique_id", ""), "telegram", result.get("message_id")
+    return (doc["file_id"], doc.get("file_unique_id", ""), "telegram",
+            result.get("message_id"), _actual(doc, len(content)))

@@ -221,36 +221,135 @@ def _migrate_post_custom(conn) -> None:
         conn.execute("ALTER TABLE posts ADD COLUMN post_js TEXT NOT NULL DEFAULT ''")
 
 
+ADMIN_USERS_TABLE_SQL = """
+CREATE TABLE admin_users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','manager','editor','viewer')),
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+)"""
+
+SESSIONS_TABLE_SQL = """
+CREATE TABLE sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  ua TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT ''
+)"""
+
+PASSKEY_CREDENTIALS_TABLE_SQL = """
+CREATE TABLE passkey_credentials (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  credential_id TEXT NOT NULL UNIQUE,
+  public_key BLOB NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  transports TEXT NOT NULL DEFAULT '[]',
+  label TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+)"""
+
+
+def _table_columns(conn, table: str) -> list[str]:
+    return [str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+
+
+def _rebuild_without_fk_rename(conn, table: str, create_sql: str, indexes: tuple[str, ...] = ()) -> None:
+    """原地重建一张表，供「放宽 CHECK」和「修复被 RENAME 改写的外键」使用。
+
+    不能先 ``ALTER TABLE old RENAME TO old_old``：SQLite 3.26+ 即使
+    ``PRAGMA foreign_keys=OFF`` 也会改写其它表里的外键引用，最后指向
+    ``admin_users_old``。所以这里先建新表、拷贝、删旧表、再把新表改名；
+    子表引用的一直是 ``admin_users``，不会被改名。
+    """
+    tmp = f"{table}__rebuild"
+    conn.execute(f"DROP TABLE IF EXISTS {tmp}")
+    # create_sql 的 CREATE TABLE 名字固定为目标表；给临时表换个名字
+    create_tmp = create_sql.replace(f"CREATE TABLE {table}", f"CREATE TABLE {tmp}", 1)
+    conn.execute(create_tmp)
+    old_cols = _table_columns(conn, table)
+    new_cols = _table_columns(conn, tmp)
+    common_cols = [c for c in old_cols if c in new_cols]
+    if common_cols:
+        cols = ", ".join(common_cols)
+        conn.execute(f"INSERT INTO {tmp}({cols}) SELECT {cols} FROM {table}")
+    conn.execute(f"DROP TABLE {table}")
+    conn.execute(f"ALTER TABLE {tmp} RENAME TO {table}")
+    for ddl in indexes:
+        conn.execute(ddl)
+
+
+def _repair_renamed_admin_fk(conn, table: str, create_sql: str, indexes: tuple[str, ...]) -> bool:
+    """修复旧版迁移留下的 ``REFERENCES admin_users_old``（老库升级后登不进去）。"""
+    try:
+        fks = conn.execute(f"PRAGMA foreign_key_list({table})").fetchall()
+    except sqlite3.OperationalError:
+        return False
+    if not any((r["table"] or "") == "admin_users_old" for r in fks):
+        return False
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        conn.commit()
+        _rebuild_without_fk_rename(conn, table, create_sql, indexes)
+        conn.commit()
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+    return True
+
+
 def _migrate_admin_roles(conn) -> None:
     """老库升级：admin_users.role 的 CHECK 只允许 admin/editor，需要放宽到四级角色。
 
-    SQLite 改不了 CHECK，只能重建表；sessions / passkey_credentials 有外键引用，
-    重建期间先把外键关掉，拷完数据再打开（id 原样保留，外键关系不丢）。
+    SQLite 改不了 CHECK，只能重建表。这里用「建新表 → 拷贝 → 删旧表 → 改名」，
+    不能先把 admin_users 改名成 admin_users_old：那会把 sessions /
+    passkey_credentials 的 FK 一起改写成 admin_users_old，随后新会话插入直接报
+    ``no such table: main.admin_users_old``。
     """
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='admin_users'").fetchone()
     if row and "'manager'" not in (row["sql"] or ""):
         conn.execute("PRAGMA foreign_keys=OFF")
         try:
-            conn.executescript("""
-                ALTER TABLE admin_users RENAME TO admin_users_old;
-                CREATE TABLE admin_users (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                  password_hash TEXT NOT NULL,
-                  role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','manager','editor','viewer')),
-                  disabled INTEGER NOT NULL DEFAULT 0,
-                  created_at TEXT NOT NULL
-                );
-                INSERT INTO admin_users(id, username, password_hash, role, disabled, created_at)
-                  SELECT id, username, password_hash, role, disabled, created_at FROM admin_users_old;
-                DROP TABLE admin_users_old;
-            """)
+            conn.commit()
+            # 旧版可能已经留下 admin_users_old；先清掉，避免重名
+            conn.execute("DROP TABLE IF EXISTS admin_users_old")
+            _rebuild_without_fk_rename(conn, "admin_users", ADMIN_USERS_TABLE_SQL)
+            conn.commit()
         finally:
             conn.execute("PRAGMA foreign_keys=ON")
     # sessions.ip（记录登录来源，安全页展示 + 下线设备）
     cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
     if cols and "ip" not in cols:
         conn.execute("ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''")
+    # 修复以前用 RENAME 方式升级过、已经坏掉的外键；只重建确实被改写的子表
+    _repair_renamed_admin_fk(
+        conn, "sessions", SESSIONS_TABLE_SQL,
+        ("CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at)",),
+    )
+    _repair_renamed_admin_fk(
+        conn, "passkey_credentials", PASSKEY_CREDENTIALS_TABLE_SQL,
+        ("CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id)",),
+    )
+
+
+def rebuild_fts(conn) -> None:
+    """整表重建全文索引（普通 FTS5 表，不是 external content 表）。
+
+    注意不能写 ``INSERT INTO posts_fts(posts_fts) VALUES('rebuild')``：那是
+    external-content FTS 的专用命令，对现在这种普通 FTS5 表不会报错，但也不会
+    索引任何文章（导入备份后搜索全空）。这里直接按 posts 全量写入。
+    """
+    if _fts_mode == "none":
+        return
+    conn.execute("DELETE FROM posts_fts")
+    conn.execute(
+        "INSERT INTO posts_fts(rowid, title, excerpt, content_md) "
+        "SELECT id, title, excerpt, content_md FROM posts"
+    )
 
 
 def init_db() -> None:
@@ -260,6 +359,9 @@ def init_db() -> None:
         _migrate_admin_roles(conn)
         _migrate_media_message_ids(conn)
         _migrate_post_custom(conn)
+        fts_existed = bool(conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='posts_fts'"
+        ).fetchone())
         for mode, ddl in (("trigram", FTS_TRIGRAM), ("unicode61", FTS_UNICODE), ("plain", FTS_PLAIN)):
             try:
                 conn.execute(ddl)
@@ -269,6 +371,16 @@ def init_db() -> None:
                 continue
         else:
             _fts_mode = "none"
+        if _fts_mode != "none":
+            # 老库第一次升级到 FTS、或上次导入中断留下不一致时，启动时补一次索引；
+            # 正常库只做两个 COUNT，开销很小。
+            post_count = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
+            try:
+                fts_count = conn.execute("SELECT COUNT(*) FROM posts_fts").fetchone()[0]
+            except sqlite3.OperationalError:
+                fts_count = -1
+            if not fts_existed or fts_count != post_count:
+                rebuild_fts(conn)
         # 确保计数器存在
         for k in ("total_visits",):
             conn.execute("INSERT OR IGNORE INTO counters(key, value) VALUES (?, 0)", (k,))
@@ -382,7 +494,13 @@ def prune_visit_log(hours: int = 48) -> int:
     """删除超过 N 小时的访问明细（保留时长可在后台设置），聚合数据已落到 counters/stats_daily。"""
     hours = max(1, int(hours))
     with _lock, connect() as conn:
-        cur = conn.execute("DELETE FROM visit_log WHERE ts < datetime('now', ?)", (f"-{hours} hours",))
+        # visit_log.ts 存的是 ISO 格式（日期和时分秒之间是 T），而
+        # datetime('now') 返回的是空格分隔格式；直接比字符串会让同一天的
+        # 过期记录永远删不掉（多留最多 24 小时），这里按同一种格式生成截止时间。
+        cur = conn.execute(
+            "DELETE FROM visit_log WHERE ts < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
+            (f"-{hours} hours",),
+        )
         conn.commit()
         return cur.rowcount
 
