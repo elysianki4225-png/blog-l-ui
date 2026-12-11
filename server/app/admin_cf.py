@@ -102,7 +102,7 @@ def _bind_specs(payload: BindPayload, cfg: site_config.SiteConfig) -> list[dict]
             })
         return specs
     # 旧客户端：沿用保存的分域设置；如果旧表单明确覆盖了全局值，则覆盖两个域名
-    for key, _label, domain in cfg.domains():
+    for _key, _label, domain in cfg.domains():
         proxied = payload.proxied if payload.proxied is not None else domain.cf_proxy
         specs.append({
             "host": domain.host,
