@@ -298,7 +298,7 @@ async def resolve_video_short(request: Request, payload: VideoResolvePayload):
 async def list_posts(request: Request, q: str = "", status: str = "all", tag: str = "",
                      page: int = 1, per_page: int = 20):
     common.require_admin(request)
-    page = max(1, page)
+    page = common.clamp_page(page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
     st = None if status == "all" else status
@@ -499,7 +499,7 @@ async def list_all_tags(request: Request, limit: int = 100):
 async def list_media(request: Request, page: int = 1, per_page: int = 30,
                      q: str = "", images: int = 0):
     common.require_admin(request)
-    page = max(1, page)
+    page = common.clamp_page(page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
     # 相册上传的照片也保存在媒体库里；媒体库上传的照片只是不会自动加入相册。

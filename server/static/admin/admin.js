@@ -960,12 +960,16 @@ function renderChart(chart) {
 }
 
 /* ---------- 文章列表 ---------- */
-const postsState = { page: 1, perPage: 10, q: '', status: 'all', total: 0, pages: 1, timer: null };
+const postsState = { page: 1, perPage: 10, q: '', status: 'all', total: 0, pages: 1, timer: null, req: 0 };
 async function loadPosts(reset) {
   if (reset) postsState.page = 1;
+  // 搜索 / 翻页 / 筛选可能同时有多个请求在飞；只允许最后发出的那个渲染结果，
+  // 否则慢的旧请求晚到会盖掉新结果（表现为「搜了 A，列表却是上一次的 B」）。
+  const seq = ++postsState.req;
   const params = new URLSearchParams({ q: postsState.q, status: postsState.status, page: String(postsState.page), per_page: String(postsState.perPage) });
   try {
     const d = await api('/api/admin/posts?' + params);
+    if (seq !== postsState.req) return;
     // 删掉当前页最后一篇后页码可能越界，自动退回最后一页
     if (d.pages >= 1 && postsState.page > d.pages) {
       postsState.page = d.pages;
@@ -977,7 +981,9 @@ async function loadPosts(reset) {
     $('#postsPageInfo').textContent = `第 ${d.page} / ${Math.max(1, d.pages)} 页 · 共 ${d.total} 篇`;
     $('#postsPrev').disabled = d.page <= 1;
     $('#postsNext').disabled = d.page >= d.pages;
-  } catch (e) { snack(e.message); }
+  } catch (e) {
+    if (seq === postsState.req) snack(e.message);
+  }
 }
 function renderPostsTable(items) {
   const tbody = $('#postsTbody');
@@ -2839,7 +2845,7 @@ if (albumDrop) {
 }
 
 /* ---------- 访问与 IP ---------- */
-const visitsState = { page: 1, malicious: 0, pages: 1 };
+const visitsState = { page: 1, malicious: 0, pages: 1, req: 0 };
 let geoLoaded = false;
 $$('.tab[data-ip-tab]').forEach(tab => tab.addEventListener('click', () => {
   $$('.tab[data-ip-tab]').forEach(t => t.classList.toggle('active', t === tab));
@@ -2853,8 +2859,10 @@ $('#visitsMalChip').addEventListener('click', () => { visitsState.malicious = 1;
 
 async function loadVisits(page) {
   visitsState.page = page || 1;
+  const seq = ++visitsState.req;
   try {
     const d = await api(`/api/admin/visits?malicious=${visitsState.malicious}&page=${visitsState.page}&per_page=50`);
+    if (seq !== visitsState.req) return;
     visitsState.pages = d.pages;
     const tbody = $('#visitsTbody');
     if (!d.items.length) {
@@ -2875,7 +2883,9 @@ async function loadVisits(page) {
     $('#visitsPageInfo').textContent = `第 ${d.page} / ${Math.max(1, d.pages)} 页 · 共 ${fmtNum(d.total)} 条（保留 ${fmtRetention(visitsRetentionHours)}）`;
     $('#visitsPrev').disabled = d.page <= 1;
     $('#visitsNext').disabled = d.page >= d.pages;
-  } catch (e) { snack(e.message); }
+  } catch (e) {
+    if (seq === visitsState.req) snack(e.message);
+  }
 }
 $('#visitsPrev').addEventListener('click', () => { if (visitsState.page > 1) loadVisits(visitsState.page - 1); });
 $('#visitsNext').addEventListener('click', () => { if (visitsState.page < visitsState.pages) loadVisits(visitsState.page + 1); });

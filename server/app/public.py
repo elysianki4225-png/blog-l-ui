@@ -186,6 +186,9 @@ def _thumb_response(path: Path) -> Response:
 
 @router.get("/media/{media_id}")
 async def media_proxy(media_id: int, request: Request, thumb: int = 0):
+    media_id = common.safe_row_id(media_id)
+    if not media_id:
+        raise HTTPException(status_code=404, detail="媒体不存在")
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
     if row is None:
@@ -555,7 +558,7 @@ async def site_meta():
 
 @router.get("/api/posts")
 async def list_posts(page: int = 1, per_page: int = 10, q: str = "", tag: str = ""):
-    page = max(1, page)
+    page = common.clamp_page(page)
     per_page = min(50, max(1, per_page))
     offset = (page - 1) * per_page
     tag = (tag or "").strip()[:40]

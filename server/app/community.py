@@ -238,14 +238,17 @@ def _album_item(row, admin: bool = False) -> dict:
 
 
 def _album_query(admin: bool, page: int, per_page: int, album_id: Optional[int] = None):
-    page = max(1, int(page or 1))
+    page = common.clamp_page(page)
     per_page = max(1, min(100 if admin else 60, int(per_page or (48 if admin else ALBUM_PAGE_SIZE))))
     offset = (page - 1) * per_page
     where = ""
     params = []
     if album_id is not None:
+        # 超大主键直接绑给 SQLite 会 OverflowError；按「没有这个相册」处理，
+        # 公开接口返回空列表而不是 500。
+        album_id = common.safe_row_id(album_id)
         where = " WHERE a.album_id = ?"
-        params.append(int(album_id))
+        params.append(album_id)
     with db.connect() as conn:
         total = conn.execute(
             "SELECT COUNT(*) FROM album_photos a JOIN media m ON m.id = a.media_id" + where,
@@ -539,11 +542,8 @@ async def add_album_photos(payload: AlbumAddPayload, request: Request):
     common.require_cap(request, "content")
     raw_ids = []
     for value in payload.media_ids[:ALBUM_BATCH_LIMIT]:
-        try:
-            mid = int(value)
-        except (TypeError, ValueError):
-            continue
-        if mid > 0 and mid not in raw_ids:
+        mid = common.safe_row_id(value)
+        if mid and mid not in raw_ids:
             raw_ids.append(mid)
     if not raw_ids:
         raise HTTPException(status_code=400, detail="请先选择图片")
@@ -553,6 +553,8 @@ async def add_album_photos(payload: AlbumAddPayload, request: Request):
         if album_id is None:
             row = conn.execute("SELECT id FROM albums ORDER BY sort_order ASC, id ASC LIMIT 1").fetchone()
             album_id = int(row["id"]) if row else 1
+        else:
+            album_id = common.safe_row_id(album_id)
         if not conn.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
             raise HTTPException(status_code=404, detail="相册不存在")
         placeholders = ",".join("?" * len(raw_ids))
