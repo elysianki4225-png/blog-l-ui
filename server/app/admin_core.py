@@ -523,8 +523,14 @@ async def get_settings(request: Request):
 @router.put("/settings")
 async def put_settings(payload: SettingsPayload, request: Request):
     common.require_cap(request, "settings")
+    # 所有字段先校验、收集，最后一次事务写入。否则中途某个字段报 400 时，
+    # 前面的 Telegram / 站点资料已经落库，留下半套配置。
+    updates: dict[str, str] = {}
+    turnstile_changed = False
+    guard_changed = False
+    log_retention_hours = None
     if payload.telegram_bot_token is not None:
-        token = payload.telegram_bot_token.strip()
+        token = payload.telegram_bot_token.strip()[:200]
         if token:
             if payload.verify:
                 try:
@@ -534,62 +540,62 @@ async def put_settings(payload: SettingsPayload, request: Request):
                         raise TelegramError("Token 无效")
                 except TelegramError as e:
                     raise HTTPException(status_code=400, detail=f"Telegram 连接失败：{e}。也可选择“仍然保存”。")
-            common.set_setting("tg_bot_token", token)
+            updates["tg_bot_token"] = token
         else:
-            common.set_setting("tg_bot_token", "")
+            updates["tg_bot_token"] = ""
     if payload.telegram_chat_id is not None:
-        common.set_setting("tg_chat_id", payload.telegram_chat_id.strip())
+        updates["tg_chat_id"] = payload.telegram_chat_id.strip()[:100]
     if payload.auto_backup is not None:
-        common.set_setting("auto_backup", "1" if payload.auto_backup else "0")
+        updates["auto_backup"] = "1" if payload.auto_backup else "0"
     if payload.proxy_cache_mb is not None:
         cap = min(2048, max(0, payload.proxy_cache_mb))
-        common.set_setting("proxy_cache_mb", str(cap))
+        updates["proxy_cache_mb"] = str(cap)
     if payload.auto_block is not None:
-        common.set_setting("auto_block", "1" if payload.auto_block else "0")
+        updates["auto_block"] = "1" if payload.auto_block else "0"
     if payload.site_title is not None:
-        common.set_setting("site_title", payload.site_title.strip()[:80])
+        updates["site_title"] = payload.site_title.strip()[:80]
     if payload.author_name is not None:
-        common.set_setting("author_name", payload.author_name.strip()[:40])
+        updates["author_name"] = payload.author_name.strip()[:40]
     if payload.author_bio is not None:
-        common.set_setting("author_bio", payload.author_bio.strip()[:300])
+        updates["author_bio"] = payload.author_bio.strip()[:300]
     if payload.author_gender is not None:
         gender = payload.author_gender.strip().lower()
         if gender not in public.GENDER_LABELS:
             raise HTTPException(status_code=400, detail="性别选项无效")
-        common.set_setting("author_gender", gender)
+        updates["author_gender"] = gender
     if payload.author_gender_custom is not None:
-        common.set_setting("author_gender_custom", public.normalize_gender_custom(payload.author_gender_custom))
+        updates["author_gender_custom"] = public.normalize_gender_custom(payload.author_gender_custom)
     if payload.author_avatar is not None:
         url = payload.author_avatar.strip()[:500]
         if url and not _safe_avatar_url(url):
             raise HTTPException(status_code=400, detail="头像地址无效：请上传图片，或填写 /media/… 、/static/… 或 http(s) 链接")
-        common.set_setting("author_avatar", url)
+        updates["author_avatar"] = url
     if payload.favicon_url is not None:
         url = payload.favicon_url.strip()[:500]
         if url and not _safe_avatar_url(url):
             raise HTTPException(status_code=400, detail="站点图标地址无效：请上传图片，或填写 /media/… 、/static/… 或 http(s) 链接")
-        common.set_setting("favicon_url", url)
+        updates["favicon_url"] = url
     if payload.author_frame is not None:
         frame = payload.author_frame.strip().lower()
         if frame not in ("none", "custom") and not FRAME_ID_RE.match(frame):
             raise HTTPException(status_code=400, detail="头像框 id 无效（只能是小写字母、数字、- 和 _）")
-        common.set_setting("author_frame", frame or "none")
+        updates["author_frame"] = frame or "none"
     if payload.author_frame_css is not None:
-        common.set_setting("author_frame_css", clean_frame_css(payload.author_frame_css))
+        updates["author_frame_css"] = clean_frame_css(payload.author_frame_css)
     # ---- Cloudflare Turnstile ----
     if payload.turnstile_site_key is not None:
         key = payload.turnstile_site_key.strip()[:100]
         if key and not re.fullmatch(r"[A-Za-z0-9_-]{10,100}", key):
             raise HTTPException(status_code=400, detail="Site Key 格式不对（应为 0x4AAAA… 这类字符）")
-        common.set_setting("turnstile_site_key", key)
+        updates["turnstile_site_key"] = key
     if payload.turnstile_secret_clear:
-        common.set_setting("turnstile_secret", "")
+        updates["turnstile_secret"] = ""
     if payload.turnstile_secret is not None:
         secret = payload.turnstile_secret.strip()[:200]
         if secret and not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", secret):
             raise HTTPException(status_code=400, detail="Secret Key 格式不对（应为 0x4AAAA… 这类字符）")
         if secret:
-            common.set_setting("turnstile_secret", secret)
+            updates["turnstile_secret"] = secret
     for field, key in (
         ("turnstile_enabled", "turnstile_enabled"),
         ("turnstile_login", "turnstile_login"),
@@ -600,23 +606,23 @@ async def put_settings(payload: SettingsPayload, request: Request):
     ):
         value = getattr(payload, field)
         if value is not None:
-            common.set_setting(key, "1" if value else "0")
+            updates[key] = "1" if value else "0"
     if payload.turnstile_login_threshold is not None:
-        common.set_setting("turnstile_login_threshold", str(min(20, max(1, payload.turnstile_login_threshold))))
+        updates["turnstile_login_threshold"] = str(min(20, max(1, payload.turnstile_login_threshold)))
     if payload.turnstile_pass_minutes is not None:
-        common.set_setting("turnstile_pass_minutes", str(min(1440, max(5, payload.turnstile_pass_minutes))))
+        updates["turnstile_pass_minutes"] = str(min(1440, max(5, payload.turnstile_pass_minutes)))
     if any(v is not None for v in (
         payload.turnstile_enabled, payload.turnstile_login, payload.turnstile_blog_gate,
         payload.turnstile_api_guard, payload.turnstile_site_key, payload.turnstile_secret,
         payload.turnstile_secret_clear, payload.turnstile_login_threshold, payload.turnstile_pass_minutes,
         payload.risk_scan_block, payload.risk_preview_block,
     )):
-        turnstile.invalidate_cache()
+        turnstile_changed = True
     if payload.media_storage is not None:
         pref = payload.media_storage.strip().lower()
         if pref not in ("auto", "telegram", "local"):
             raise HTTPException(status_code=400, detail="media_storage 必须是 auto / telegram / local")
-        common.set_setting("media_storage", pref)
+        updates["media_storage"] = pref
     # ---- 备案信息 ----
     # 只有涉及备案字段时才校验，避免历史数据把「保存站点名」等其他操作也卡住；
     # 真正开启显示时必须有一个格式完全合规的备案号。
@@ -639,9 +645,9 @@ async def put_settings(payload: SettingsPayload, request: Request):
         if enabled_new and not number_new:
             raise HTTPException(status_code=400, detail="显示备案号前，请先填写备案号")
         if payload.icp_number is not None:
-            common.set_setting("icp_number", number_new)
+            updates["icp_number"] = number_new
         if payload.icp_enabled is not None:
-            common.set_setting("icp_enabled", "1" if enabled_new else "0")
+            updates["icp_enabled"] = "1" if enabled_new else "0"
     # ---- 首页公告 ----
     announcement_text = None
     if payload.announcement_text is not None:
@@ -651,9 +657,9 @@ async def put_settings(payload: SettingsPayload, request: Request):
         if not (current_text or "").strip():
             raise HTTPException(status_code=400, detail="请先填写公告内容，再打开公开开关")
     if announcement_text is not None:
-        common.set_setting("announcement_text", announcement_text)
+        updates["announcement_text"] = announcement_text
     if payload.announcement_enabled is not None:
-        common.set_setting("announcement_enabled", "1" if payload.announcement_enabled else "0")
+        updates["announcement_enabled"] = "1" if payload.announcement_enabled else "0"
     # ---- 博客广告 ----
     # 所有广告字段先校验/收敛，最后在一个事务里写入：避免首页存成功、
     # 文章页或第三方脚本报错时留下半套配置。
@@ -700,46 +706,50 @@ async def put_settings(payload: SettingsPayload, request: Request):
         ad_updates["adblock_block"] = "1" if payload.adblock_block else "0"
     for key, items in cleaned_ads.items():
         ad_updates[key] = ads.serialize(items)
-    common.set_settings(ad_updates)
+    updates.update(ad_updates)
     # ---- 防扒站 / 归档 / 日志保留 / 维护模式 ----
-    guard_changed = False
     if payload.antiscrape_enabled is not None:
-        common.set_setting("antiscrape_enabled", "1" if payload.antiscrape_enabled else "0")
+        updates["antiscrape_enabled"] = "1" if payload.antiscrape_enabled else "0"
         guard_changed = True
     if payload.archive_enabled is not None:
-        common.set_setting("archive_enabled", "1" if payload.archive_enabled else "0")
+        updates["archive_enabled"] = "1" if payload.archive_enabled else "0"
     if payload.archive_interval_hours is not None:
-        common.set_setting("archive_interval_hours", str(archive_sync.interval_hours(payload.archive_interval_hours)))
+        updates["archive_interval_hours"] = str(archive_sync.interval_hours(payload.archive_interval_hours))
     if payload.log_retention_hours is not None:
-        hours = min(site_guard.MAX_LOG_RETENTION_HOURS, max(1, int(payload.log_retention_hours)))
-        common.set_setting("log_retention_hours", str(hours))
-        try:
-            db.prune_visit_log(hours=hours)
-        except Exception:
-            pass
+        log_retention_hours = min(site_guard.MAX_LOG_RETENTION_HOURS, max(1, int(payload.log_retention_hours)))
+        updates["log_retention_hours"] = str(log_retention_hours)
     if payload.maintenance_enabled is not None:
-        common.set_setting("maintenance_enabled", "1" if payload.maintenance_enabled else "0")
+        updates["maintenance_enabled"] = "1" if payload.maintenance_enabled else "0"
         guard_changed = True
     if payload.maintenance_message is not None:
         message = payload.maintenance_message.strip()[:300]
-        common.set_setting("maintenance_message", message or site_guard.DEFAULT_MAINTENANCE_TEXT)
+        updates["maintenance_message"] = message or site_guard.DEFAULT_MAINTENANCE_TEXT
         guard_changed = True
-    if guard_changed:
-        site_guard.invalidate_cache()
     # ---- 跨域 ----
     if payload.cors_mode is not None:
         mode = payload.cors_mode.strip().lower()
         if mode not in ("whitelist", "blacklist"):
             raise HTTPException(status_code=400, detail="跨域模式只能是 whitelist 或 blacklist")
-        common.set_setting("cors_mode", mode)
+        updates["cors_mode"] = mode
     if payload.cors_origins is not None:
         raw = payload.cors_origins.strip()[:4000]
         parsed = cors.parse_origins(raw)
         if raw and not parsed:
             raise HTTPException(status_code=400, detail="来源格式不对：一行一个域名，例如 https://blog.example.com 或 https://*.pages.dev")
-        common.set_setting("cors_origins", "\n".join(parsed))
+        updates["cors_origins"] = "\n".join(parsed)
     if payload.cors_enabled is not None:
-        common.set_setting("cors_enabled", "1" if payload.cors_enabled else "0")
+        updates["cors_enabled"] = "1" if payload.cors_enabled else "0"
+    # 所有校验通过后一次性落库；任何一项失败都不会留下半套配置。
+    common.set_settings(updates)
+    if turnstile_changed:
+        turnstile.invalidate_cache()
+    if guard_changed:
+        site_guard.invalidate_cache()
+    if log_retention_hours is not None:
+        try:
+            db.prune_visit_log(hours=log_retention_hours)
+        except Exception:
+            pass
     if any(v is not None for v in (payload.cors_enabled, payload.cors_mode, payload.cors_origins)):
         cors.invalidate_cache()
     return {"ok": True}
@@ -956,7 +966,10 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                         [(val(p, "id"), t) for t in clean],
                     )
             for m in media:
-                media_id = val(m, "id")
+                try:
+                    media_id = int(val(m, "id"))
+                except (TypeError, ValueError):
+                    media_id = None  # 让 SQLite 重新分配 id，避免损坏的备份把导出 / 查询搞崩
                 storage_kind = "telegram" if val(m, "storage") == "telegram" else "local"
                 # 只接受解析后仍位于 localmedia/ 内的路径；备份文件是用户上传的，
                 # 不能让它借 local_path 指到 /etc/passwd 之类的系统文件。
@@ -1202,6 +1215,7 @@ def restore_settings_bundle(raw: bytes) -> dict:
     if not isinstance(settings, dict) or not settings:
         raise HTTPException(status_code=400, detail="文件里没有 settings 内容")
     applied, skipped = [], []
+    updates: dict[str, str] = {}
     for key, value in settings.items():
         if not isinstance(key, str) or key not in SETTINGS_EXPORT_KEYS:
             skipped.append(str(key)[:60])
@@ -1211,8 +1225,10 @@ def restore_settings_bundle(raw: bytes) -> dict:
         except (ValueError, HTTPException):
             skipped.append(key)
             continue
-        common.set_setting(key, cleaned)
+        updates[key] = cleaned
         applied.append(key)
+    # 一次性写入：避免中途数据库报错时只导入了一半设置。
+    common.set_settings(updates)
     if any(k.startswith("turnstile_") or k in ("risk_scan_block", "risk_preview_block") for k in applied):
         turnstile.invalidate_cache()
     if any(k in ("antiscrape_enabled", "maintenance_enabled", "maintenance_message") for k in applied):
@@ -1252,7 +1268,7 @@ async def import_settings(request: Request, confirm: int = 0, file: UploadFile =
     common.require_cap(request, "backup")
     if confirm != 1:
         raise HTTPException(status_code=400, detail="请确认导入：会用文件里的设置覆盖当前同名设置")
-    raw = await file.read()
+    raw = await file.read(1024 * 1024 + 1)
     if not raw:
         raise HTTPException(status_code=400, detail="文件是空的，换一个再试")
     if len(raw) > 1024 * 1024:
@@ -1300,7 +1316,7 @@ async def import_backup(request: Request, confirm: int = 0, file: UploadFile = F
     user = common.require_cap(request, "backup")
     if confirm != 1:
         raise HTTPException(status_code=400, detail="请确认导入：这会覆盖当前文章、媒体索引、封禁与统计")
-    raw = await file.read()
+    raw = await file.read(20 * 1024 * 1024 + 1)
     if not raw:
         raise HTTPException(status_code=400, detail="文件是空的，换一个再试")
     if len(raw) > 20 * 1024 * 1024:
@@ -1322,11 +1338,19 @@ async def import_from_telegram(request: Request, confirm: int = 0):
     client = TelegramClient(s["tg_bot_token"])
     try:
         info = await client.get_file(s["tg_backup_file_id"])
+        try:
+            remote_size = int(info.get("file_size") or 0)
+        except (TypeError, ValueError):
+            remote_size = 0
+        if remote_size > 20 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Telegram 上的备份文件超过 20MB，无法导入")
         raw = await client.download_file(info["file_path"])
     except TelegramError as e:
         raise HTTPException(status_code=502, detail=f"从 Telegram 下载备份失败：{e}") from e
     except KeyError:
         raise HTTPException(status_code=502, detail="Telegram 返回的文件信息不完整")
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Telegram 上的备份文件超过 20MB，无法导入")
     return restore_from_bundle(raw, allow_post_js=common.has_cap(user, "accounts"))
 
 

@@ -279,11 +279,18 @@ async def _migrate_one_tg_to_local(client, chat_id: str, row: dict) -> int:
         tmp.unlink(missing_ok=True)
         raise
     # 写库：先记住要删的 TG 消息 id，再清 TG 字段并删分片索引
+    def _msg_id(value):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
     with db.connect() as conn:
         part_rows = conn.execute("SELECT message_id FROM media_parts WHERE media_id = ?", (row["id"],)).fetchall()
-        message_ids = [int(r["message_id"]) for r in part_rows if r["message_id"]]
-        if row.get("tg_message_id"):
-            message_ids.append(int(row["tg_message_id"]))
+        message_ids = [mid for r in part_rows if (mid := _msg_id(r["message_id"]))]
+        own_msg_id = _msg_id(row.get("tg_message_id"))
+        if own_msg_id:
+            message_ids.append(own_msg_id)
         conn.execute("DELETE FROM media_parts WHERE media_id = ?", (row["id"],))
         conn.execute(
             "UPDATE media SET storage = 'local', local_path = ?, size = ?, tg_file_id = NULL, "
@@ -371,39 +378,63 @@ async def _export_entries():
     client = TelegramClient(token) if token else None
     index_entries = []
     for r in media_rows:
-        base = os.path.basename(r["filename"] or f"media-{r['id']}") or "file"
-        base = base.replace("\\", "_").replace("/", "_")[:80] or "file"
-        tar_name = f"myblog-export/media/{r['id']:05d}-{base}"
+        try:
+            media_tag = f"{int(r['id']):05d}"
+        except (TypeError, ValueError):
+            media_tag = "".join(c if c.isalnum() else "_" for c in str(r["id"]))[:10] or "media"
+        base = os.path.basename(r["filename"] or f"media-{media_tag}") or "file"
+        # tar 头只有 100 字节的 name 字段：中文名按字符截断会被截成半个 UTF-8
+        # 字符，解包时报错。这里统一压成 ASCII，原始文件名仍完整保存在索引里。
+        base = "".join(c if (c.isascii() and c.isprintable() and c not in "\\/") else "_"
+                       for c in base)[:60] or "file"
+        tar_name = f"myblog-export/media/{media_tag}-{base}"
         size = int(r["size"] or 0)
-        index_entries.append({"id": r["id"], "filename": r["filename"], "mime": r["mime"],
-                              "size": size, "storage": r["storage"], "archive_path": tar_name})
+        archive_path = ""
         if r["storage"] == "local":
             p = safe_local_media_path(r["local_path"])
             if p is None:
-                continue  # 本地文件缺失 / 路径越界：跳过（索引里仍会标记出来）
-            yield (tar_name, p.stat().st_size, time.time(), _iter_file_chunks(p))
+                pass  # 本地文件缺失 / 路径越界：跳过，索引里不写 archive_path
+            else:
+                archive_path = tar_name
+                index_entries.append({"id": r["id"], "filename": r["filename"], "mime": r["mime"],
+                                      "size": size, "storage": r["storage"], "archive_path": archive_path})
+                yield (tar_name, p.stat().st_size, time.time(), _iter_file_chunks(p))
         else:
             if client is None:
-                continue  # 未绑定 Telegram：不写「有大小但没有内容」的坏 tar 条目
-            part_rows = parts_mod.load_parts(r["id"])
-            total = sum(int(p["size"] or 0) for p in part_rows) or size
+                pass  # 未绑定 Telegram：不写「有大小但没有内容」的坏 tar 条目
+            else:
+                part_rows = parts_mod.load_parts(r["id"])
+                total = sum(int(p["size"] or 0) for p in part_rows) or size
+                archive_path = tar_name
 
-            async def tg_iter(row=r, parts=part_rows, client=client):
-                if parts:
-                    for part in parts:
-                        data = await parts_mod.download_part(client, part["tg_file_id"])
+                async def tg_iter(row=r, parts=part_rows, client=client, total=total):
+                    if parts:
+                        for part in parts:
+                            data = await parts_mod.download_part(client, part["tg_file_id"])
+                            # 分片实际字节必须和库里记录的一致；否则 tar header 写的
+                            # total 与实际写入不符，整包会在客户端解压时报错。
+                            if len(data) != int(part["size"] or 0):
+                                raise RuntimeError("Telegram 分片大小与记录不符，导出中止")
+                            yield data
+                    else:
+                        meta = await client.get_file(row["tg_file_id"] or "")
+                        file_path = meta.get("file_path")
+                        if not file_path:
+                            # 已经写了 tar header，此时不能静默 return：调用方会少写 total
+                            # 字节，整包 tar.gz 直接损坏。抛错让导出明确失败。
+                            raise RuntimeError("Telegram 未返回 file_path，导出中止")
+                        data = await client.download_file(file_path)
+                        if len(data) != total:
+                            raise RuntimeError("Telegram 文件大小与记录不符，导出中止")
                         yield data
-                else:
-                    meta = await client.get_file(row["tg_file_id"] or "")
-                    file_path = meta.get("file_path")
-                    if not file_path:
-                        # 已经写了 tar header，此时不能静默 return：调用方会少写 total
-                        # 字节，整包 tar.gz 直接损坏。抛错让导出明确失败。
-                        raise RuntimeError("Telegram 未返回 file_path，导出中止")
-                    data = await client.download_file(file_path)
-                    yield data
 
-            yield (tar_name, total, time.time(), tg_iter())
+                index_entries.append({"id": r["id"], "filename": r["filename"], "mime": r["mime"],
+                                      "size": size, "storage": r["storage"], "archive_path": archive_path})
+                yield (tar_name, total, time.time(), tg_iter())
+        if not archive_path:
+            # 仍然保留一条索引，方便用户知道这个媒体为什么没出现在 tar 里。
+            index_entries.append({"id": r["id"], "filename": r["filename"], "mime": r["mime"],
+                                  "size": size, "storage": r["storage"], "archive_path": ""})
 
     index_bytes = json.dumps({"media": index_entries}, ensure_ascii=False, indent=2).encode("utf-8")
     yield ("myblog-export/media-index.json", len(index_bytes), time.time(), _chunk_bytes(index_bytes))
@@ -427,6 +458,9 @@ async def export_tar_gz_stream():
             sent += len(chunk)
             for piece in emit(chunk):
                 yield piece
+        if sent != size:
+            # 兜底：任何来源（磁盘文件被截断 / TG 返回短包）都不允许产出损坏的 tar。
+            raise RuntimeError(f"导出条目 {name} 实际写入 {sent} 字节，与标称 {size} 字节不符")
         pad = (512 - (sent % 512)) % 512
         if pad:
             for piece in emit(b"\0" * pad):

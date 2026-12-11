@@ -1,5 +1,6 @@
 """管理后台 API（三）：访客日志（脱敏）、IP 封禁（单个/CIDR/批量）、账号批量管理"""
 from typing import Optional
+import re
 import secrets
 import string
 
@@ -9,6 +10,8 @@ from pydantic import BaseModel, Field
 from . import common, db, security, site_guard
 
 router = APIRouter()
+
+
 def _self_hit(cidr: str, request: Request) -> bool:
     """返回 True 表示管理员封的正是自己当前的 IP（前端给出醒目提示）。"""
     import ipaddress
@@ -19,8 +22,8 @@ def _self_hit(cidr: str, request: Request) -> bool:
         return addr.version == net.version and addr in net
     except Exception:
         return False
-_USERNAME_RE_CHARS = set(string.ascii_letters + string.digits + "_.-") | set("一二三四五六七八九十零一二三四五六七八九")
-import re
+
+
 _username_re = re.compile(r"^[A-Za-z0-9_.\-一-龥]{2,32}$")
 
 
@@ -288,6 +291,11 @@ async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
             else:
                 username, password = line, (payload.default_password or "")
             if not _valid_username(username):
+                invalid.append(line)
+                continue
+            # 批量建号也必须遵守和单个建号一样的密码长度限制：以前这里只校验
+            # 用户名，`用户名:x` 会绕过 MIN_PASSWORD_LEN 建出 1 位密码的账号。
+            if password and not (common.MIN_PASSWORD_LEN <= len(password) <= 256):
                 invalid.append(line)
                 continue
             if conn.execute("SELECT 1 FROM admin_users WHERE username = ?", (username,)).fetchone():

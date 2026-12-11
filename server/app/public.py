@@ -20,7 +20,11 @@ _flight_guard = asyncio.Lock()
 
 
 def _media_cache_name(row) -> str:
-    key = row["tg_file_unique_id"] or hashlib.sha256((row["tg_file_id"] or "").encode()).hexdigest()[:24]
+    unique = str(row["tg_file_unique_id"] or "").strip()
+    key = unique or hashlib.sha256(str(row["tg_file_id"] or "").encode()).hexdigest()[:24]
+    # 备份文件是用户上传的，tg_file_unique_id 可能被改成 ../../etc/passwd 之类；
+    # 代理缓存文件名只允许安全字符，避免借 path traversal 读到缓存目录外的文件。
+    key = re.sub(r"[^A-Za-z0-9_.-]", "_", str(key))[:120].strip(".") or "cache"
     return f"{row['id']}_{key}"
 
 
@@ -142,7 +146,8 @@ def _thumb_response(path: Path) -> Response:
         path,
         media_type="image/jpeg",
         headers={
-            "Cache-Control": "public, max-age=604800, immutable",
+            # 缩略图接口要求管理员登录，绝不能被 CDN / 共享缓存存成公开资源。
+            "Cache-Control": "private, max-age=604800, immutable",
             "X-Content-Type-Options": "nosniff",
         },
     )

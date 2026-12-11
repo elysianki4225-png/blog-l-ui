@@ -461,19 +461,23 @@ def fts_search(conn, query: str, only_published: bool, status: Optional[str],
 
     use_fts = False
     if q:
-        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        tag_hit = "p.id IN (SELECT post_id FROM post_tags WHERE tag = ? COLLATE NOCASE)"
-        use_fts = _fts_mode != "none" and len(q) >= 3 and not _force_like
-        if use_fts:
-            safe = q.replace('"', '""')
-            where.append(f"({tag_hit} OR p.id IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?))")
-            params.extend([q, f'"{safe}"'])
-        else:
-            where.append(
-                f"({tag_hit} OR p.title LIKE ? ESCAPE '\\' OR p.content_md LIKE ? ESCAPE '\\' "
-                "OR p.excerpt LIKE ? ESCAPE '\\')"
-            )
-            params.extend([q, like, like, like])
+        # 空格分隔的多个关键词按 AND 处理：搜索「中文 内容」应该同时命中
+        # 两个词，而不是把整串当成一个必须连续出现的短语。
+        terms = q.split()
+        use_fts = _fts_mode != "none" and all(len(term) >= 3 for term in terms) and not _force_like
+        for term in terms:
+            term_like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            tag_hit = "p.id IN (SELECT post_id FROM post_tags WHERE tag = ? COLLATE NOCASE)"
+            if use_fts:
+                safe = term.replace('"', '""')
+                where.append(f"({tag_hit} OR p.id IN (SELECT rowid FROM posts_fts WHERE posts_fts MATCH ?))")
+                params.extend([term, f'"{safe}"'])
+            else:
+                where.append(
+                    f"({tag_hit} OR p.title LIKE ? ESCAPE '\\' OR p.content_md LIKE ? ESCAPE '\\' "
+                    "OR p.excerpt LIKE ? ESCAPE '\\')"
+                )
+                params.extend([term, term_like, term_like, term_like])
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     # 列表只需要摘要字段：正文可能几十 KB，一页拉 20 篇就是上 MB 的无谓内存与 IO

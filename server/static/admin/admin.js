@@ -43,7 +43,9 @@ async function api(path, options = {}) {
   opts.signal = ctrl.signal;
   try {
     const res = await fetch(path, opts);
-    return handleApiResponse(res, path);
+    // 必须 await：否则 finally 会在响应头到达时就清掉超时计时器，
+    // 服务器若在响应体阶段卡住，前端会永远等下去。
+    return await handleApiResponse(res, path);
   } catch (e) {
     if (e && (e.name === 'AbortError' || /aborted/i.test(String(e.message || '')))) {
       throw new ApiError(`请求超时：${Math.round(timeoutMs / 1000)} 秒没有响应，检查网络后重试`, 0);
@@ -2070,7 +2072,7 @@ $('#mediaGrid').addEventListener('click', async (e) => {
   if (!btn) return;
   const card = btn.closest('.media-item');
   const id = card.dataset.id;
-  const ok = await confirmDialog({ title: '删除媒体', bodyHTML: '仅删除索引（Telegram 上已发送的文件仍保留在你的存储会话中）。确定？', confirmLabel: '删除', danger: true });
+  const ok = await confirmDialog({ title: '删除媒体', bodyHTML: '仅删除索引（Telegram 上已发送的文件仍保留在你的存储会话中）；如果它是文章封面，封面也会一并清空。确定？', confirmLabel: '删除', danger: true });
   if (!ok) return;
   try {
     await api(`/api/admin/media/${id}`, { method: 'DELETE' });
@@ -2658,7 +2660,7 @@ $('#tgSaveBtn').addEventListener('click', async () => {
   if (token) body.telegram_bot_token = token;
   const done = setButtonBusy($('#tgSaveBtn'), '验证中…');
   try {
-    await api('/api/admin/settings', { method: 'PUT', body: Object.assign({ verify: true }, body) });
+    await api('/api/admin/settings', { method: 'PUT', body: Object.assign({ verify: true }, body), timeout: 45000 });
     snack('Telegram 已保存并验证成功');
     loadSettings();
   } catch (e) {
@@ -2676,7 +2678,7 @@ $('#tgSaveBtn').addEventListener('click', async () => {
 $('#tgTestBtn').addEventListener('click', async () => {
   const done = setButtonBusy($('#tgTestBtn'), '测试中…');
   try {
-    const r = await api('/api/admin/settings/test-telegram', { method: 'POST' });
+    const r = await api('/api/admin/settings/test-telegram', { method: 'POST', timeout: 65000 });
     if (r.ok) snack(`连接正常：Bot @${r.bot_username || ''}${r.chat_title ? ' · 存储会话「' + r.chat_title + '」' : ''}`);
     else snack(r.detail || '连接失败');
   } catch (e) { snack(e.message); }
@@ -5080,7 +5082,7 @@ if ($('#tgProxyTestBtn')) {
   $('#tgProxyTestBtn').addEventListener('click', () => netAction($('#tgProxyTestBtn'), async () => {
     const url = netInputUrl();
     snack(url ? '正在通过代理连接 Telegram…' : '正在测试已保存的代理…');
-    const r = await api('/api/admin/net/proxy/test', { method: 'POST', body: { url: url || null } });
+    const r = await api('/api/admin/net/proxy/test', { method: 'POST', body: { url: url || null }, timeout: 45000 });
     if (r.ok) snack(`代理可用：Bot @${r.bot_username || ''}${r.bot_name ? '（' + r.bot_name + '）' : ''}`);
     else snack(r.detail || '代理测试失败');
   }));
@@ -5111,7 +5113,7 @@ if ($('#xrayImportBtn')) {
     if (!link) { snack('请先粘贴节点链接'); return; }
     const socks = Number($('#xraySocksPort').value || 10808);
     const http = Number($('#xrayHttpPort').value || 10809);
-    const r = await api('/api/admin/xray/node', { method: 'POST', body: { link, socks_port: socks, http_port: http } });
+    const r = await api('/api/admin/xray/node', { method: 'POST', body: { link, socks_port: socks, http_port: http }, timeout: 30000 });
     $('#xrayNodeLink').value = '';
     snack(`节点已导入：${r.protocol} ${r.node} · SOCKS ${r.socks_port} / HTTP ${r.http_port}`);
     await loadNet();
@@ -5152,7 +5154,7 @@ if ($('#xrayUpdateBtn')) {
 if ($('#xrayTestBtn')) {
   $('#xrayTestBtn').addEventListener('click', () => netAction($('#xrayTestBtn'), async () => {
     snack('正在通过本机 Xray 访问 Telegram…');
-    const r = await api('/api/admin/xray/test', { method: 'POST', body: {} });
+    const r = await api('/api/admin/xray/test', { method: 'POST', body: {}, timeout: 20000 });
     snack(r.ok ? `Xray 连通正常：HTTP ${r.status}，耗时 ${r.ms}ms` : (r.detail || 'Xray 连通测试失败'));
   }));
 }

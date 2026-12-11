@@ -635,7 +635,10 @@ def _parse_uri_link(link: str) -> dict:
             peer["preSharedKey"] = params.get("psk") or params.get("presharedkey")
         settings = {"secretKey": secret, "address": addresses, "peers": [peer], "noKernelTun": True}
         if params.get("mtu"):
-            settings["mtu"] = int(params["mtu"])
+            try:
+                settings["mtu"] = int(params["mtu"])
+            except (TypeError, ValueError):
+                raise XrayError("wireguard 的 mtu 必须是数字")
         if params.get("reserved"):
             try:
                 settings["reserved"] = [int(x) for x in params["reserved"].split(",")][:3]
@@ -682,6 +685,8 @@ def _parse_outbound_json(link: str) -> dict:
         doc = doc["outbound"]
     elif "outbounds" in doc and isinstance(doc["outbounds"], list) and doc["outbounds"]:
         doc = doc["outbounds"][0]
+    if not isinstance(doc, dict):
+        raise XrayError("outbounds 的第一项必须是 JSON 对象")
     protocol = str(doc.get("protocol") or "").strip()
     if protocol not in ("vless", "vmess", "trojan", "shadowsocks", "socks", "http",
                         "wireguard", "hysteria", "masque"):
@@ -693,14 +698,22 @@ def _parse_outbound_json(link: str) -> dict:
     st = doc.get("streamSettings")
     if st is not None:
         outbound["streamSettings"] = _normalize_stream(st)
-    host = str(settings.get("address") or "")
-    port = int(settings.get("port") or 0)
-    if not host and isinstance(settings.get("peers"), list) and settings["peers"]:
-        endpoint = str(settings["peers"][0].get("endpoint") or "")
+    address = settings.get("address")
+    # wireguard 的 settings.address 是「本机接口地址」列表，服务器地址在
+    # peers[].endpoint 里；不能拿地址列表当 host，否则生成的出站配置是坏的。
+    host = str(address or "") if isinstance(address, str) else ""
+    try:
+        port = int(settings.get("port") or 0)
+    except (TypeError, ValueError):
+        raise XrayError("JSON 里的 settings.port 必须是数字")
+    peers = settings.get("peers")
+    if (protocol == "wireguard" or not host) and isinstance(peers, list) and peers:
+        first = peers[0] if isinstance(peers[0], dict) else {}
+        endpoint = str(first.get("endpoint") or "")
         if endpoint:
             host, port = _split_host_port(endpoint)
-    if not host:
-        raise XrayError("JSON 的 settings 里找不到 address")
+    if not host or not (1 <= port <= 65535):
+        raise XrayError("JSON 的 settings 里找不到有效的服务器地址或端口")
     return _node(outbound, protocol, host, port, str(doc.get("tag") or host),
                  (outbound.get("streamSettings") or {}).get("method", ""),
                  (outbound.get("streamSettings") or {}).get("security", ""))

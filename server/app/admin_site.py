@@ -101,7 +101,7 @@ async def get_caddyfile(request: Request):
 
 @router.put("/site")
 async def put_site(payload: SitePayload, request: Request):
-    common.require_cap(request, "site")
+    admin = common.require_cap(request, "site")
     cfg = _from_payload(payload)
     errors = site_config.validate(cfg)
     if errors:
@@ -109,7 +109,7 @@ async def put_site(payload: SitePayload, request: Request):
     site_config.save(cfg)
     helper = site_config.helper_installed()
     if helper:
-        site_config.request_apply(common.require_cap(request, "site").get("username", "admin"))
+        site_config.request_apply(admin.get("username", "admin"))
     return {
         "ok": True,
         "saved": True,
@@ -345,7 +345,7 @@ async def test_site(payload: SitePayload, request: Request, only: Optional[str] 
 
     # DNS 并行查，避免一个慢把总时间拖到 30 秒以上
     dns_results = await asyncio.gather(*[_check_dns(domain.host) for _key, _label, domain in domains])
-    for (_key, label, _domain), res in zip(domains, dns_results):
+    for (_key, label, _domain), res in zip(domains, dns_results):  # noqa: B905
         res["name"] = f"{label} DNS"
         checks.append(res)
 
@@ -377,14 +377,14 @@ async def test_site(payload: SitePayload, request: Request, only: Optional[str] 
     caddy_results = await asyncio.gather(*[
         _check_through_caddy(domain.host, domain) for _key, _label, domain in domains
     ])
-    for (_key, label, _domain), res in zip(domains, caddy_results):
+    for (_key, label, _domain), res in zip(domains, caddy_results):  # noqa: B905
         res["name"] = f"{label} Caddy 路由"
         checks.append(res)
 
     public_results = await asyncio.gather(*[
         _check_public(domain.host, domain) for _key, _label, domain in domains
     ])
-    for (_key, label, domain), res in zip(domains, public_results):
+    for (_key, label, domain), res in zip(domains, public_results):  # noqa: B905
         via_cf = res.pop("_via_cf", None)
         dns_cf = res.pop("_dns_cf", None)
         proxied = res.pop("_proxied", False)
