@@ -51,6 +51,8 @@ async def _request(method: str, path: str, token: str, *, params=None, json_body
     if resp.status_code in (401, 403):
         raise CFError("Token 无效或权限不足（需要 Zone:Read + DNS:Edit + Zone Settings:Edit）",
                       resp.status_code)
+    if not isinstance(data, dict):
+        raise CFError(f"Cloudflare 返回了非预期格式（HTTP {resp.status_code}）", resp.status_code)
     if not data.get("success", False):
         errors = data.get("errors") or []
         msg = "；".join(f"{e.get('code', '')} {e.get('message', '')}".strip() for e in errors) or f"HTTP {resp.status_code}"

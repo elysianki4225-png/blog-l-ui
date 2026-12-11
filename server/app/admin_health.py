@@ -60,7 +60,10 @@ def build_health() -> dict:
         "tg_chat_id", "auto_backup", "cors_enabled", "cors_mode", "cors_origins",
     ])
     with db.connect() as conn:
-        content_bytes = conn.execute("SELECT COALESCE(SUM(length(content_md)), 0) FROM posts").fetchone()[0]
+        # 与 admin_posts 的自动备份判断保持一致：按 UTF-8 字节数，而不是字符数
+        content_bytes = conn.execute(
+            "SELECT COALESCE(SUM(length(CAST(content_md AS BLOB))), 0) FROM posts"
+        ).fetchone()[0]
         posts = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
         published = conn.execute("SELECT COUNT(*) FROM posts WHERE status = 'published'").fetchone()[0]
         media = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
@@ -106,9 +109,9 @@ def build_health() -> dict:
     elif s["adblock_block"] == "1" and not has_any_ads:
         add("info", "阻止广告拦截器没有可拦截的广告", "当前没有可展示的广告，拦截守卫不会启动，访客不会看到提示。", "ads")
     if s["icp_enabled"] == "1" and not s["icp_number"]:
-        add("warn", "备案开关开着但没有备案号", "填上备案号后页脚才会显示；没填时前台不会出现备案信息。", "ads")
+        add("warn", "备案开关开着但没有备案号", "填上备案号后页脚才会显示；没填时前台不会出现备案信息。", "site")
     elif s["icp_enabled"] == "1" and not public.is_valid_icp_number(s["icp_number"]):
-        add("warn", "备案号格式不对，前台不会显示", f"请改成：{public.ICP_FORMAT_HINT}。", "ads")
+        add("warn", "备案号格式不对，前台不会显示", f"请改成：{public.ICP_FORMAT_HINT}。", "site")
     if s["maintenance_enabled"] == "1":
         add("warn", "维护模式开着", "现在所有访客（包括搜索引擎和互联网档案馆）看到的是维护页；处理完记得关掉。", "site")
     if s["archive_enabled"] == "1" and not archive_sync.public_base():

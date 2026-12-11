@@ -216,6 +216,24 @@ async def public_config(request: Request):
     }
 
 
+def _cookie_secure(request: Request) -> bool:
+    """按浏览器实际访问的协议决定 Secure 属性。
+
+    和后台登录 Cookie 一样：配置里是 https、但这次实际走 HTTP（证书签发失败、
+    反代异常、临时用 IP 访问）时，如果仍写 Secure，浏览器会丢掉这张通行证，
+    验证通过后又被拦回验证页，形成死循环。
+    """
+    origin = (request.headers.get("origin") or request.headers.get("referer") or "").lower()
+    if origin.startswith("http"):
+        return origin.startswith("https://")
+    proto = (request.headers.get("x-forwarded-proto") or "").lower()
+    if proto:
+        return proto == "https"
+    if request.url.scheme:
+        return request.url.scheme == "https"
+    return common.session_cookie_secure()
+
+
 @router.post("/api/turnstile/verify")
 async def do_verify(payload: VerifyPayload, request: Request, response: Response):
     cfg = config()
@@ -228,6 +246,6 @@ async def do_verify(payload: VerifyPayload, request: Request, response: Response
     response.set_cookie(
         COOKIE_BLOG, issue_pass(minutes),
         max_age=minutes * 60, httponly=True, samesite="lax",
-        secure=common.session_cookie_secure(), path="/",
+        secure=_cookie_secure(request), path="/",
     )
     return {"ok": True, "pass_minutes": minutes}

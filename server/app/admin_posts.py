@@ -175,7 +175,11 @@ async def _maybe_auto_backup(request: Request, title: str) -> Optional[str]:
         if s["auto_backup"] == "1" and s["tg_bot_token"] and s["tg_chat_id"]:
             # 正文总体积太大就跳过（JSON 备份要在内存里拼出来，小内存机器扛不住）
             with db.connect() as conn:
-                content_bytes = conn.execute("SELECT COALESCE(SUM(length(content_md)), 0) FROM posts").fetchone()[0]
+                # SQLite 的 length(TEXT) 数的是字符数；中文一个字 3 字节，按字符
+                # 比较会把 24MB 正文误判成 8MB 以内，自动备份在小内存 VPS 上仍可能爆。
+                content_bytes = conn.execute(
+                    "SELECT COALESCE(SUM(length(CAST(content_md AS BLOB))), 0) FROM posts"
+                ).fetchone()[0]
             if content_bytes > 8 * 1024 * 1024:
                 return "文章正文已超过 8MB，这次自动备份跳过了；需要时请在「备份与数据」里手动导出"
             # 一小时最多自动备份一次。先条件 UPDATE 原子地「抢占」这次配额：
@@ -347,10 +351,15 @@ async def create_post(payload: PostPayload, request: Request):
     if slug and not _slug_re.match(slug):
         raise HTTPException(status_code=400, detail="链接只能包含小写字母、数字和连字符（2-80 位）")
     with db.connect() as conn:
-        if not slug:
+        if slug:
+            # 用户自己填的链接被占用时要明确报冲突；不能悄悄换成另一个地址，
+            # 否则保存成功但分享出去的 URL 和输入的不一样。
+            if conn.execute("SELECT 1 FROM posts WHERE slug = ?", (slug,)).fetchone():
+                raise HTTPException(status_code=409, detail="该链接已被其他文章占用，换一个或留空自动生成")
+        else:
             slug = _gen_slug(payload.title)
-        while conn.execute("SELECT 1 FROM posts WHERE slug = ?", (slug,)).fetchone():
-            slug = _gen_slug(payload.title)
+            while conn.execute("SELECT 1 FROM posts WHERE slug = ?", (slug,)).fetchone():
+                slug = _gen_slug(payload.title)
         now = security.iso_now()
         published_at = now if status == "published" else None
         excerpt = _normalize_excerpt(payload.excerpt, payload.content_md)
@@ -403,7 +412,12 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
             if incoming_js and incoming_js != existing_js.strip():
                 raise HTTPException(status_code=403, detail="只有管理员可以修改文章的自定义 JS")
             post_js = existing_js
-        cover_id = _clean_cover(payload.cover_media_id)
+        # 不传 cover_media_id = 保持原封面；显式传 null = 清空。update 接口
+        # 以前对“只改标题”的调用也会把封面清掉。
+        sent_fields = getattr(payload, "model_fields_set", None)
+        if sent_fields is None:
+            sent_fields = getattr(payload, "__fields_set__", set())
+        cover_id = _clean_cover(payload.cover_media_id) if "cover_media_id" in sent_fields else row["cover_media_id"]
         # 转为草稿时顺手取消置顶：否则重新发布后它会突然又跑到首页最前面。
         if new_status != "published":
             pinned_at = None
@@ -530,8 +544,10 @@ async def list_media(request: Request, page: int = 1, per_page: int = 30,
 @router.post("/media")
 async def upload_media(request: Request, file: UploadFile = File(...)):
     common.require_cap(request, "content")
-    # 先落临时文件（spooled），最大 2GB；之后按大小分流，避免整个文件读进内存
-    tmp_fd, tmp_path = tempfile.mkstemp(prefix="myblog-upload-")
+    # 先落临时文件，最大 2GB；之后按大小分流，避免整个文件读进内存。
+    # 必须放在数据盘的 localmedia 下：默认的 /tmp 在小 VPS 上经常是 tmpfs，
+    # 传一个 2GB 视频会直接吃掉内存，而不是写到磁盘。
+    tmp_fd, tmp_path = tempfile.mkstemp(prefix=".upload-", dir=str(LOCAL_MEDIA_DIR))
     size = 0
     try:
         with os.fdopen(tmp_fd, "wb") as out:
@@ -607,6 +623,7 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
                 raise HTTPException(status_code=502,
                                     detail=f"分片上传 Telegram 失败：{e}。文件未保存，请重试。") from e
 
+        local_file = None
         if storage == "local":
             ext = Path(filename).suffix[:10]
             name = f"{security.today_str()}_{secrets.token_hex(6)}{ext}"
@@ -614,24 +631,39 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
             # 先生成好临时文件再分块拷贝，不能 read_bytes()：媒体上限 2GB，
             # 一次性读进内存会直接把小内存 VPS 打爆。
             shutil.copyfile(tmp_path, path)
+            local_file = path
             local_path = str(path)
         else:
             local_path = None
 
+        if sent_parts:
+            # 分片实际字节总和才是访客看到的媒体大小；用上传前的大小会让 Range /
+            # Content-Length 与真实内容不一致（尤其源文件在读取期间被改动时）。
+            size = sum(int(p["size"] or 0) for p in sent_parts)
+
         created_at = security.iso_now()
-        with db.connect() as conn:
-            cur = conn.execute(
-                "INSERT INTO media(filename, mime, size, storage, tg_file_id, tg_file_unique_id, tg_message_id, local_path, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (filename, mime, size, storage, tg_file_id, tg_unique, tg_message_id, local_path, created_at),
-            )
-            media_id = cur.lastrowid
-            if sent_parts:
-                conn.executemany(
-                    "INSERT INTO media_parts(media_id, seq, tg_file_id, tg_file_unique_id, size, message_id) VALUES (?, ?, ?, ?, ?, ?)",
-                    [(media_id, p["seq"], p["file_id"], p["unique_id"], p["size"], p.get("message_id")) for p in sent_parts],
+        try:
+            with db.connect() as conn:
+                cur = conn.execute(
+                    "INSERT INTO media(filename, mime, size, storage, tg_file_id, tg_file_unique_id, tg_message_id, local_path, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (filename, mime, size, storage, tg_file_id, tg_unique, tg_message_id, local_path, created_at),
                 )
-            conn.commit()
+                media_id = cur.lastrowid
+                if sent_parts:
+                    conn.executemany(
+                        "INSERT INTO media_parts(media_id, seq, tg_file_id, tg_file_unique_id, size, message_id) VALUES (?, ?, ?, ?, ?, ?)",
+                        [(media_id, p["seq"], p["file_id"], p["unique_id"], p["size"], p.get("message_id")) for p in sent_parts],
+                    )
+                conn.commit()
+        except BaseException:
+            # 落盘文件已经复制好、但写库失败：删掉它，别留下没有数据库记录的孤儿文件。
+            if local_file is not None:
+                try:
+                    local_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
         # 图片上传时就生成缩略图：后台媒体库 / 封面选择器只拿小图，几千张也不会
         # 一次下载几千张原图。Telegram 存储同样生效（源文件此时还在临时目录）。
         if (mime or "").lower().startswith("image/"):
@@ -640,8 +672,11 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
                 await asyncio.to_thread(thumbs.save_for_media, Path(tmp_path), media_id, stamp)
             except Exception:
                 pass
-        result = {"ok": True, "id": media_id, "url": f"/media/{media_id}", "storage": storage, "warning": warning,
-                  "via": "parts" if sent_parts else ("bot_api" if use_tg and size <= MAX_BOT_DOWNLOAD else "local")}
+        # 以最终真正落库的位置为准：auto 模式下 Telegram 上传失败会回退磁盘，
+        # 此时 use_tg 仍是 True，不能把它误报成 bot_api。
+        via = "parts" if sent_parts else ("local" if storage == "local" else "bot_api")
+        result = {"ok": True, "id": media_id, "url": f"/media/{media_id}", "storage": storage,
+                  "warning": warning, "via": via}
         if sent_parts:
             result["parts"] = len(sent_parts)
         return result

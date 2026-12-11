@@ -92,12 +92,24 @@ def resolve_and_store(ip: str) -> str:
     code = lookup_country_code(ip)
     now = security.iso_now()
     with db.connect() as conn:
+        # 外网查询期间可能有另一个请求也解析了同一个 IP（后台轮询 + 打开访客页
+        # 都会触发）。用 IMMEDIATE 串行化写入，并重新读一次当前值，避免两个请求
+        # 都以为「之前是未知」，把同一批历史访问重复计入 geo_daily。
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT country_code FROM visit_geo WHERE ip_raw = ?", (ip,)).fetchone()
+        current = row["country_code"] if row else None
+        if current and current != "??" and current != code:
+            return current
+        if code == "??" and current == "??":
+            # 已经确认失败过：不再刷新 resolved_at，让 6 小时重试窗口自然到期
+            return "??"
         conn.execute(
             "INSERT INTO visit_geo(ip_raw, country_code, resolved_at) VALUES (?,?,?) "
             "ON CONFLICT(ip_raw) DO UPDATE SET country_code=excluded.country_code, resolved_at=excluded.resolved_at",
             (ip, code, now),
         )
-        if code not in ("??",) and old in (None, "??"):
+        if code != "??" and current in (None, "??"):
             hist = conn.execute(
                 "SELECT day, COUNT(*) AS c, COALESCE(SUM(malicious),0) AS m "
                 "FROM visit_log WHERE ip_raw = ? GROUP BY day", (ip,)).fetchall()

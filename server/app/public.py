@@ -69,19 +69,48 @@ async def _flight_lock(name: str) -> asyncio.Lock:
         return lock
 
 
+def _safe_count(value, default: int = 0) -> int:
+    """数据库里的统计值来自历史数据 / 备份，坏值不能让公开接口 500。"""
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
 def _parse_range(request: Request, size: int):
-    """解析 Range 头 → (start, end, error)。无 Range 时返回 (None, None, None)。"""
-    range_header = request.headers.get("range", "")
-    m = re.match(r"bytes=(\d*)-(\d*)", range_header)
+    """解析 Range 头 → (start, end, error)。无 Range 时返回 (None, None, None)。
+
+    Range 是外部输入，必须是「完整合法的单个范围」才处理；超过 18 位的数字
+    不能直接 int()（几千位数字会让 int 抛 ValueError 变成 500）。按 RFC 9110
+    的语义：起点越界 / 起点大于终点 → 416；终点或后缀长度大得离谱 → 截到文件头尾。
+    """
+    range_header = (request.headers.get("range", "") or "").strip()
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
     if not m or not (m.group(1) or m.group(2)):
         return None, None, None
-    if m.group(1):
-        start = int(m.group(1))
-        end = int(m.group(2)) if m.group(2) else size - 1
-    else:  # suffix: bytes=-N
-        length = int(m.group(2))
-        start = max(0, size - length)
-        end = size - 1
+    start_s, end_s = m.group(1), m.group(2)
+    # 去掉前导 0 再判长度：``bytes=0000000000000000001-`` 是合法的第 1 字节，
+    # 不能因为字符串长就误判成超界；同时几千位数字仍不会进入 int()。
+    start_s = start_s.lstrip("0") or ("0" if start_s else "")
+    end_s = end_s.lstrip("0") or ("0" if end_s else "")
+    try:
+        if start_s:
+            # 起点超出文件大小（包括几千位数字）直接 416，绝不进入 int() 的超大数计算
+            if len(start_s) > 18:
+                return None, None, "unsatisfiable"
+            start = int(start_s)
+            end = size - 1 if (not end_s or len(end_s) > 18) else int(end_s)
+        else:  # suffix: bytes=-N；N 比文件还大表示整个文件，N=0 无法满足
+            if len(end_s) > 18:
+                start = 0
+            else:
+                length = int(end_s)
+                if length <= 0:
+                    return None, None, "unsatisfiable"
+                start = max(0, size - length)
+            end = size - 1
+    except (TypeError, ValueError):
+        return None, None, "unsatisfiable"
     end = min(end, size - 1)
     if start >= size or start > end:
         return None, None, "unsatisfiable"
@@ -185,10 +214,10 @@ async def media_proxy(media_id: int, request: Request, thumb: int = 0):
     from . import parts as parts_mod
     part_rows = parts_mod.load_parts(media_id)
     if part_rows:
-        size = int(row["size"] or 0)
+        size = _safe_count(row["size"])
         try:
-            cache_cap_mb = int(common.get_setting("proxy_cache_mb", "64") or "64")
-        except ValueError:
+            cache_cap_mb = max(0, int(common.get_setting("proxy_cache_mb", "64") or "64"))
+        except (TypeError, ValueError):
             cache_cap_mb = 64
         cache_file = PROXY_CACHE_DIR / f"{row['id']}_parts"
         if cache_file.is_file():
@@ -383,8 +412,8 @@ async def public_stats():
         today = conn.execute("SELECT visits FROM stats_daily WHERE day = ?", (security.today_str(),)).fetchone()
         posts = conn.execute("SELECT COUNT(*) AS c FROM posts WHERE status = 'published'").fetchone()
     return {
-        "total_visits": int(total["value"]) if total else 0,
-        "today_visits": int(today["visits"]) if today else 0,
+        "total_visits": _safe_count(total["value"]) if total else 0,
+        "today_visits": _safe_count(today["visits"]) if today else 0,
         "total_posts": posts["c"] if posts else 0,
         "site_title": get_site_title(),
         "author": get_author_profile(),
@@ -493,7 +522,7 @@ async def list_posts(page: int = 1, per_page: int = 10, q: str = "", tag: str = 
             "slug": r["slug"],
             "excerpt": r["excerpt"],
             "published_at": r["published_at"] or r["created_at"],
-            "view_count": r["view_count"],
+            "view_count": _safe_count(r["view_count"]),
             "reading_time": reading,
             "cover_media_id": r["cover_media_id"],
             "pinned": bool(r["pinned_at"]),
@@ -530,6 +559,8 @@ async def read_post(slug: str):
             "SELECT tag FROM post_tags WHERE post_id = ? ORDER BY tag", (row["id"],)
         ).fetchall()]
     reading = max(1, round(len(row["content_md"] or "") / 400))
+    # 数据库里的 view_count 可能来自旧备份 / 手工改库；坏值只影响显示，不能让文章页 500
+    views = _safe_count(row["view_count"]) + 1
     return {
         "id": row["id"],
         "title": row["title"],
@@ -538,7 +569,7 @@ async def read_post(slug: str):
         "excerpt": row["excerpt"],
         "published_at": row["published_at"] or row["created_at"],
         "updated_at": row["updated_at"],
-        "view_count": row["view_count"] + 1,
+        "view_count": views,
         "reading_time": reading,
         "cover_media_id": row["cover_media_id"],
         "pinned": bool(row["pinned_at"]),

@@ -315,7 +315,9 @@ class VisitGuardMiddleware:
         day = security.today_str()
         ip_mask = security.mask_ip(ip)
         tag = security.ip_tag(ip)
-        is_page_view = (path == "/" or path.startswith("/post/")) and status_code == 200
+        # HEAD 只用于探测 / 预取，不能算一次阅读（否则监控和爬虫会把 PV 刷高）
+        is_page_view = (method == "GET" and (path == "/" or path.startswith("/post/"))
+                        and status_code == 200)
         try:
             with db.connect() as conn:
                 conn.execute(

@@ -82,7 +82,11 @@ def part_windows(parts: list, start: int, end: int):
     windows = []
     offset = 0
     for p in parts:
-        p_size = int(p["size"] or 0)
+        try:
+            p_size = max(0, int(p["size"] or 0))
+        except (TypeError, ValueError):
+            # 备份导入 / 手工改库留下的坏值：按 0 字节片跳过，别让整次播放 500
+            p_size = 0
         p_start, p_end = offset, offset + p_size  # [p_start, p_end)
         offset = p_end
         if p_end <= start:
