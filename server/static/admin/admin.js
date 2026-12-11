@@ -212,8 +212,9 @@ const dialogScrim = $('#dialogScrim');
 const dialogBox = $('#dialogBox');
 let dialogResolver = null;
 let dialogCloseTimer = null;
-function openDialog(html) {
+function openDialog(html, extraClass = '') {
   clearTimeout(dialogCloseTimer);
+  dialogBox.className = 'dialog' + (extraClass ? ' ' + extraClass : '');
   dialogBox.innerHTML = html;
   dialogScrim.setAttribute('aria-hidden', 'false');
   dialogScrim.classList.add('open');
@@ -1423,16 +1424,203 @@ if ($('#insertLinkBtn')) $('#insertLinkBtn').addEventListener('click', () => {
   updateWordCount();
   snack('方括号里是显示的文字，把 https:// 换成真实网址；选中一段文字再点「链接」可以直接包起来');
 });
-if ($('#insertBiliBtn')) $('#insertBiliBtn').addEventListener('click', () => {
-  insertAtCursor(editorBody, '\n@bilibili()\n');
-  snack('把括号里的 BV 号填上，例如 @bilibili(BV1xx411c7mD)');
-  renderPreview();
-});
-if ($('#insertYtBtn')) $('#insertYtBtn').addEventListener('click', () => {
-  insertAtCursor(editorBody, '\n@youtube()\n');
-  snack('把括号里的视频 ID 填上，例如 @youtube(dQw4w9WgXcQ)');
-  renderPreview();
-});
+/* ---------- 视频链接提取（B 站 / YouTube） ---------- */
+function videoLinkLabel(candidate) {
+  if (candidate.short) return candidate.kind === 'bilibili' ? 'B站短链' : '短链';
+  return candidate.kind === 'bilibili' ? 'B站' : 'YouTube';
+}
+
+function videoLinkMarkdown(candidate) {
+  if (!candidate || !candidate.id) return '';
+  return candidate.kind === 'bilibili'
+    ? `\n@bilibili(${candidate.id})\n`
+    : `\n@youtube(${candidate.id})\n`;
+}
+
+function openVideoLinkDialog() {
+  if (!window.MyBlogVideoLink) {
+    snack('视频识别脚本没有加载，刷新页面再试');
+    return;
+  }
+  const box = openDialog(`
+    <h2>从链接提取视频</h2>
+    <p class="video-link-hint">把 B 站 / YouTube 的链接或整段分享文案粘进来，自动找出视频 ID。短链会帮你展开，多个结果默认选第一个。</p>
+    <label class="video-link-label" for="videoLinkInput">链接或分享文案</label>
+    <textarea class="video-link-input" id="videoLinkInput" rows="3" maxlength="2000" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="例如：https://b23.tv/xxxxxx&#10;或【视频标题】https://youtu.be/xxxxxxxxxxx 复制打开"></textarea>
+    <div class="video-link-tools">
+      <button class="btn btn-tonal btn-sm" id="videoLinkDetect" type="button">识别</button>
+      <span class="video-link-status" id="videoLinkStatus" role="status" aria-live="polite">等待粘贴…</span>
+    </div>
+    <div class="video-link-result" id="videoLinkResult" aria-live="polite"></div>
+    <div class="dialog-actions">
+      <button class="btn btn-text" type="button" data-video-cancel>取消</button>
+      <button class="btn btn-filled" id="videoLinkInsert" type="button" disabled>插入正文</button>
+    </div>`, 'video-link-dialog');
+
+  const input = box.querySelector('#videoLinkInput');
+  const detect = box.querySelector('#videoLinkDetect');
+  const status = box.querySelector('#videoLinkStatus');
+  const result = box.querySelector('#videoLinkResult');
+  const insert = box.querySelector('#videoLinkInsert');
+  let candidates = [];
+  let picked = null;
+  let busy = false;
+  let seq = 0;
+  let timer = 0;
+
+  const setStatus = (text) => { status.textContent = text; };
+
+  const pickerHTML = (candidate, index, active) => `
+    <button type="button" class="video-link-alt${active ? ' active' : ''}" data-video-index="${index}">
+      <span class="video-link-badge">${esc(videoLinkLabel(candidate))}</span>
+      <code>${esc(candidate.id || '展开短链')}</code>
+    </button>`;
+
+  function render() {
+    insert.disabled = busy || !picked;
+    if (busy) {
+      result.innerHTML = `<div class="video-link-pending">正在识别，短链可能需要等一两秒…</div>`;
+      return;
+    }
+    if (!input.value.trim()) {
+      result.innerHTML = `<div class="video-link-empty">支持电脑链接、手机分享文案、b23.tv 短链、iframe 片段，以及直接写 BV 号 / 视频 ID。</div>`;
+      return;
+    }
+    if (!candidates.length) {
+      result.innerHTML = `<div class="video-link-error">没找到视频 ID。可以试试只粘链接本身，或检查链接里有没有 BV 号 / 11 位 YouTube ID。</div>`;
+      return;
+    }
+    if (!picked) {
+      const buttons = candidates.slice(0, 6).map((c, i) => pickerHTML(c, i, false)).join('');
+      result.innerHTML = `<div class="video-link-empty">识别到 ${candidates.length} 个视频，点一个插入：</div><div class="video-link-alts">${buttons}</div>`;
+      return;
+    }
+    const alternatives = candidates.slice(0, 6)
+      .map((c, i) => ({ c, i }))
+      .filter(({ i }) => candidates[i] !== picked)
+      .map(({ c, i }) => pickerHTML(c, i, false))
+      .join('');
+    result.innerHTML = `
+      <div class="video-link-picked">
+        <span class="video-link-badge">${esc(videoLinkLabel(picked))}</span>
+        <code>${esc(picked.id)}</code>
+        <span class="video-link-ready">已识别</span>
+      </div>
+      ${alternatives ? `<div class="video-link-alts"><span>另外还有：</span>${alternatives}</div>` : ''}`;
+  }
+
+  async function resolveShort(index) {
+    const my = ++seq;
+    const candidate = candidates[index];
+    if (!candidate) return;
+    if (!candidate.short) {
+      busy = false;
+      picked = candidate;
+      setStatus('已识别，直接插入即可');
+      render();
+      return;
+    }
+    busy = true;
+    picked = null;
+    setStatus('正在展开 B 站短链…');
+    render();
+    try {
+      const data = await api('/api/admin/video/resolve', {
+        method: 'POST',
+        body: { url: candidate.url },
+        timeout: 15000
+      });
+      if (my !== seq || !input.isConnected) return;
+      const resolved = window.MyBlogVideoLink.extract(data && data.url)
+        .find((item) => !item.short && item.kind === 'bilibili');
+      if (!resolved) throw new Error('短链已经打开，但没有找到 BV 号，可能不是视频页');
+      candidates[index] = resolved;
+      picked = resolved;
+      busy = false;
+      setStatus('短链已展开');
+      render();
+    } catch (e) {
+      if (my !== seq || !input.isConnected) return;
+      busy = false;
+      picked = null;
+      setStatus(e && e.message ? e.message : '短链展开失败');
+      render();
+    }
+  }
+
+  async function recognize() {
+    const raw = input.value;
+    if (!raw.trim()) {
+      seq += 1;
+      candidates = [];
+      picked = null;
+      busy = false;
+      setStatus('等待粘贴…');
+      render();
+      return;
+    }
+    const my = ++seq;
+    const found = window.MyBlogVideoLink ? window.MyBlogVideoLink.extract(raw) : [];
+    if (my !== seq) return;
+    candidates = found;
+    picked = null;
+    if (!found.length) {
+      busy = false;
+      setStatus('没有识别到视频 ID');
+      render();
+      return;
+    }
+    if (found[0].short) {
+      resolveShort(0);
+      return;
+    }
+    busy = false;
+    picked = found[0];
+    setStatus(found.length > 1 ? `识别到 ${found.length} 个视频，默认选第一个` : '已识别，直接插入即可');
+    render();
+  }
+
+  function scheduleRecognize() {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (input.isConnected) recognize(); }, 260);
+  }
+
+  input.addEventListener('input', () => {
+    // 输入一变，旧结果立即作废，避免在防抖的 260ms 里误插上一个链接。
+    seq += 1;
+    picked = null;
+    insert.disabled = true;
+    scheduleRecognize();
+  });
+  detect.addEventListener('click', recognize);
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    clearTimeout(timer);
+    recognize();
+  });
+  result.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-video-index]');
+    if (!btn) return;
+    const index = Number(btn.getAttribute('data-video-index'));
+    if (Number.isInteger(index)) resolveShort(index);
+  });
+  insert.addEventListener('click', () => {
+    if (busy || !picked) return;
+    const markdown = videoLinkMarkdown(picked);
+    closeDialog(true);
+    insertAtCursor(editorBody, markdown);
+    renderPreview();
+    updateWordCount();
+    snack(`已插入 ${videoLinkLabel(picked)}：${picked.id}`);
+  });
+  box.querySelector('[data-video-cancel]').addEventListener('click', () => closeDialog(false));
+  render();
+  try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
+}
+
+if ($('#insertBiliBtn')) $('#insertBiliBtn').addEventListener('click', openVideoLinkDialog);
+if ($('#insertYtBtn')) $('#insertYtBtn').addEventListener('click', openVideoLinkDialog);
 function isAudioUpload(file) {
   if (/^video\//i.test(file.type || '')) return false;
   return /^audio\//i.test(file.type || '') || /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|weba|webm)$/i.test(file.name || '');

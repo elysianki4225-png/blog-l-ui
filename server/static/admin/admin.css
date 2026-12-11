@@ -176,6 +176,52 @@ table.data tbody tr:nth-child(4) { animation-delay: 60ms; }
 .dot.bad { background: var(--md-error); }
 
 .dialog-wide { max-width: 640px; }
+
+/* 视频链接提取：贴任意分享文案，识别 B 站 / YouTube ID */
+.video-link-dialog { max-width: 620px; }
+.video-link-hint { margin: -4px 0 16px; font-size: 12.5px; line-height: 1.8; color: var(--md-on-surface-variant); }
+.video-link-label { display: block; margin-bottom: 7px; font-size: 12px; font-weight: 650; color: var(--md-on-surface-variant); }
+.video-link-input {
+  display: block; width: 100%; max-width: 100%; box-sizing: border-box;
+  min-height: 96px; resize: vertical; padding: 12px 14px;
+  border: 1px solid var(--md-outline-variant); border-radius: 14px;
+  background: var(--md-surface-container); color: var(--md-on-surface);
+  font: inherit; font-size: 14px; line-height: 1.7; outline: none;
+}
+.video-link-input::placeholder { color: var(--md-on-surface-variant); opacity: .8; }
+.video-link-input:focus { outline: 2px solid var(--md-primary); outline-offset: -1px; }
+.video-link-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.video-link-status { flex: 1; min-width: 0; font-size: 12px; line-height: 1.6; color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
+.video-link-result { margin-top: 12px; min-width: 0; }
+.video-link-empty, .video-link-pending, .video-link-error {
+  padding: 10px 12px; border-radius: 12px; font-size: 12px; line-height: 1.75;
+  background: var(--md-surface-container); color: var(--md-on-surface-variant);
+}
+.video-link-error { color: var(--md-error); background: color-mix(in srgb, var(--md-error) 8%, var(--md-surface-container)); }
+.video-link-picked {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px; border-radius: 12px;
+  background: color-mix(in srgb, var(--md-primary) 9%, var(--md-surface-container));
+  border: 1px solid color-mix(in srgb, var(--md-primary) 30%, var(--md-outline-variant));
+}
+.video-link-picked code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+.video-link-badge {
+  display: inline-flex; align-items: center; flex: none;
+  padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 650;
+  background: var(--md-primary-container); color: var(--md-on-primary-container);
+}
+.video-link-ready { margin-left: auto; font-size: 11px; color: var(--md-success); }
+.video-link-alts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--md-on-surface-variant); }
+.video-link-alt {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 5px 9px; border: 1px solid var(--md-outline-variant); border-radius: 10px;
+  background: var(--md-surface-container); color: var(--md-on-surface);
+  font: inherit; font-size: 12px; cursor: pointer; text-align: left;
+}
+.video-link-alt:hover, .video-link-alt.active { border-color: var(--md-primary); background: color-mix(in srgb, var(--md-primary) 8%, var(--md-surface-container)); }
+.video-link-alt code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.video-link-alt .video-link-badge { padding: 1px 6px; font-size: 10px; }
+.video-link-dialog .dialog-actions { margin-top: 18px; }
 .generated-list { max-height: 300px; overflow: auto; background: var(--md-surface-container-highest); border-radius: var(--r-md); padding: 12px 14px; font-family: var(--mono); font-size: 12px; margin-top: 12px; white-space: pre-wrap; word-break: break-all; user-select: all; }
 
 .mobile-only { display: none; }
@@ -2049,4 +2095,21 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
   /* 拖动期间不要播放菜单项的入场 stagger，等松手后再播 */
   .sidenav.nav-opening .nav-item { animation: none !important; }
   body.nav-open { overscroll-behavior: none; }
+}
+
+/* 视频链接提取：窄屏全宽、按钮堆叠，输入框 16px 防 iOS 聚焦放大 */
+@media (max-width: 640px) {
+  .video-link-dialog {
+    width: 100%; max-width: 100%; max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
+    padding: 18px 16px calc(16px + env(safe-area-inset-bottom));
+    border-radius: 22px; overflow: auto;
+  }
+  .video-link-hint { font-size: 12px; margin-bottom: 13px; }
+  .video-link-input { min-height: 90px; font-size: 16px; }
+  .video-link-tools { align-items: stretch; gap: 8px; }
+  .video-link-tools .btn { flex: 0 0 auto; }
+  .video-link-status { flex: 1 1 100%; }
+  .video-link-dialog .dialog-actions { flex-direction: column; gap: 8px; }
+  .video-link-dialog .dialog-actions .btn { width: 100%; justify-content: center; }
+  .video-link-alt { width: 100%; justify-content: flex-start; }
 }

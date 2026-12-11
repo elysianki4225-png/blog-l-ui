@@ -8,7 +8,9 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
+import httpx
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
@@ -183,6 +185,93 @@ async def _maybe_auto_backup(request: Request, title: str) -> Optional[str]:
     except Exception as e:  # 备份失败不阻断主流程
         return f"自动备份到 Telegram 失败：{e}"
     return None
+
+
+VIDEO_SHORT_HOSTS = {
+    "b23.tv", "www.b23.tv",
+    "bili2233.cn", "www.bili2233.cn",
+    "bili22.cn", "www.bili22.cn",
+    "bili23.cn", "www.bili23.cn",
+}
+
+
+class VideoResolvePayload(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+def _safe_video_short_url(value: str) -> str:
+    raw = (value or "").strip()
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    if not re.match(r"^[a-z][a-z0-9+.-]*://", raw, re.I):
+        raw = "https://" + raw
+    try:
+        parts = urlsplit(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="这个链接格式不对") from exc
+    if parts.scheme.lower() not in ("http", "https"):
+        raise HTTPException(status_code=400, detail="只支持 http / https 链接")
+    if parts.username or parts.password:
+        raise HTTPException(status_code=400, detail="链接里不能带账号信息")
+    host = (parts.hostname or "").lower().rstrip(".")
+    if host not in VIDEO_SHORT_HOSTS:
+        raise HTTPException(status_code=400, detail="目前只会展开 b23.tv / bili2233.cn 这类 B 站短链")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="这个短链端口不对") from exc
+    if port not in (None, 80, 443):
+        raise HTTPException(status_code=400, detail="这个短链端口不对")
+    # 重新拼一个干净的 URL，避免把原始字符串里的奇怪字符带进请求。
+    # 默认端口不写进 netloc，避免 https://b23.tv:80 这种自相矛盾的地址。
+    scheme = "http" if port == 80 else "https"
+    return urlunsplit((scheme, host, parts.path or "/", parts.query, ""))
+
+
+@router.post("/video/resolve")
+async def resolve_video_short(request: Request, payload: VideoResolvePayload):
+    """只展开白名单里的 B 站短链；不抓正文、不跟随站外域名。"""
+    common.require_admin(request)
+    current = _safe_video_short_url(payload.url)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Referer": "https://www.bilibili.com/",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(3.0), follow_redirects=False) as client:
+            for _ in range(4):
+                async with client.stream("GET", current, headers=headers) as resp:
+                    location = resp.headers.get("location") or ""
+                    status = resp.status_code
+                if not (300 <= status < 400) or not location:
+                    break
+                current = urljoin(current, location)
+                parts = urlsplit(current)
+                host = (parts.hostname or "").lower().rstrip(".")
+                if parts.scheme.lower() not in ("http", "https") or not host:
+                    raise HTTPException(status_code=400, detail="短链跳转到了不支持的地址")
+                if parts.username or parts.password:
+                    raise HTTPException(status_code=400, detail="短链跳转到了带账号信息的地址")
+                try:
+                    redirect_port = parts.port
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="短链跳转到了不支持的端口") from exc
+                if redirect_port not in (None, 80, 443):
+                    raise HTTPException(status_code=400, detail="短链跳转到了不支持的端口")
+                if host in VIDEO_SHORT_HOSTS:
+                    continue
+                if not (host == "bilibili.com" or host.endswith(".bilibili.com")):
+                    raise HTTPException(status_code=400, detail="短链跳转到了非 B 站域名，已停止")
+            else:
+                raise HTTPException(status_code=400, detail="短链跳转次数太多，先手动打开看看")
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"短链解析失败：{exc}") from exc
+    return {"url": current}
 
 
 @router.get("/posts")
