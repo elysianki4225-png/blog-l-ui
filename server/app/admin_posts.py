@@ -100,12 +100,10 @@ def _clean_cover(media_id):
         return None
     with db.connect() as conn:
         row = conn.execute(
-            "SELECT id, mime, kind FROM media WHERE id = ?", (media_id,)
+            "SELECT id, mime FROM media WHERE id = ?", (media_id,)
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=400, detail="封面图片不存在（可能已被删除），请重新选择")
-    if str(row["kind"] or "library") != "library":
-        raise HTTPException(status_code=400, detail="封面只能从媒体库选择，相册照片不支持作为封面")
     if not ads.image_mime_ok(row["mime"]):
         raise HTTPException(status_code=400, detail="封面必须是可显示的图片（SVG 不能作为封面）")
     return media_id
@@ -504,8 +502,8 @@ async def list_media(request: Request, page: int = 1, per_page: int = 30,
     page = max(1, page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
-    # 相册照片独立于媒体库：这里的列表、总数和封面选择器都不应看到 kind=album。
-    where = ["kind = 'library'"]
+    # 相册上传的照片也保存在媒体库里；媒体库上传的照片只是不会自动加入相册。
+    where = []
     params = []
     needle = str(q or "").strip()[:120]
     if needle:
@@ -547,7 +545,7 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
 @router.delete("/media/{media_id}")
 async def delete_media(media_id: int, request: Request):
     common.require_cap(request, "content")
-    row = media_store.delete_media(media_id, kind="library")
+    row = media_store.delete_media(media_id)
     if row is None:
         raise HTTPException(status_code=404, detail="媒体不存在")
     return {"ok": True}

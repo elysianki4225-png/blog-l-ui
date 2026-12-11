@@ -2095,7 +2095,7 @@ $('#mediaGrid').addEventListener('click', async (e) => {
   if (!btn) return;
   const card = btn.closest('.media-item');
   const id = card.dataset.id;
-  const ok = await confirmDialog({ title: '删除媒体', bodyHTML: '仅删除索引（Telegram 上已发送的文件仍保留在你的存储会话中）；如果它是文章封面，封面也会一并清空。确定？', confirmLabel: '删除', danger: true });
+  const ok = await confirmDialog({ title: '删除媒体', bodyHTML: '仅删除索引（Telegram 上已发送的文件仍保留在你的存储会话中）；如果它是文章封面会清空封面，如果它已加入相册也会从相册移除。确定？', confirmLabel: '删除', danger: true });
   if (!ok) return;
   try {
     await api(`/api/admin/media/${id}`, { method: 'DELETE' });
@@ -2358,7 +2358,7 @@ function renderAlbumGroups() {
     del.type = 'button';
     del.className = 'icon-btn small danger';
     del.dataset.albumGroupDelete = String(album.id);
-    del.title = '删除相册分组（相册照片会一起删除，不影响媒体库）';
+    del.title = '删除相册分组（照片仍保留在媒体库）';
     del.setAttribute('aria-label', `删除 ${album.name}`);
     del.innerHTML = icon('trash', 'sm');
     wrap.append(pick, edit, del);
@@ -2438,7 +2438,7 @@ $('#albumGroupList')?.addEventListener('click', async (e) => {
   if (!item) return;
   const ok = await confirmDialog({
     title: '删除相册分组',
-    bodyHTML: `确定删除 <b>${esc(item.name)}</b> 吗？相册里的照片和说明会一起删除，<b>不会影响媒体库</b>，删除后不可恢复。`,
+    bodyHTML: `确定删除 <b>${esc(item.name)}</b> 吗？只删除这个分组和照片说明，照片继续留在媒体库，不会删除文件。`,
     confirmLabel: '删除',
     danger: true,
   });
@@ -2485,7 +2485,7 @@ function renderAlbumAdmin(d) {
     if (next) next.disabled = albumAdminState.page >= albumAdminState.pages;
   }
   if (!items.length) {
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>相册还是空的</h3><p>在上面选择照片上传；相册照片不会进入媒体库</p></div>`;
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>相册还是空的</h3><p>从设备上传照片，或从媒体库选择；媒体库上传的文件不会自动加入相册</p></div>`;
     return;
   }
   items.forEach((item) => {
@@ -2536,8 +2536,8 @@ function renderAlbumAdmin(d) {
     del.type = 'button';
     del.className = 'icon-btn small danger';
     del.dataset.albumDelete = String(item.id);
-    del.title = '删除这张相册照片（同时删除文件）';
-    del.setAttribute('aria-label', '删除照片');
+    del.title = '从相册移除（照片仍保留在媒体库）';
+    del.setAttribute('aria-label', '从相册移除');
     del.innerHTML = icon('trash', 'sm');
     actions.append(save, del);
     meta.append(caption, orderRow, sub, actions);
@@ -2599,9 +2599,9 @@ $('#albumAdminGrid')?.addEventListener('click', async (e) => {
   if (!delBtn) return;
   const id = Number(delBtn.dataset.albumDelete);
   const ok = await confirmDialog({
-    title: '删除照片',
-    bodyHTML: '只删除这张相册照片和它自己的文件，<b>不影响媒体库</b>。确定？',
-    confirmLabel: '删除',
+    title: '从相册移除',
+    bodyHTML: '只从相册移除这张照片，<b>不会删除媒体库里的原图</b>。确定？',
+    confirmLabel: '移除',
     danger: true,
   });
   if (!ok) return;
@@ -2647,6 +2647,110 @@ function setAlbumProgress(done, total, label) {
   if (bar) bar.style.width = pct + '%';
   const status = $('#albumUploadStatus');
   if (status) status.textContent = `${label}（${done}/${total}）`;
+}
+
+/* 从媒体库多选照片加入当前相册 */
+const albumPickerState = { selected: new Set(), seq: 0 };
+
+function updateAlbumPickerFooter() {
+  const n = albumPickerState.selected.size;
+  const hint = $('#albumPickerHint');
+  if (hint) hint.textContent = n ? `已选 ${n} 张；已在当前相册里的照片会自动跳过。` : '点图片多选；最多显示最近 100 张，可搜索文件名；已在相册里的会自动跳过。';
+  const btn = $('#albumPickerAddBtn');
+  if (btn) btn.disabled = !n;
+}
+
+async function loadAlbumPicker(q) {
+  const grid = $('#albumPickerGrid');
+  if (!grid) return;
+  const seq = ++albumPickerState.seq;
+  grid.innerHTML = '<div class="picker-empty">正在加载媒体库…</div>';
+  try {
+    const suffix = q ? `&q=${encodeURIComponent(q)}` : '';
+    const r = await api(`/api/admin/media?per_page=100&images=1${suffix}`);
+    if (seq !== albumPickerState.seq) return;
+    const imgs = (r.items || []).filter((m) => mediaIsImage(m));
+    if (!imgs.length) {
+      grid.innerHTML = `<div class="picker-empty">${q ? '没有找到匹配图片' : '媒体库里还没有图片，先去媒体库上传，或直接从设备选择上传。'}</div>`;
+      updateAlbumPickerFooter();
+      return;
+    }
+    grid.innerHTML = imgs.map((m) => {
+      const on = albumPickerState.selected.has(Number(m.id));
+      return `<button type="button" class="picker-item" data-media-id="${m.id}" aria-pressed="${on ? 'true' : 'false'}" title="${esc(m.filename)}"><img src="${esc(mediaThumbSrc(m))}" alt="" loading="lazy" decoding="async" width="240" height="160"></button>`;
+    }).join('');
+    updateAlbumPickerFooter();
+  } catch (e) {
+    if (seq !== albumPickerState.seq) return;
+    grid.innerHTML = `<div class="picker-empty">${esc(e.message)}</div>`;
+  }
+}
+
+function openAlbumPicker() {
+  if (albumAdminState.uploading) { snack('照片还在上传，等这批传完再从媒体库选择'); return; }
+  if (!albumAdminState.albumId) { snack('请先选择一个相册分组'); return; }
+  const dlg = $('#albumPicker');
+  if (!dlg) return;
+  albumPickerState.selected.clear();
+  const search = $('#albumPickerSearch');
+  if (search) search.value = '';
+  dlg.hidden = false;
+  updateAlbumPickerFooter();
+  loadAlbumPicker('');
+}
+
+function closeAlbumPicker() {
+  const dlg = $('#albumPicker');
+  if (dlg) dlg.hidden = true;
+  albumPickerState.seq += 1;
+  albumPickerState.selected.clear();
+}
+
+async function addAlbumPickerSelection() {
+  const ids = Array.from(albumPickerState.selected);
+  if (!ids.length) return;
+  const target = albumAdminState.albumId;
+  if (!target) { snack('请先选择一个相册分组'); return; }
+  const btn = $('#albumPickerAddBtn');
+  const done = setButtonBusy(btn, '加入中…');
+  try {
+    let added = 0;
+    let skipped = 0;
+    for (let i = 0; i < ids.length; i += 100) {
+      const r = await api('/api/admin/album', { method: 'POST', body: { media_ids: ids.slice(i, i + 100), album_id: target } });
+      added += Number(r.added) || 0;
+      skipped += Number(r.skipped) || 0;
+    }
+    closeAlbumPicker();
+    snack(`已加入 ${added} 张${skipped ? `，${skipped} 张已在相册里` : ''}`);
+    await loadAlbumGroups();
+  } catch (e) { snack(e.message); }
+  finally { done(); }
+}
+
+$('#albumPickFromLibraryBtn')?.addEventListener('click', openAlbumPicker);
+$('#albumPickerClose')?.addEventListener('click', closeAlbumPicker);
+if ($('#albumPicker')) {
+  $('#albumPicker').addEventListener('click', (e) => {
+    if (e.target === $('#albumPicker')) { closeAlbumPicker(); return; }
+    const item = e.target.closest ? e.target.closest('.picker-item') : null;
+    if (!item) return;
+    const id = Number(item.getAttribute('data-media-id'));
+    if (!id) return;
+    if (albumPickerState.selected.has(id)) albumPickerState.selected.delete(id);
+    else albumPickerState.selected.add(id);
+    item.setAttribute('aria-pressed', albumPickerState.selected.has(id) ? 'true' : 'false');
+    updateAlbumPickerFooter();
+  });
+}
+if ($('#albumPickerAddBtn')) $('#albumPickerAddBtn').addEventListener('click', addAlbumPickerSelection);
+if ($('#albumPickerSearch')) {
+  let timer = 0;
+  $('#albumPickerSearch').addEventListener('input', (e) => {
+    const q = e.target.value.trim();
+    clearTimeout(timer);
+    timer = setTimeout(() => loadAlbumPicker(q), 220);
+  });
 }
 
 async function albumUploadFiles(fileList) {
@@ -2702,14 +2806,8 @@ async function albumUploadFiles(fileList) {
       if (hint) hint.textContent = failures.length ? `${failures.length} 张没有上传成功：${failures.slice(0, 4).join('；')}${failures.length > 4 ? '…' : ''}` : '';
       snack(`相册已新增 ${added} 张照片`);
     } catch (err) {
-      // 批量入库失败时清掉还没被任何相册引用的照片，避免留下看不见的孤儿文件。
-      // 一次选几千张时按 1000 个一批清，别让请求体超过服务端上限。
-      try {
-        for (let i = 0; i < ids.length; i += 1000) {
-          await api('/api/admin/album/media/cleanup', { method: 'POST', body: { media_ids: ids.slice(i, i + 1000) } });
-        }
-      } catch (cleanupErr) { /* 清理失败不覆盖原始错误 */ }
-      setAlbumUploadUI(false, '照片已上传，但加入相册失败');
+      // 照片已经进入媒体库，即使加入相册失败也不需要删除。
+      setAlbumUploadUI(false, '照片已上传到媒体库，但加入相册失败');
       if (hint) hint.textContent = err.message;
       snack(err.message);
     }

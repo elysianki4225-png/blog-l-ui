@@ -23,7 +23,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261209b">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209b">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261213c">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261213d">
 </head>
 <body class="admin-body">
 
@@ -431,7 +431,7 @@
 
       <!-- ========== 相册 ========== -->
       <section class="admin-page" data-page="album" aria-label="相册管理">
-        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>相册和媒体库是两套独立内容：从相册上传的照片只出现在相册里，不会进入媒体库，也不会被封面 / 广告选择器选中；媒体库里的文件同样不会自动加入相册。上传会逐张排队，几百上千张也不会一次性把浏览器卡死；列表每页只渲染 48 张。</span></div>
+        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>相册上传的照片会同时进入媒体库；媒体库上传的照片不会自动加入相册，需要在这里从设备上传或从媒体库选择。上传会逐张排队，几百上千张也不会一次性把浏览器卡死；列表每页只渲染 48 张。</span></div>
         <div class="card panel album-groups-panel">
           <h2><span data-icon="layout" data-icon-class="sm"></span>相册分组 <small id="albumGroupCount">0 个</small></h2>
           <div class="album-group-form">
@@ -457,9 +457,10 @@
         <div class="community-grid">
           <div class="card panel album-upload-card">
             <h2><span data-icon="upload" data-icon-class="sm"></span>上传照片 <small id="albumUploadTarget">未选择相册</small></h2>
-            <p class="panel-lead">照片会保存到相册自己的存储索引里，不经过媒体库。支持一次选择多张图片，也可以把图片拖进来；上传成功后加入当前选中的相册。</p>
+            <p class="panel-lead">照片会保存到媒体库，并立即加入当前相册。支持从设备多选/拖入，也可以直接从媒体库挑选已有照片。</p>
             <div class="album-drop" id="albumDrop">
               <label class="btn btn-filled" for="albumFileInput"><span data-icon="upload"></span>选择照片上传</label>
+              <button class="btn btn-outlined" id="albumPickFromLibraryBtn" type="button"><span data-icon="image"></span>从媒体库选择</button>
               <input type="file" id="albumFileInput" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden>
               <span class="field-hint">也可以把图片拖到这里 · 单张 ≤ 20MB（大图请改选服务器磁盘存储）</span>
             </div>
@@ -1828,6 +1829,25 @@
   <div class="upload-progress-hint" id="uploadProgressHint"></div>
 </div>
 
+<!-- 相册从媒体库多选 -->
+<div class="picker-scrim" id="albumPicker" hidden>
+  <div class="picker-card" role="dialog" aria-modal="true" aria-label="从媒体库选择照片">
+    <div class="picker-head">
+      <h3>从媒体库选择照片</h3>
+      <div class="spacer" style="flex:1"></div>
+      <button class="icon-btn" id="albumPickerClose" type="button" aria-label="关闭"><span data-icon="close"></span></button>
+    </div>
+    <div class="field" style="margin-bottom:10px">
+      <div class="field-box"><input id="albumPickerSearch" type="search" maxlength="120" placeholder="按文件名搜索…" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div class="picker-grid" id="albumPickerGrid"></div>
+    <div class="picker-foot">
+      <span class="field-hint" id="albumPickerHint">点图片多选；已在当前相册里的照片会自动跳过。</span>
+      <button class="btn btn-filled" id="albumPickerAddBtn" type="button" disabled><span data-icon="plus"></span>加入相册</button>
+    </div>
+  </div>
+</div>
+
 <!-- 封面选择器 -->
 <div class="picker-scrim" id="coverPicker" hidden>
   <div class="picker-card" role="dialog" aria-modal="true" aria-label="选择图片">
@@ -1850,6 +1870,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261209b"></script>
 <script src="/static/shared/turnstile.js?v=20261209b"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261213c"></script>
+<script src="/static/admin/admin.js?v=20261213d"></script>
 </body>
 </html>
