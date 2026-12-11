@@ -165,23 +165,36 @@ async def _maybe_auto_backup(request: Request, title: str) -> Optional[str]:
     try:
         s = common.get_settings_dict(["auto_backup", "tg_bot_token", "tg_chat_id"])
         if s["auto_backup"] == "1" and s["tg_bot_token"] and s["tg_chat_id"]:
-            # 一小时最多自动备份一次：避免连续发文时反复把整库序列化、占满小 VPS 的内存
-            last = int(common.get_setting("auto_backup_last_ts", "0") or 0)
-            now = int(time.time())
-            if last and now - last < 3600:
-                return None
             # 正文总体积太大就跳过（JSON 备份要在内存里拼出来，小内存机器扛不住）
             with db.connect() as conn:
                 content_bytes = conn.execute("SELECT COALESCE(SUM(length(content_md)), 0) FROM posts").fetchone()[0]
             if content_bytes > 8 * 1024 * 1024:
                 return "文章正文已超过 8MB，这次自动备份跳过了；需要时请在「备份与数据」里手动导出"
+            # 一小时最多自动备份一次。先条件 UPDATE 原子地「抢占」这次配额：
+            # 并发发布两篇文章时，只有一个请求会真正序列化整库并发送，
+            # 不会两个都读到旧时间、各自发一份大备份。
+            now = int(time.time())
+            stamp = security.iso_now()
+            with db.connect() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings(key, value, updated_at) VALUES ('auto_backup_last_ts', '0', ?)",
+                    (stamp,),
+                )
+                claimed = conn.execute(
+                    "UPDATE settings SET value = ?, updated_at = ? WHERE key = 'auto_backup_last_ts' "
+                    "AND (COALESCE(CAST(value AS INTEGER), 0) = 0 "
+                    "OR ? - COALESCE(CAST(value AS INTEGER), 0) >= 3600)",
+                    (now, stamp, now),
+                ).rowcount
+                conn.commit()
+            if not claimed:
+                return None
             from .admin_core import build_backup_payload
             payload = build_backup_payload()
             client = TelegramClient(s["tg_bot_token"])
             fname = f"auto-backup-{security.today_str()}.json"
             await client.send_document_bytes(s["tg_chat_id"], fname, payload, "application/json",
                                              caption=f"自动备份（发布/更新《{title[:40]}》）{security.iso_now()} UTC")
-            common.set_setting("auto_backup_last_ts", str(now))
             return None
     except Exception as e:  # 备份失败不阻断主流程
         return f"自动备份到 Telegram 失败：{e}"
@@ -607,6 +620,10 @@ async def delete_media(media_id: int, request: Request):
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="媒体不存在")
+        # 文章封面是对媒体 id 的普通引用（没有外键）。删掉媒体后如果还留着
+        # cover_media_id，首页卡片和文章页会一直请求一个已经 404 的地址。
+        # 同一个事务里先清空引用，再删除媒体，避免出现悬空封面。
+        conn.execute("UPDATE posts SET cover_media_id = NULL WHERE cover_media_id = ?", (media_id,))
         conn.execute("DELETE FROM media_parts WHERE media_id = ?", (media_id,))
         conn.execute("DELETE FROM media WHERE id = ?", (media_id,))
         conn.commit()

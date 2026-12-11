@@ -85,15 +85,17 @@ def _due(last_at: str, hours: int) -> bool:
 
 
 def _record(result: str, target: str = "") -> dict:
-    common.set_setting("archive_last_at", security.iso_now())
-    common.set_setting("archive_last_result", result[:300])
+    now = security.iso_now()
+    updates = {"archive_last_at": now, "archive_last_result": result[:300]}
     if target:
-        common.set_setting("archive_last_target", target[:500])
+        updates["archive_last_target"] = target[:500]
+    # 三个状态字段要么一起更新、要么都不更新，避免后台看到「时间新了但结果还是旧的」。
+    common.set_settings(updates)
     return {
         "ok": result.startswith("已提交"),
         "result": result,
         "target": target,
-        "last_at": security.iso_now(),
+        "last_at": now,
     }
 
 
