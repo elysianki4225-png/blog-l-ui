@@ -465,12 +465,259 @@ $('#hamburger').addEventListener('click', () => setMobileNav(!mobileNavOpen()));
 $('#navScrim').addEventListener('click', closeMobileNav);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mobileNavOpen()) { closeMobileNav(); $('#hamburger').focus(); } });
 if (MOBILE_NAV_QUERY) {
-  const onNavViewport = () => { if (!isMobileNav()) closeMobileNav(); };
+  const onNavViewport = () => {
+    navResetSwipeStyles();
+    if (!isMobileNav()) closeMobileNav();
+  };
   if (MOBILE_NAV_QUERY.addEventListener) MOBILE_NAV_QUERY.addEventListener('change', onNavViewport);
   else if (MOBILE_NAV_QUERY.addListener) MOBILE_NAV_QUERY.addListener(onNavViewport);
 }
 // 手机端初始：抽屉关闭并标记 aria-hidden，避免读屏软件读到屏幕外的导航
 if (isMobileNav()) setMobileNav(false);
+
+/* ---------- 手机端侧栏：跟手滑动开合 ---------- */
+// 设计目标：
+// 1. 手指按住时抽屉完全跟手，不先等一个阈值再「跳」过去；
+// 2. 纵向滚动、表格横向滚动、输入框、弹窗都不抢手势；
+// 3. 松手后按位移 + 速度决定开/关，用接近 Material 的减速曲线收尾；
+// 4. 滑动结束不会误触到手指下面的按钮 / 链接。
+const NAV_SWIPE_SLOP = 8;
+const NAV_SWIPE_IGNORE = 'input, textarea, select, option, [contenteditable="true"], [data-no-nav-swipe]';
+let navSwipe = null;
+let navClickGuardUntil = 0;
+
+function navHasHorizontalScroll(target) {
+  for (let node = target; node && node !== document.body; node = node.parentElement) {
+    if (!(node instanceof Element)) continue;
+    const style = getComputedStyle(node);
+    if (/(auto|scroll)/.test(style.overflowX) && node.scrollWidth > node.clientWidth + 1) return true;
+  }
+  return false;
+}
+
+function navGestureAllowed(target) {
+  if (!isMobileNav() || !views.app || views.app.hidden) return false;
+  if (document.querySelector('.dialog-scrim.open, .picker-scrim:not([hidden]), .migrate-scrim:not([hidden])')) return false;
+  if (!(target instanceof Element)) return true;
+  if (target.closest(NAV_SWIPE_IGNORE)) return false;
+  if (target.closest('.table-wrap')) return false;
+  // 抽屉打开时只做「左滑关闭」，它自己的 overflow-x 不应阻止手势。
+  if (mobileNavOpen()) return true;
+  return !navHasHorizontalScroll(target);
+}
+
+function navDrawerWidth() {
+  const nav = $('#sidenav');
+  const rect = nav.getBoundingClientRect();
+  return Math.max(1, rect.width || Math.min(window.innerWidth * 0.84, 300));
+}
+
+function navPaintSwipe(x, width) {
+  const progress = Math.max(0, Math.min(1, (x + width) / width));
+  navSwipe.x = x;
+  navSwipe.progress = progress;
+  $('#sidenav').style.transform = `translate3d(${x.toFixed(2)}px, 0, 0)`;
+  $('#navScrim').style.opacity = progress.toFixed(3);
+}
+
+function navResetSwipeStyles() {
+  const state = navSwipe;
+  navSwipe = null;
+  if (state && state.animations) {
+    state.animations.forEach((anim) => { try { anim.cancel(); } catch (e) {} });
+  }
+  const nav = $('#sidenav');
+  const scrim = $('#navScrim');
+  nav.classList.remove('nav-dragging', 'nav-opening');
+  scrim.classList.remove('nav-dragging');
+  nav.style.transform = '';
+  nav.style.transition = '';
+  scrim.style.opacity = '';
+  scrim.style.transition = '';
+}
+
+function settleMobileNav(open, velocity) {
+  const state = navSwipe;
+  if (!state) return;
+  const nav = $('#sidenav');
+  const scrim = $('#navScrim');
+  const width = state.width;
+  const fromX = state.x;
+  const fromOpacity = state.progress;
+  const targetX = open ? 0 : -width;
+  const distance = Math.abs(targetX - fromX);
+  const speed = Math.max(Math.abs(velocity || 0), 0.25);
+  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const duration = reduceMotion ? 0 : Math.round(Math.min(340, Math.max(160, distance / speed)));
+  const easing = open ? 'cubic-bezier(.22, 1, .36, 1)' : 'cubic-bezier(.4, 0, .2, 1)';
+  state.settling = true;
+
+  // 关闭时先保留 open 类直到动画结束，否则 visibility:hidden 会让动画直接看不见。
+  if (open) setMobileNav(true);
+  nav.classList.add('nav-dragging');
+  scrim.classList.add('nav-dragging');
+
+  let done = false;
+  const finish = () => {
+    if (done || navSwipe !== state) return;
+    done = true;
+    // 关闭时先把状态置为关闭，再清 inline transform，避免中间一帧闪回 open 位置。
+    if (!open) setMobileNav(false);
+    nav.classList.remove('nav-dragging', 'nav-opening');
+    scrim.classList.remove('nav-dragging');
+    nav.style.transition = '';
+    scrim.style.transition = '';
+    nav.style.transform = '';
+    scrim.style.opacity = '';
+    navSwipe = null;
+  };
+
+  if (!duration) {
+    nav.style.transform = `translate3d(${targetX}px, 0, 0)`;
+    scrim.style.opacity = open ? '1' : '0';
+    finish();
+    return;
+  }
+
+  if (typeof nav.animate !== 'function') {
+    // 极老浏览器：退回 CSS transition，仍然有跟手和收尾动画。
+    nav.classList.remove('nav-dragging');
+    scrim.classList.remove('nav-dragging');
+    nav.style.transition = `transform ${duration}ms ${easing}`;
+    scrim.style.transition = `opacity ${duration}ms ${easing}`;
+    requestAnimationFrame(() => {
+      nav.style.transform = `translate3d(${targetX}px, 0, 0)`;
+      scrim.style.opacity = open ? '1' : '0';
+    });
+    setTimeout(finish, duration + 40);
+    return;
+  }
+
+  const navAnim = nav.animate(
+    [
+      { transform: `translate3d(${fromX}px, 0, 0)` },
+      { transform: `translate3d(${targetX}px, 0, 0)` },
+    ],
+    { duration, easing, fill: 'both' }
+  );
+  const scrimAnim = scrim.animate(
+    [{ opacity: String(fromOpacity) }, { opacity: open ? '1' : '0' }],
+    { duration, easing: 'cubic-bezier(.4, 0, .2, 1)', fill: 'both' }
+  );
+  state.animations = [navAnim, scrimAnim];
+  // 不用 Promise.allSettled：少数旧版 Safari 没有，且这里任一动画结束 / 被取消
+  // 都应该立即收尾。
+  Promise.all([
+    navAnim.finished.catch(() => {}),
+    scrimAnim.finished.catch(() => {}),
+  ]).then(() => {
+    navAnim.cancel();
+    scrimAnim.cancel();
+    finish();
+  });
+}
+
+function onNavSwipeStart(e) {
+  if (navSwipe || e.touches.length !== 1) return;
+  const target = e.target;
+  if (!navGestureAllowed(target)) return;
+  const touch = e.touches[0];
+  const open = mobileNavOpen();
+  // 打开时只允许从抽屉 / 遮罩上开始，避免页面里的横向手势误关；
+  // 关闭时允许从页面任意非交互区域右滑打开。
+  if (open && !(target.closest && target.closest('#sidenav, #navScrim'))) return;
+  const width = navDrawerWidth();
+  navSwipe = {
+    startX: touch.clientX,
+    startY: touch.clientY,
+    width,
+    open,
+    locked: false,
+    settling: false,
+    x: open ? 0 : -width,
+    progress: open ? 1 : 0,
+    lastX: touch.clientX,
+    lastT: performance.now(),
+    velocity: 0,
+  };
+}
+
+function onNavSwipeMove(e) {
+  if (!navSwipe || navSwipe.settling || e.touches.length !== 1) return;
+  const touch = e.touches[0];
+  const dx = touch.clientX - navSwipe.startX;
+  const dy = touch.clientY - navSwipe.startY;
+  if (!navSwipe.locked) {
+    if (Math.hypot(dx, dy) < NAV_SWIPE_SLOP) return;
+    // 纵向意图优先，保证页面和抽屉都能正常上下滚。
+    // 只有横向明显大于纵向时才锁成抽屉手势，45° 斜滑不会误开。
+    if (Math.abs(dx) < Math.abs(dy) * 1.15) { navSwipe = null; return; }
+    if (navSwipe.open ? dx >= 0 : dx <= 0) { navSwipe = null; return; }
+    navSwipe.locked = true;
+    const nav = $('#sidenav');
+    const scrim = $('#navScrim');
+    nav.classList.add('nav-dragging');
+    scrim.classList.add('nav-dragging');
+    navClickGuardUntil = performance.now() + 420;
+    nav.style.transform = `translate3d(${navSwipe.open ? 0 : -navSwipe.width}px, 0, 0)`;
+    scrim.style.opacity = navSwipe.open ? '1' : '0';
+    if (!navSwipe.open) {
+      // 从关闭状态开始：先把菜单项入场动画压住，松手后再统一播；
+      // 如果中途取消关闭，也不会让已打开的菜单反复重播入场。
+      nav.classList.add('nav-opening');
+      setMobileNav(true);
+    }
+  }
+  const width = navSwipe.width;
+  let x;
+  if (navSwipe.open) {
+    x = dx;
+    if (x < -width) x = -width + (x + width) * 0.14; // 拉过头时加阻尼
+    x = Math.max(-width - 18, x);
+  } else {
+    x = -width + dx;
+    if (x > 0) x = Math.min(18, x * 0.14);
+  }
+  navPaintSwipe(x, width);
+
+  const now = performance.now();
+  const dt = now - navSwipe.lastT;
+  if (dt > 0) {
+    navSwipe.velocity = (touch.clientX - navSwipe.lastX) / dt;
+    navSwipe.lastT = now;
+    navSwipe.lastX = touch.clientX;
+  }
+  if (e.cancelable) e.preventDefault();
+}
+
+function onNavSwipeEnd() {
+  if (!navSwipe || navSwipe.settling) return;
+  if (!navSwipe.locked) { navSwipe = null; return; }
+  if (performance.now() - navSwipe.lastT > 120) navSwipe.velocity = 0;
+  const v = navSwipe.velocity;
+  const open = Math.abs(v) > 0.32 ? v > 0 : navSwipe.progress >= 0.5;
+  settleMobileNav(open, v);
+}
+
+function onNavSwipeCancel() {
+  if (!navSwipe || navSwipe.settling) return;
+  if (!navSwipe.locked) { navSwipe = null; return; }
+  settleMobileNav(navSwipe.open, 0);
+}
+
+window.addEventListener('orientationchange', () => navResetSwipeStyles());
+document.addEventListener('touchstart', onNavSwipeStart, { passive: true });
+document.addEventListener('touchmove', onNavSwipeMove, { passive: false });
+document.addEventListener('touchend', onNavSwipeEnd, { passive: true });
+document.addEventListener('touchcancel', onNavSwipeCancel, { passive: true });
+// 滑动后浏览器仍可能补一个 click（尤其从链接/按钮上开始）；拦掉这一次，
+// 避免侧栏打开后还跳到了下面的页面。
+document.addEventListener('click', (e) => {
+  if (performance.now() < navClickGuardUntil) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 
 /* ---------- 首次设置 ---------- */
 $('#setupForm').addEventListener('submit', async (e) => {
