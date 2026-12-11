@@ -23,7 +23,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261209b">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209b">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261211h">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261212a">
 </head>
 <body class="admin-body">
 
@@ -467,7 +467,11 @@
           </div>
           <div class="geo-layout">
             <div class="card panel geo-map-card">
-              <div id="geoMapBox" role="img" aria-label="各国家/地区访问分布世界地图"></div>
+              <div class="geo-map-viewport" id="geoMapViewport">
+                <div id="geoMapBox" role="img" aria-label="各国家/地区访问分布世界地图，可滚轮缩放、拖动平移、双击复位"></div>
+                <div class="geo-zoom-hint" aria-hidden="true">滚轮缩放 · 拖动平移 · 双击复位</div>
+                <button class="icon-btn small geo-zoom-reset" id="geoZoomReset" type="button" title="复位地图" aria-label="复位地图" hidden><span data-icon="refresh" data-icon-class="sm"></span></button>
+              </div>
               <div class="geo-legend">
                 <span>访问少</span>
                 <div class="geo-legend-bar"></div>
@@ -475,7 +479,7 @@
                 <span class="geo-uncolored"></span><span class="geo-uncolored-label">暂无访问</span>
               </div>
               <div class="geo-tooltip" id="geoTooltip" hidden></div>
-              <div class="geo-attr">地图数据 © <a href="https://simplemaps.com" target="_blank" rel="noopener noreferrer">Simplemaps</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>，集成自 npm 包 @svg-maps/world；国家识别由 ipapi.co 提供（失败退回 ip-api.com），结果缓存在本机数据库。</div>
+              <div class="geo-attr">地图数据 © <a href="https://simplemaps.com" target="_blank" rel="noopener noreferrer">Simplemaps</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>，集成自 npm 包 @svg-maps/world；国家识别由 ipapi.co 提供（失败退回 ip-api.com），结果缓存在本机数据库。国旗 emoji 来自 <a href="https://github.com/twitter/twemoji" target="_blank" rel="noopener noreferrer">Twemoji</a>（CC BY 4.0）。</div>
             </div>
             <aside class="card panel geo-side">
               <h2><span data-icon="chart" data-icon-class="sm"></span>访问最多的国家 / 地区</h2>
@@ -1711,10 +1715,10 @@
 <script src="/static/shared/icons.js?v=20261209b"></script>
 <script src="/static/shared/theme.js?v=20261209b"></script>
 <script src="/static/shared/md.js?v=20261209b"></script>
-<script src="/static/shared/geo-names.js?v=20261209b"></script>
+<script src="/static/shared/geo-names.js?v=20261212a"></script>
 <script src="/static/shared/avatar-frame.js?v=20261209b"></script>
 <script src="/static/shared/turnstile.js?v=20261209b"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261211i"></script>
+<script src="/static/admin/admin.js?v=20261212a"></script>
 </body>
 </html>

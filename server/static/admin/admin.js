@@ -4767,6 +4767,203 @@ const GEO_SHADES = ['#EFE6FD', '#D9C6F5', '#BEA3EA', '#9677D6', '#6D4AAE'];
 const GEO_EMPTY = '#ECE9EE';
 let worldSvgCache = null;
 
+/* 地图缩放：transform 只改视觉，不改布局；缩放范围 1x–6x。 */
+const GEO_MIN_SCALE = 1;
+const GEO_MAX_SCALE = 6;
+const geoView = { scale: 1, x: 0, y: 0 };
+const geoPointers = new Map();
+let geoGesture = null;
+let geoResetTimer = 0;
+
+function geoBoxEl() {
+  return $('#geoMapBox');
+}
+
+function geoViewportEl() {
+  return $('#geoMapViewport');
+}
+
+function geoClampView() {
+  const box = geoBoxEl();
+  if (!box) return;
+  geoView.scale = Math.min(GEO_MAX_SCALE, Math.max(GEO_MIN_SCALE, Number(geoView.scale) || 1));
+  const maxX = Math.max(0, box.clientWidth * (geoView.scale - 1));
+  const maxY = Math.max(0, box.clientHeight * (geoView.scale - 1));
+  geoView.x = Math.min(0, Math.max(-maxX, Number(geoView.x) || 0));
+  geoView.y = Math.min(0, Math.max(-maxY, Number(geoView.y) || 0));
+}
+
+function geoApplyView(animate) {
+  const box = geoBoxEl();
+  const svg = box && box.querySelector('svg');
+  if (!svg) return;
+  geoClampView();
+  const card = $('.geo-map-card');
+  if (card) {
+    clearTimeout(geoResetTimer);
+    if (animate) {
+      card.classList.add('is-resetting');
+      void svg.getBoundingClientRect(); // 先应用 transition，再改 transform
+    } else {
+      card.classList.remove('is-resetting');
+    }
+  }
+  svg.style.transform = `translate(${geoView.x}px, ${geoView.y}px) scale(${geoView.scale})`;
+  const viewport = geoViewportEl();
+  if (viewport) viewport.classList.toggle('is-zoomed', geoView.scale > 1.001);
+  const resetBtn = $('#geoZoomReset');
+  if (resetBtn) resetBtn.hidden = geoView.scale <= 1.001;
+  if (animate && card) {
+    geoResetTimer = setTimeout(() => card.classList.remove('is-resetting'), 320);
+  }
+}
+
+function geoResetView(animate) {
+  geoView.scale = 1;
+  geoView.x = 0;
+  geoView.y = 0;
+  geoGesture = null;
+  geoPointers.clear();
+  const viewport = geoViewportEl();
+  if (viewport) viewport.classList.remove('is-panning');
+  geoApplyView(!!animate);
+}
+
+function geoZoomAt(clientX, clientY, factor) {
+  const box = geoBoxEl();
+  if (!box || !Number.isFinite(factor) || factor <= 0) return;
+  const rect = box.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const oldScale = geoView.scale;
+  const nextScale = Math.min(GEO_MAX_SCALE, Math.max(GEO_MIN_SCALE, oldScale * factor));
+  if (Math.abs(nextScale - oldScale) < 0.0001) return;
+  const px = clientX - rect.left;
+  const py = clientY - rect.top;
+  const ratio = nextScale / oldScale;
+  // 让鼠标指针下的那个点保持不动
+  geoView.x = px - (px - geoView.x) * ratio;
+  geoView.y = py - (py - geoView.y) * ratio;
+  geoView.scale = nextScale;
+  geoApplyView(false);
+}
+
+function geoPointerPair() {
+  const pts = Array.from(geoPointers.values());
+  return pts.length >= 2 ? [pts[0], pts[1]] : null;
+}
+
+function geoStartGesture() {
+  const pair = geoPointerPair();
+  const box = geoBoxEl();
+  if (!box) { geoGesture = null; return; }
+  if (pair) {
+    const rect = box.getBoundingClientRect();
+    const cx = (pair[0].x + pair[1].x) / 2 - rect.left;
+    const cy = (pair[0].y + pair[1].y) / 2 - rect.top;
+    geoGesture = {
+      mode: 'pinch',
+      dist: Math.max(1, Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y)),
+      scale: geoView.scale,
+      x: geoView.x,
+      y: geoView.y,
+      anchorX: cx,
+      anchorY: cy,
+    };
+  } else {
+    const p = Array.from(geoPointers.values())[0];
+    geoGesture = p ? {
+      mode: 'pan',
+      id: p.id,
+      startX: p.x,
+      startY: p.y,
+      baseX: geoView.x,
+      baseY: geoView.y,
+    } : null;
+  }
+}
+
+function geoWheel(ev) {
+  const box = geoBoxEl();
+  if (!box || !box.querySelector('svg')) return;
+  ev.preventDefault();
+  const delta = ev.deltaMode === 1 ? ev.deltaY * 16
+    : ev.deltaMode === 2 ? ev.deltaY * Math.max(1, box.clientHeight)
+    : ev.deltaY;
+  const factor = Math.min(1.8, Math.max(0.55, Math.exp(-delta * 0.0015)));
+  geoZoomAt(ev.clientX, ev.clientY, factor);
+}
+
+function geoPointerDown(ev) {
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+  const box = geoBoxEl();
+  if (!box) return;
+  const tip = $('#geoTooltip');
+  if (tip) tip.hidden = true;
+  geoPointers.set(ev.pointerId, { id: ev.pointerId, x: ev.clientX, y: ev.clientY });
+  try { box.setPointerCapture(ev.pointerId); } catch (e) { /* 旧浏览器没有指针捕获 */ }
+  geoStartGesture();
+  const viewport = geoViewportEl();
+  if (viewport && geoGesture && geoGesture.mode === 'pan') viewport.classList.add('is-panning');
+}
+
+function geoPointerMove(ev) {
+  const p = geoPointers.get(ev.pointerId);
+  if (!p) return;
+  p.x = ev.clientX;
+  p.y = ev.clientY;
+  if (!geoGesture) return;
+  if (geoGesture.mode === 'pinch') {
+    const pair = geoPointerPair();
+    const box = geoBoxEl();
+    if (!pair || !box) return;
+    const rect = box.getBoundingClientRect();
+    const dist = Math.max(1, Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y));
+    const nextScale = Math.min(GEO_MAX_SCALE, Math.max(GEO_MIN_SCALE, geoGesture.scale * (dist / geoGesture.dist)));
+    const cx = (pair[0].x + pair[1].x) / 2 - rect.left;
+    const cy = (pair[0].y + pair[1].y) / 2 - rect.top;
+    const mapX = (geoGesture.anchorX - geoGesture.x) / geoGesture.scale;
+    const mapY = (geoGesture.anchorY - geoGesture.y) / geoGesture.scale;
+    geoView.scale = nextScale;
+    geoView.x = cx - mapX * nextScale;
+    geoView.y = cy - mapY * nextScale;
+    geoApplyView(false);
+  } else if (geoGesture.mode === 'pan' && geoGesture.id === ev.pointerId) {
+    geoView.x = geoGesture.baseX + (p.x - geoGesture.startX);
+    geoView.y = geoGesture.baseY + (p.y - geoGesture.startY);
+    geoApplyView(false);
+  }
+}
+
+function geoPointerEnd(ev) {
+  const box = geoBoxEl();
+  geoPointers.delete(ev.pointerId);
+  if (box) {
+    try { box.releasePointerCapture(ev.pointerId); } catch (e) { /* 已经释放 */ }
+  }
+  if (geoPointers.size) {
+    geoStartGesture();
+  } else {
+    geoGesture = null;
+    const viewport = geoViewportEl();
+    if (viewport) viewport.classList.remove('is-panning');
+  }
+}
+
+function initGeoZoom() {
+  const box = geoBoxEl();
+  if (!box) return;
+  box.addEventListener('wheel', geoWheel, { passive: false });
+  box.addEventListener('pointerdown', geoPointerDown);
+  box.addEventListener('pointermove', geoPointerMove);
+  box.addEventListener('pointerup', geoPointerEnd);
+  box.addEventListener('pointercancel', geoPointerEnd);
+  box.addEventListener('dblclick', () => geoResetView(true));
+  const resetBtn = $('#geoZoomReset');
+  if (resetBtn) resetBtn.addEventListener('click', () => geoResetView(true));
+  window.addEventListener('resize', () => geoApplyView(false));
+}
+initGeoZoom();
+
 function geoBucket(v, max) {
   if (!v || max <= 0) return -1;
   const t = Math.log(v + 1) / Math.log(max + 1);
@@ -4781,7 +4978,10 @@ async function loadGeo(force) {
       if (!res.ok) throw new Error('地图资源加载失败（HTTP ' + res.status + '）');
       worldSvgCache = await res.text();
     }
-    if (force || !box.querySelector('svg')) box.innerHTML = worldSvgCache;
+    if (force || !box.querySelector('svg')) {
+      box.innerHTML = worldSvgCache;
+      geoResetView(false);
+    }
     const d = await api('/api/admin/visits/geo');
     renderGeo(d);
     geoLoaded = true;
