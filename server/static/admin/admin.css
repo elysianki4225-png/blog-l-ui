@@ -2034,3 +2034,19 @@ body.admin-body #profileGenderCustomField .gender-quote {
   border: 1px solid var(--md-outline-variant);
 }
 body.admin-body #profileGenderCustomField .gender-quote::after { display: none; }
+
+/* ============================================================
+   后台 · 手机端侧栏：跟手滑动开合
+   ============================================================ */
+@media (max-width: 1080px) {
+  /* 抽屉自己允许上下滚，但横向手势交给 JS 跟手处理 */
+  .sidenav,
+  .nav-scrim { touch-action: pan-y; }
+  .sidenav.nav-dragging,
+  .nav-scrim.nav-dragging { transition: none !important; }
+  .sidenav.nav-dragging { will-change: transform; }
+  .nav-scrim.nav-dragging { will-change: opacity; }
+  /* 拖动期间不要播放菜单项的入场 stagger，等松手后再播 */
+  .sidenav.nav-opening .nav-item { animation: none !important; }
+  body.nav-open { overscroll-behavior: none; }
+}
