@@ -636,7 +636,9 @@ def build_caddyfile(cfg: SiteConfig) -> str:
 
 # ---------- 应用（root 助手） ----------
 def helper_installed() -> bool:
-    return all(p.exists() for p in HELPER_UNITS[:1])
+    # .path 和 .service 必须同时存在：只装了一半时面板会显示「已安装」，
+    # 点应用却永远没有 root 进程执行，用户只会看到一直“未应用”。
+    return all(p.exists() for p in HELPER_UNITS)
 
 
 def request_apply(requested_by: str = "admin") -> dict:

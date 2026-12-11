@@ -2,6 +2,7 @@
 import json
 import os
 import secrets
+import tempfile
 import threading
 from pathlib import Path
 from typing import Optional
@@ -64,9 +65,11 @@ def load_config() -> dict:
         if os.environ.get(env):
             cfg[key] = os.environ[env]
     try:
-        cfg["app_port"] = int(cfg.get("app_port") or 8080)
+        port = int(cfg.get("app_port") or 8080)
     except (TypeError, ValueError):
-        cfg["app_port"] = 8080
+        port = 8080
+    # 端口 0 / 负数 / 超过 65535 都不能 bind；坏配置回退默认，避免服务直接起不来
+    cfg["app_port"] = port if 1 <= port <= 65535 else 8080
     if os.environ.get("MYBLOG_HTTPS") == "0":
         cfg["https"] = False
     return cfg
@@ -109,14 +112,56 @@ def refresh() -> dict:
     return CONFIG
 
 
+_secret_key_cache: Optional[str] = None
+_secret_key_lock = threading.Lock()
+
+
 def get_secret_key() -> str:
-    """读取/生成实例密钥（用于 ip_tag 等 HMAC），自动持久化，0600 权限。"""
-    if SECRET_FILE.exists():
-        return SECRET_FILE.read_text(encoding="utf-8").strip()
-    key = secrets.token_urlsafe(48)
-    SECRET_FILE.write_text(key, encoding="utf-8")
-    try:
-        os.chmod(SECRET_FILE, 0o600)
-    except OSError:
-        pass
-    return key
+    """读取/生成实例密钥（用于 ip_tag、Turnstile Cookie 签名），0600 权限。
+
+    文件不存在、为空、或上次写了一半（长度太短）时必须重新生成；否则空字符串
+    会变成 HMAC 的密钥，ip_tag 可预测、Turnstile 通过凭据也能被伪造。
+    写入用临时文件 + os.replace，避免断电/强杀留下空文件。
+    """
+    global _secret_key_cache
+    if _secret_key_cache:
+        return _secret_key_cache
+    with _secret_key_lock:
+        if _secret_key_cache:
+            return _secret_key_cache
+        try:
+            current = SECRET_FILE.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            current = ""
+        # 旧版本理论上可能生成长度较短的密钥；只有明显是空/损坏时才更换，
+        # 避免每次重启都把已有的通过 Cookie 和当日 ip_tag 全部作废。
+        if len(current) >= 16:
+            _secret_key_cache = current
+            return current
+
+        key = secrets.token_urlsafe(48)
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".secret_key.", dir=str(DATA_DIR))
+            tmp = Path(tmp_name)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(key)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, SECRET_FILE)
+                try:
+                    os.chmod(SECRET_FILE, 0o600)
+                except OSError:
+                    pass
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except OSError:
+            # 磁盘只读 / 权限异常：本次进程内仍使用同一个随机密钥，至少不要退化成空密钥。
+            pass
+        _secret_key_cache = key
+        return key

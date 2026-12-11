@@ -1,6 +1,7 @@
 """管理后台 API（一）：状态/首次设置/登录/仪表盘/站点与 Telegram 设置/备份到 Telegram"""
 from typing import Optional
 import json
+import os
 import re
 from datetime import timedelta
 
@@ -8,12 +9,20 @@ from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFil
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import ads, archive_sync, common, cors, db, public, security, site_guard, turnstile
-from .config import CONFIG, safe_local_media_path
+from . import ads, archive_sync, common, cors, db, public, security, site_guard, thumbs, turnstile
+from .config import CONFIG, PROXY_CACHE_DIR, safe_local_media_path
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
 APP_VERSION = "1.0.0"
+
+
+def _safe_int(value, default: int = 0) -> int:
+    """把数据库/备份里的数字设置收敛成 int：脏数据不能让整个设置页 500。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 # ---------- 登录限流（内存，进程内即可；上限极小不会泄漏） ----------
 _login_attempts: dict[str, list[float]] = {}
@@ -288,7 +297,7 @@ async def dashboard(request: Request):
         today_row = conn.execute("SELECT visits FROM stats_daily WHERE day = ?", (today.isoformat(),)).fetchone()
     for i in range(13, -1, -1):
         d = (today - timedelta(days=i)).isoformat()
-        days.append({"day": d, "visits": int(chart_map.get(d, 0))})
+        days.append({"day": d, "visits": max(0, _safe_int(chart_map.get(d, 0)))})
     tg = common.get_settings_dict(["tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block", "site_title"])
     return {
         "published": row["published"],
@@ -298,11 +307,11 @@ async def dashboard(request: Request):
         "malicious_recent": row["malicious_recent"],
         "visits_recent": row["visits_recent"],
         "blocked": row["blocked"],
-        "total_visits": int(total["value"]) if total else 0,
-        "today_visits": int(today_row["visits"]) if today_row else 0,
+        "total_visits": max(0, _safe_int(total["value"])) if total else 0,
+        "today_visits": max(0, _safe_int(today_row["visits"])) if today_row else 0,
         "chart": days,
         "telegram_configured": bool(tg["tg_bot_token"] and tg["tg_chat_id"]),
-        "proxy_cache_mb": tg["proxy_cache_mb"] or "64",
+        "proxy_cache_mb": max(0, min(2048, _safe_int(tg["proxy_cache_mb"] or 64, 64))),
         "retention_hours": site_guard.log_retention_hours(),
         "maintenance_enabled": common.get_setting("maintenance_enabled", "0") == "1",
     }
@@ -464,7 +473,7 @@ async def get_settings(request: Request):
         "telegram_configured": bool(s["tg_bot_token"] and s["tg_chat_id"]),
         "telegram_chat_id": s["tg_chat_id"],
         "auto_backup": s["auto_backup"] == "1",
-        "proxy_cache_mb": int(s["proxy_cache_mb"] or 64),
+        "proxy_cache_mb": max(0, min(2048, _safe_int(s["proxy_cache_mb"] or 64, 64))),
         "auto_block": s["auto_block"] == "1",
         "site_title": s["site_title"] or "我的博客",
         "author_name": s["author_name"] or "",
@@ -482,8 +491,8 @@ async def get_settings(request: Request):
         "turnstile_site_key": s["turnstile_site_key"] or "",
         "turnstile_secret_set": bool(s["turnstile_secret"]),
         "turnstile_secret_masked": common.mask_token(s["turnstile_secret"] or ""),
-        "turnstile_login_threshold": int(s["turnstile_login_threshold"] or 3),
-        "turnstile_pass_minutes": int(s["turnstile_pass_minutes"] or 120),
+        "turnstile_login_threshold": max(1, min(20, _safe_int(s["turnstile_login_threshold"] or 3, 3))),
+        "turnstile_pass_minutes": max(5, min(1440, _safe_int(s["turnstile_pass_minutes"] or 120, 120))),
         "risk_scan_block": (s["risk_scan_block"] or "1") == "1",
         "risk_preview_block": s["risk_preview_block"] == "1",
         "tg_backup_at": s["tg_backup_at"] or "",
@@ -935,6 +944,11 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
             conn.execute("DELETE FROM ip_blocks")
             conn.execute("DELETE FROM counters")
             conn.execute("DELETE FROM stats_daily")
+            # 备份里不包含访问明細 / 地理聚合；不全清掉会出现「统计已恢复、
+            # 访客明细还是旧站」的错乱。visit_geo 只是 IP→国家的缓存，也一起清。
+            conn.execute("DELETE FROM visit_log")
+            conn.execute("DELETE FROM visit_geo")
+            conn.execute("DELETE FROM geo_daily")
             for p in posts:
                 post_status = "published" if val(p, "status") == "published" else "draft"
                 pinned_at = val(p, "pinned_at") if post_status == "published" else None
@@ -1039,22 +1053,47 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                 conn.execute("INSERT OR REPLACE INTO stats_daily(day, visits) VALUES (?, ?)",
                              (day, int(val(d, "visits", 0) or 0)))
             restored_keys = 0
+            restored_names: set[str] = set()
             for key, value in settings.items():
                 if key in IMPORT_PROTECTED or not isinstance(key, str) or not key:
+                    continue
+                # 备份文件是上传的：已知站点设置必须走和后台保存相同的清洗逻辑，
+                # 否则 proxy_cache_mb="abc" 之类会让「设置」页 500，甚至把
+                # author_frame_css 之类的字段塞进未清洗的内容。
+                try:
+                    if key in SETTINGS_EXPORT_KEYS:
+                        cleaned = _sanitize_setting(key, value)
+                    else:
+                        cleaned = str(value)[:4000]
+                except (ValueError, HTTPException):
                     continue
                 conn.execute(
                     "INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                    (key, str(value)[:4000], security.iso_now()),
+                    (key, cleaned, security.iso_now()),
                 )
                 restored_keys += 1
+                restored_names.add(key)
             conn.commit()
         except Exception as e:
             conn.rollback()
             raise HTTPException(status_code=400, detail=f"导入失败，已回滚（快照：{snapshot}）：{e}") from e
     security.invalidate_blocklist()
+    # 旧媒体 id 在新备份里可能对应另一张图 / 另一段视频；{id}_parts 缓存和缩略图
+    # 都按 id 命名，不清理会继续把旧文件当新文件返回。这里只清缓存，不动 localmedia。
+    for directory in (PROXY_CACHE_DIR, thumbs.THUMB_DIR):
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_file():
+                        try:
+                            os.unlink(entry.path)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
     # 整站备份里的设置是直接写库的，绕过 put_settings；相关进程内缓存要一起失效
-    changed_keys = {k for k in settings if isinstance(k, str)} - IMPORT_PROTECTED
+    changed_keys = restored_names - IMPORT_PROTECTED
     if changed_keys & {"antiscrape_enabled", "maintenance_enabled", "maintenance_message"}:
         site_guard.invalidate_cache()
     if any(k.startswith("turnstile_") or k in ("risk_scan_block", "risk_preview_block") for k in changed_keys):
@@ -1124,11 +1163,16 @@ def _sanitize_setting(key: str, value) -> str:
         raise ValueError("类型不支持")
     if key in ("ads_home", "ads_post"):
         raw = raw[:20000]
+        if not raw:
+            return ""  # 空字符串就是“没有广告”，不能丢给 json.loads 后整条跳过
         try:
             items = ads.clean_items(json.loads(raw), require_media=False)
         except (ValueError, TypeError):
             raise ValueError("广告数据格式不对") from None
         return ads.serialize(items)
+    if key in ("ads_slot_top", "ads_slot_post", "ads_script"):
+        # 后台保存这几个广告代码允许 8000 字符；恢复备份不能悄悄截成 4000。
+        return raw[:8000]
     if key == "ads_rotate_seconds":
         return str(ads.rotate_seconds(raw))
     if key == "archive_interval_hours":

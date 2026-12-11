@@ -19,7 +19,21 @@ set -uo pipefail
 VERSION="1.2.0"
 MYBLOG_HOME="${MYBLOG_HOME:-/opt/myblog}"
 export MYBLOG_HOME   # 让子脚本（uninstall.sh / reset_admin_password.py）看到同一个目录
-APP_PORT="${MYBLOG_PORT:-8080}"
+
+# install.sh 可能用 MYBLOG_PORT 装了非 8080 的端口，并把实际值写进 config.json。
+# 这里优先读 config.json，避免状态页 / 重启后的健康检查连错端口，误报“未响应”。
+cfg_app_port() {
+  python3 - "$MYBLOG_HOME/config.json" <<'PY' 2>/dev/null || printf '8080\n'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        port = int(json.load(fh).get("app_port") or 8080)
+    print(port if 1 <= port <= 65535 else 8080)
+except Exception:
+    print(8080)
+PY
+}
+APP_PORT="${MYBLOG_PORT:-$(cfg_app_port)}"
 L_UI_BIN_DIR="${L_UI_BIN_DIR:-/usr/local/bin}"
 RAW_INSTALL_URL="${MYBLOG_RAW_URL:-https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh}"
 
@@ -314,7 +328,9 @@ cmd_factory_reset() { # 恢复默认 root/12345678（公开默认值，仅用于
     ui_read ans '  请输入 RESET 确认（其他任意键取消）: ' || ans=""
     [ "$ans" = "RESET" ] || { echo "已取消"; return 0; }
   fi
-  run_script "$MYBLOG_HOME/scripts/reset_admin_password.py" --factory-reset
+  if ! run_script "$MYBLOG_HOME/scripts/reset_admin_password.py" --factory-reset; then
+    die "恢复默认账号失败，请查看上面的错误信息"
+  fi
   local blog_host admin_host; read -r blog_host admin_host <<< "$(cfg_hosts)"
   echo
   [ -n "$admin_host" ] && echo "  现在可以用 root / 12345678 登录：https://$admin_host/"
@@ -353,7 +369,9 @@ cmd_purge_reinstall() { # 彻底重装：清空数据
   warn "建议先备份：cp -a $MYBLOG_HOME/data ${MYBLOG_HOME}.data.bak"
   ui_read ans '请输入 PURGE 确认彻底重装（其他任意键取消）: ' || ans=""
   [ "$ans" = "PURGE" ] || { echo "已取消"; return 0; }
-  run_script "$MYBLOG_HOME/scripts/uninstall.sh" --purge --yes
+  if ! run_script "$MYBLOG_HOME/scripts/uninstall.sh" --purge --yes; then
+    die "卸载失败，已停止重装（请查看上面的错误信息）；数据未被删除。"
+  fi
   local target
   if ! target="$(reinstall_target)"; then die "已卸载，但获取 install.sh 失败。请手动重新安装。"; fi
   bash "$target"

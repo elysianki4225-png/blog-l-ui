@@ -98,8 +98,10 @@ async def test_proxy(payload: TestProxyPayload, request: Request):
                 "detail": f"通过代理 {mask_proxy_url(override)} 连接 Telegram 失败：{e}。"
                           "请检查代理地址/端口/账号密码，或代理是否在运行。",
                 "proxy": mask_proxy_url(override)}
-    except Exception as e:  # ImportError(socksio) 等
-        return {"ok": False, "detail": f"代理连接失败：{e}", "proxy": mask_proxy_url(override)}
+    except Exception as e:  # ImportError(socksio) / httpx 连接错误等
+        # 异常文本里可能夹带带密码的代理 URL，回显前统一打码
+        return {"ok": False, "detail": f"代理连接失败：{mask_proxy_url(str(e))}",
+                "proxy": mask_proxy_url(override)}
     return {"ok": True, "bot_username": me.get("username", ""), "bot_name": me.get("first_name", ""),
             "proxy": mask_proxy_url(override)}
 
@@ -108,11 +110,13 @@ async def test_proxy(payload: TestProxyPayload, request: Request):
 async def use_xray(request: Request):
     """一键把 Telegram 代理指向本机 Xray 的 SOCKS 入站。"""
     common.require_cap(request, "network")
-    st = xray.status()
+    st = await _xray_call(xray.status)
     if not st["installed"]:
         raise HTTPException(status_code=400, detail="还没有安装 Xray")
     if not st.get("node"):
         raise HTTPException(status_code=400, detail="还没有导入节点")
+    if not st["running"]:
+        raise HTTPException(status_code=400, detail="Xray 还没有运行，请先点「启动」再一键使用")
     url = f"socks5h://127.0.0.1:{st['socks_port']}"
     common.set_setting("tg_proxy_url", url)
     return {"ok": True, "proxy_masked": url, "running": st["running"]}
@@ -217,10 +221,18 @@ async def xray_uninstall(payload: XrayConfirmPayload, request: Request):
     common.require_cap(request, "network")
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="卸载前请确认：会停止代理并删除 data/xray/ 下的程序与配置")
-    # 先把 Telegram 指向本机 Xray 的代理清掉，避免卸载后连不上 TG
+    # 先把 Telegram 指向本机 Xray 的代理清掉，避免卸载后连不上 TG。
+    # 只清 Xray 实际使用的入站端口：不能因为地址以 127.0.0.1 开头，就误删
+    # 用户自己另一个本机代理（例如 127.0.0.1:8080）。
     s = common.get_settings_dict(["tg_proxy_url"])
     cur = (s["tg_proxy_url"] or "").strip()
-    if cur.startswith(("socks5h://127.0.0.1:", "socks5://127.0.0.1:", "http://127.0.0.1:")):
+    st = await _xray_call(xray.status)
+    xray_proxies = {
+        f"socks5h://127.0.0.1:{st['socks_port']}",
+        f"socks5://127.0.0.1:{st['socks_port']}",
+        f"http://127.0.0.1:{st['http_port']}",
+    }
+    if cur in xray_proxies:
         common.set_setting("tg_proxy_url", "")
     common.set_setting("xray_autostart", "0")
     return await _xray_call(xray.uninstall)

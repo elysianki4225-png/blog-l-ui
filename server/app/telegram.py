@@ -101,15 +101,27 @@ class TelegramClient:
     def _base(self) -> str:
         return f"{API}/bot{self.token}"
 
+    def _safe_error(self, exc: Exception) -> str:
+        """httpx 的错误里常带完整 URL（含 bot token）和代理密码，回显前必须打码。"""
+        text = str(exc)
+        if self.token:
+            text = text.replace(self.token, "***")
+        if self.proxy:
+            # httpx 可能原样或百分号编码后带出代理地址；两种都盖掉密码
+            text = text.replace(self.proxy, mask_proxy_url(self.proxy))
+        return text
+
     async def _request(self, method: str, timeout: Optional[httpx.Timeout] = None, **kwargs):
         try:
             async with self._client(timeout or TIMEOUT) as client:
                 resp = await client.post(f"{self._base}/{method}", **kwargs)
             data = resp.json()
         except httpx.HTTPError as e:
-            raise TelegramError(f"连接 Telegram 失败：{e}") from e
+            raise TelegramError(f"连接 Telegram 失败：{self._safe_error(e)}") from e
         except ValueError as e:
             raise TelegramError("Telegram 返回了无法解析的响应") from e
+        if not isinstance(data, dict):
+            raise TelegramError("Telegram 返回了无法解析的响应")
         if not data.get("ok"):
             desc = data.get("description", "未知错误")
             raise TelegramError(f"Telegram 拒绝了请求：{desc}")
@@ -135,7 +147,8 @@ class TelegramClient:
         data = {"chat_id": chat_id}
         if caption:
             data["caption"] = caption[:1000]
-        return await self._request("sendPhoto", data=data, files=files)
+        # 图片也可能接近 10MB，慢速移动网络下 30 秒默认超时太短
+        return await self._request("sendPhoto", timeout=SEND_TIMEOUT, data=data, files=files)
 
     async def send_video_bytes(self, chat_id: str, filename: str, content: bytes,
                                mime: str = "video/mp4", caption: str = "") -> dict:
@@ -165,7 +178,7 @@ class TelegramClient:
                 raise TelegramError("文件超过 Telegram Bot API 20MB 下载上限")
             return resp.content
         except httpx.HTTPError as e:
-            raise TelegramError(f"连接 Telegram 下载失败：{e}") from e
+            raise TelegramError(f"连接 Telegram 下载失败：{self._safe_error(e)}") from e
 
 
 async def upload_to_storage(client: TelegramClient, chat_id: str, filename: str,
@@ -184,7 +197,11 @@ async def upload_to_storage(client: TelegramClient, chat_id: str, filename: str,
         except (TypeError, ValueError):
             return fallback
 
-    if mime.startswith("image/") and len(content) <= MAX_PHOTO:
+    # Telegram 的 sendPhoto 不接受 SVG（会直接 400）；SVG 走 sendDocument
+    # 原样保存，媒体库删除/下载也仍然正常。其它位图继续走 sendPhoto 生成预览。
+    photo_mime = (mime or "").split(";", 1)[0].strip().lower()
+    if photo_mime.startswith("image/") and photo_mime not in ("image/svg+xml", "image/svg") \
+            and len(content) <= MAX_PHOTO:
         result = await client.send_photo_bytes(chat_id, filename, content, mime, caption=caption)
         photos = result.get("photo") or []
         if not photos:

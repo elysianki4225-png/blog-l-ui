@@ -40,6 +40,7 @@ LOGFILE = ROOT / "xray.log"
 DEFAULT_SOCKS_PORT = 10808
 DEFAULT_HTTP_PORT = 10809
 _MAX_DOWNLOAD = 120 * 1024 * 1024
+_MAX_EXTRACT = 300 * 1024 * 1024
 
 _ARCH = {
     "x86_64": "64",
@@ -188,6 +189,14 @@ def _log_tail(lines: int = 12) -> str:
         return ""
 
 
+def _safe_port(value, default: int) -> int:
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return default
+    return port if 1 <= port <= 65535 else default
+
+
 def status() -> dict:
     node = _read_node()
     pid = _read_pid()
@@ -210,8 +219,8 @@ def status() -> dict:
             "transport": node.get("transport", ""),
             "security": node.get("security", ""),
         } if node else None,
-        "socks_port": int(node.get("socks_port") or DEFAULT_SOCKS_PORT),
-        "http_port": int(node.get("http_port") or DEFAULT_HTTP_PORT),
+        "socks_port": _safe_port(node.get("socks_port"), DEFAULT_SOCKS_PORT),
+        "http_port": _safe_port(node.get("http_port"), DEFAULT_HTTP_PORT),
         "started_at": node.get("started_at", "") if pid else "",
         "log": _log_tail(8),
     }
@@ -250,6 +259,10 @@ async def install(url: str = "") -> dict:
                 async with client.stream("GET", target) as resp:
                     if resp.status_code != 200:
                         raise XrayError(f"下载失败（HTTP {resp.status_code}），可以换个下载地址或稍后重试")
+                    if str(resp.url.scheme).lower() != "https":
+                        # httpx 默认跟随重定向；镜像如果 302 到 http，安装包就会在
+                        # 明文里被替换。这里只接受最终地址仍是 https 的下载。
+                        raise XrayError("下载地址重定向到了非 https 链接，已中止")
                     with tmp.open("wb") as out:
                         async for chunk in resp.aiter_bytes(256 * 1024):
                             size += len(chunk)
@@ -264,10 +277,21 @@ async def install(url: str = "") -> dict:
                     if "xray" not in names:
                         raise XrayError("压缩包里没有 xray 可执行文件，请确认下载地址是 Xray-linux-*.zip")
                     stage.mkdir(parents=True, exist_ok=True)
+                    # 只解压白名单文件还不够：恶意镜像可以把 geoip.dat 压成
+                    # 几个 GB 的「压缩炸弹」，把 VPS 磁盘直接写满。这里限制
+                    # 解压后的总大小，超过就按无效安装包处理。
+                    extracted = 0
                     for name in ("xray", "geoip.dat", "geosite.dat", "LICENSE", "README.md"):
                         if name in names:
                             with zf.open(name) as src, (stage / name).open("wb") as dst:
-                                shutil.copyfileobj(src, dst)
+                                while True:
+                                    chunk = src.read(1024 * 1024)
+                                    if not chunk:
+                                        break
+                                    extracted += len(chunk)
+                                    if extracted > _MAX_EXTRACT:
+                                        raise XrayError("安装包解压后超过 300MB，已中止（请检查下载地址）")
+                                    dst.write(chunk)
             except zipfile.BadZipFile as e:
                 raise XrayError("下载到的不是有效的 zip 包") from e
             if not (stage / "xray").is_file():
@@ -867,8 +891,8 @@ def start() -> dict:
     if pid:
         return {"ok": True, "running": True, "pid": pid, "already": True}
     node = _read_node()
-    socks_port = int(node.get("socks_port") or DEFAULT_SOCKS_PORT)
-    http_port = int(node.get("http_port") or DEFAULT_HTTP_PORT)
+    socks_port = _safe_port(node.get("socks_port"), DEFAULT_SOCKS_PORT)
+    http_port = _safe_port(node.get("http_port"), DEFAULT_HTTP_PORT)
     for p, label in ((socks_port, "SOCKS"), (http_port, "HTTP")):
         if not _port_free(p):
             raise XrayError(f"{label} 端口 {p} 已被占用，请在面板里换一个端口后重新导入节点")
@@ -912,7 +936,7 @@ async def test(port: Optional[int] = None, scheme: str = "socks5h", timeout: flo
     if not installed():
         raise XrayError("还没有安装 Xray")
     node = _read_node()
-    socks_port = int(port or node.get("socks_port") or DEFAULT_SOCKS_PORT)
+    socks_port = _safe_port(port or node.get("socks_port"), DEFAULT_SOCKS_PORT)
     proxy = f"{scheme}://127.0.0.1:{socks_port}"
     began = time.time()
     try:
