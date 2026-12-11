@@ -437,7 +437,7 @@ function activatePage(name) {
   if (subEl) subEl.textContent = subtitle;
   closeMobileNav();
   if (page === 'dashboard') loadDashboard();
-  if (page === 'media') loadMedia(1);
+  if (page === 'media') loadMedia(mediaState.page || 1);
   if (page === 'ip') { loadVisits(1); loadBlocks(); }
   if (page === 'accounts') loadAccounts();
   if (page === 'settings') {
@@ -976,7 +976,7 @@ function renderPostsTable(items) {
   }
   tbody.innerHTML = items.map(p => `
     <tr data-id="${p.id}">
-      <td data-label="标题"><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div>${(p.tags && p.tags.length) ? `<div class="post-tag-row">${p.tags.slice(0, 3).map((t) => `<span class="post-tag">#${esc(t)}</span>`).join('')}${p.tags.length > 3 ? `<span class="post-tag">+${p.tags.length - 3}</span>` : ''}</div>` : ''}</div></div></td>
+      <td data-label="标题"><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}?thumb=1" alt="" loading="lazy" decoding="async">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div>${(p.tags && p.tags.length) ? `<div class="post-tag-row">${p.tags.slice(0, 3).map((t) => `<span class="post-tag">#${esc(t)}</span>`).join('')}${p.tags.length > 3 ? `<span class="post-tag">+${p.tags.length - 3}</span>` : ''}</div>` : ''}</div></div></td>
       <td data-label="状态">${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
       <td data-label="阅读">${fmtNum(p.view_count)}</td>
       <td data-label="更新时间">${esc(fmtDateTime(p.updated_at))}</td>
@@ -1304,14 +1304,14 @@ async function openCoverPicker(onPick, opts) {
   dlg.hidden = false;
   grid.innerHTML = '<div class="picker-empty">正在加载媒体库…</div>';
   try {
-    const r = await api('/api/admin/media?per_page=48');
-    const imgs = (r.items || []).filter((m) => /^image\//.test(m.mime || ''));
+    const r = await api('/api/admin/media?per_page=60&images=1');
+    const imgs = (r.items || []).filter((m) => mediaIsImage(m));
     if (!imgs.length) {
       grid.innerHTML = '<div class="picker-empty">媒体库里还没有图片，点右上角「上传新图」。</div>';
       return;
     }
     grid.innerHTML = imgs.map((m) =>
-      `<button type="button" class="picker-item" data-media-id="${m.id}" title="${esc(m.filename)}"><img src="${esc(m.url)}" alt="" loading="lazy"></button>`
+      `<button type="button" class="picker-item" data-media-id="${m.id}" title="${esc(m.filename)}"><img src="${esc(mediaThumbSrc(m))}" alt="" loading="lazy" decoding="async" width="240" height="160"></button>`
     ).join('');
   } catch (e) {
     grid.innerHTML = `<div class="picker-empty">${esc(e.message)}</div>`;
@@ -1758,23 +1758,62 @@ function insertAtCursor(textarea, text) {
 }
 
 /* ---------- 媒体库 ---------- */
-const mediaState = { page: 1 };
+const mediaState = { page: 1, pages: 1, q: '', req: 0 };
+const mediaSearchInput = $('#mediaSearch');
+
+function mediaThumbSrc(m) {
+  if (!m) return '';
+  if (m.thumb_url) return m.thumb_url;
+  return m.url ? `${m.url}?thumb=1` : '';
+}
+function mediaIsImage(m) {
+  const mime = String((m && m.mime) || '');
+  // /media/ 对 SVG 强制附件下载，<img> 加载不了；显示成普通文件图标
+  return /^image\//i.test(mime) && !/svg/i.test(mime);
+}
+
 async function loadMedia(page) {
-  mediaState.page = page || 1;
+  const target = Math.max(1, Number(page) || 1);
+  mediaState.page = target;
+  const seq = ++mediaState.req;
+  const grid = $('#mediaGrid');
+  if (!grid) return;
+  grid.setAttribute('aria-busy', 'true');
   try {
-    const d = await api(`/api/admin/media?page=${mediaState.page}&per_page=60`);
-    $('#mediaCountChip').textContent = `共 ${fmtNum(d.total)} 个文件`;
-    $('#mediaPageInfo').textContent = d.total > 60 ? `第 ${d.page} 页` : '';
-    const grid = $('#mediaGrid');
+    const q = mediaState.q;
+    const d = await api(`/api/admin/media?page=${target}&per_page=60&q=${encodeURIComponent(q)}`);
+    if (seq !== mediaState.req) return;
+    const pages = Math.max(1, Number(d.pages) || Math.ceil((d.total || 0) / 60) || 1);
+    mediaState.pages = pages;
+    // 删掉当前页最后一张，或导入/搜索后页数变少：自动退到还有内容的页
+    if (!d.items.length && target > 1) {
+      loadMedia(Math.max(1, Math.min(target - 1, pages)));
+      return;
+    }
+    $('#mediaCountChip').textContent = q
+      ? `找到 ${fmtNum(d.total)} 个文件`
+      : `共 ${fmtNum(d.total)} 个文件`;
+    const pager = $('#mediaPager');
+    if (pager) {
+      pager.hidden = pages <= 1;
+      const info = $('#mediaPageInfo');
+      if (info) info.textContent = `第 ${target} / ${pages} 页`;
+      const prev = $('#mediaPrevBtn');
+      const next = $('#mediaNextBtn');
+      if (prev) prev.disabled = target <= 1;
+      if (next) next.disabled = target >= pages;
+    }
     if (!d.items.length) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>媒体库是空的</h3><p>上传的图片、视频与文件会出现在这里</p></div>`;
+      grid.innerHTML = q
+        ? `<div class="empty-state" style="grid-column:1/-1">${icon('search', 'lg')}<h3>没有找到匹配文件</h3><p>换个文件名关键字试试</p></div>`
+        : `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>媒体库是空的</h3><p>上传的图片、视频与文件会出现在这里</p></div>`;
       return;
     }
     grid.innerHTML = d.items.map(m => {
-      const isImage = (m.mime || '').startsWith('image/');
+      const isImage = mediaIsImage(m);
       const isAudio = (m.mime || '').startsWith('audio/');
       const thumb = isImage
-        ? `<img class="media-thumb-img" src="${esc(m.url)}" alt="${esc(m.filename)}" loading="lazy" style="width:100%;height:120px;object-fit:cover">`
+        ? `<img class="media-thumb-img" src="${esc(mediaThumbSrc(m))}" alt="${esc(m.filename)}" loading="lazy" decoding="async" width="480" height="360" style="width:100%;height:120px;object-fit:cover">`
         : `<div class="media-thumb">${icon(isAudio ? 'music' : (m.mime || '').startsWith('video/') ? 'eye' : 'fileText', 'lg')}</div>`;
       return `<div class="card media-item" data-id="${m.id}">
         ${thumb}
@@ -1784,8 +1823,26 @@ async function loadMedia(page) {
         </div>
       </div>`;
     }).join('');
-  } catch (e) { snack(e.message); }
+  } catch (e) {
+    if (seq === mediaState.req) snack(e.message);
+  } finally {
+    if (seq === mediaState.req) grid.removeAttribute('aria-busy');
+  }
 }
+
+if (mediaSearchInput) {
+  let searchTimer = 0;
+  mediaSearchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      mediaState.q = mediaSearchInput.value.trim();
+      loadMedia(1);
+    }, 220);
+  });
+}
+$('#mediaPrevBtn')?.addEventListener('click', () => loadMedia(mediaState.page - 1));
+$('#mediaNextBtn')?.addEventListener('click', () => loadMedia(mediaState.page + 1));
+
 $('#mediaUploadBtn').addEventListener('click', () => $('#mediaFileInput').click());
 $('#mediaFileInput').addEventListener('change', async (e) => {
   const files = Array.from(e.target.files || []);
@@ -1801,6 +1858,8 @@ $('#mediaFileInput').addEventListener('change', async (e) => {
     } catch (err) { snack(`${file.name}：${err.message}`); }
   }
   e.target.value = '';
+  if (mediaSearchInput) mediaSearchInput.value = '';
+  mediaState.q = '';
   loadMedia(1);
 });
 $('#mediaGrid').addEventListener('click', async (e) => {
@@ -1810,8 +1869,12 @@ $('#mediaGrid').addEventListener('click', async (e) => {
   const id = card.dataset.id;
   const ok = await confirmDialog({ title: '删除媒体', bodyHTML: '仅删除索引（Telegram 上已发送的文件仍保留在你的存储会话中）。确定？', confirmLabel: '删除', danger: true });
   if (!ok) return;
-  try { await api(`/api/admin/media/${id}`, { method: 'DELETE' }); snack('已删除'); loadMedia(mediaState.page); }
-  catch (err) { snack(err.message); }
+  try {
+    await api(`/api/admin/media/${id}`, { method: 'DELETE' });
+    snack('已删除');
+    const left = $('#mediaGrid').querySelectorAll('.media-item').length;
+    loadMedia(left <= 1 && mediaState.page > 1 ? mediaState.page - 1 : mediaState.page);
+  } catch (err) { snack(err.message); }
 });
 
 /* ---------- 访问与 IP ---------- */
@@ -3118,6 +3181,7 @@ function normalizeAd(raw) {
     text: String(it.text || ''),
     link: String(it.link || ''),
     alt: String(it.alt || ''),
+    missing: !!it.missing,
   };
 }
 
@@ -3127,9 +3191,10 @@ function adListEl(slot) {
 
 function adItemHTML(item, index, total, slot) {
   const isImage = item.kind === 'image';
-  const thumb = item.media_id
-    ? `<img src="/media/${Number(item.media_id)}" alt="" loading="lazy">`
-    : '<span>还没选图</span>';
+  const missing = isImage && !!item.missing;
+  const thumb = item.media_id && !missing
+    ? `<img src="/media/${Number(item.media_id)}?thumb=1" alt="" loading="lazy" decoding="async">`
+    : `<span>${missing ? '图片失效' : '还没选图'}</span>`;
   return `<div class="listing-item" data-listing-slot="${slot}" data-listing-index="${index}">
     <div class="listing-item-head">
       <span class="chip outline">${isImage ? '图片' : '文字'}</span>
@@ -3143,6 +3208,7 @@ function adItemHTML(item, index, total, slot) {
     <div class="listing-item-body${isImage ? '' : ' text-only'}">
       ${isImage ? `<div class="listing-thumb-col">
         <div class="listing-thumb${item.media_id ? '' : ' empty'}">${thumb}</div>
+        ${missing ? '<span class="listing-missing">图片已失效（被删除或格式不支持），请重新选择</span>' : ''}
         <button class="btn btn-outlined btn-sm" type="button" data-listing-pick>${item.media_id ? '更换图片' : '选择图片'}</button>
       </div>` : ''}
       <div class="listing-fields">
@@ -3192,7 +3258,7 @@ function wireAdList(slot) {
     }
     if (e.target.closest('[data-listing-pick]')) {
       openCoverPicker((mediaId) => {
-        if (mediaId) { item.media_id = mediaId; renderAdsEditor(); }
+        if (mediaId) { item.media_id = mediaId; item.missing = false; renderAdsEditor(); }
       }, { title: '选择广告图片' });
     }
   });
@@ -3241,6 +3307,10 @@ function collectAds(slot, label) {
       if (!item.media_id) {
         // 不要静默跳过：保存成功但前台没有这条广告，最容易让人以为“设置没生效”
         snack(`${label}有一条图片广告还没选图，先选图或删掉这条`);
+        return null;
+      }
+      if (item.missing) {
+        snack(`${label}有一条广告的图片已失效（被删除或格式不支持），先重新选图或删掉这条`);
         return null;
       }
       out.push({

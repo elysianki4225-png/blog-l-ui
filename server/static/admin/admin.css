@@ -120,8 +120,15 @@
 .editor-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
 
 /* —— 媒体库 —— */
-.media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-.media-item { display: flex; flex-direction: column; overflow: hidden; position: relative; animation: admin-media-in 240ms var(--ease) backwards; }
+.media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; align-items: start; }
+.media-item {
+  display: flex; flex-direction: column; overflow: hidden; position: relative;
+  animation: admin-media-in 240ms var(--ease) backwards;
+  /* 上百个卡片时，屏幕外的卡片不参与布局/绘制；打开媒体库不再一次性卡住主线程 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 196px;
+}
+.media-item .media-thumb-img { background: var(--md-surface-container-high); }
 .media-grid .media-item:nth-child(2) { animation-delay: 30ms; }
 .media-grid .media-item:nth-child(3) { animation-delay: 60ms; }
 .media-grid .media-item:nth-child(4) { animation-delay: 90ms; }
@@ -2314,4 +2321,24 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
   .sandwich-face .eye,
   .sandwich-flag,
   .sandwich-stage.chomp .sandwich-crumb { animation: none !important; }
+}
+
+
+/* —— 媒体库：搜索与分页 —— */
+.admin-page[data-page="media"] .search-inline { flex: 0 1 300px; }
+#mediaPager[hidden] { display: none; }
+#mediaPager .btn { gap: 4px; }
+#mediaPager .btn[disabled] { opacity: .38; pointer-events: none; }
+#mediaGrid[aria-busy="true"] { opacity: .62; transition: opacity .15s ease; }
+@media (max-width: 640px) {
+  .admin-page[data-page="media"] .search-inline { flex-basis: 100%; min-width: 0; }
+}
+
+/* 广告卡片：图片已从媒体库删除时直接提示，避免“后台有两条、前台只有一条” */
+.listing-missing {
+  display: block;
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--md-error, #b3261e);
 }

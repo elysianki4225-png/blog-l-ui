@@ -401,6 +401,39 @@ class SettingsPayload(BaseModel):
     verify: bool = True  # 校验 token 是否可连接；失败时前端可带 verify=false 强制保存
 
 
+def _mark_missing_ad_images(items: list) -> None:
+    """后台编辑时标出“图片已从媒体库删除”的卡片，避免用户以为广告没生效。"""
+    ids = []
+    for item in items:
+        if isinstance(item, dict) and item.get("kind") == "image":
+            try:
+                mid = int(item.get("media_id") or 0)
+            except (TypeError, ValueError):
+                mid = 0
+            if mid:
+                ids.append(mid)
+    if not ids:
+        return
+    good = set()
+    with db.connect() as conn:
+        placeholders = ",".join("?" * len(set(ids)))
+        for row in conn.execute(
+            f"SELECT id FROM media WHERE id IN ({placeholders}) "
+            "AND mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'",
+            tuple(set(ids)),
+        ).fetchall():
+            good.add(int(row["id"]))
+    for item in items:
+        if not isinstance(item, dict) or item.get("kind") != "image":
+            continue
+        try:
+            mid = int(item.get("media_id") or 0)
+        except (TypeError, ValueError):
+            mid = 0
+        if mid and mid not in good:
+            item["missing"] = True
+
+
 @router.get("/settings")
 async def get_settings(request: Request):
     common.require_cap(request, "settings")
@@ -422,6 +455,10 @@ async def get_settings(request: Request):
         "log_retention_hours", "maintenance_enabled", "maintenance_message",
         "cors_enabled", "cors_mode", "cors_origins",
     ])
+    home_ads = ads.load_stored(s["ads_home"])
+    post_ads = ads.load_stored(s["ads_post"])
+    _mark_missing_ad_images(home_ads)
+    _mark_missing_ad_images(post_ads)
     return {
         "telegram_bot_token_masked": common.mask_token(s["tg_bot_token"]),
         "telegram_configured": bool(s["tg_bot_token"] and s["tg_chat_id"]),
@@ -461,8 +498,8 @@ async def get_settings(request: Request):
         "ads_slot_top": s["ads_slot_top"] or "",
         "ads_slot_post": s["ads_slot_post"] or "",
         "ads_script": s["ads_script"] or "",
-        "ads_home": ads.load_stored(s["ads_home"]),
-        "ads_post": ads.load_stored(s["ads_post"]),
+        "ads_home": home_ads,
+        "ads_post": post_ads,
         "ads_rotate_seconds": ads.rotate_seconds(s["ads_rotate_seconds"] or ads.DEFAULT_ROTATE),
         "adblock_block": s["adblock_block"] == "1",
         "antiscrape_enabled": (s["antiscrape_enabled"] or "1") == "1",
@@ -625,7 +662,7 @@ async def put_settings(payload: SettingsPayload, request: Request):
     with db.connect() as conn:
         def _ad_image_ok(media_id: int) -> bool:
             row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
-            return bool(row and str(row["mime"] or "").startswith("image/"))
+            return bool(row and ads.image_mime_ok(row["mime"]))
 
         for field, key, label in (
             ("ads_home", "ads_home", "首页广告"),

@@ -23,7 +23,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261209b">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209b">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261209b">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261211d">
 </head>
 <body class="admin-body">
 
@@ -333,13 +333,21 @@
       <section class="admin-page" data-page="media" aria-label="媒体库">
         <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>媒体可存到 <b>Telegram</b>（不占 VPS 磁盘）或<b>服务器磁盘</b>，可在「设置 → 媒体存储位置」里选择；也支持已有数据一键互相迁移。未绑定 TG 时媒体保存在服务器磁盘。访客访问时由本站 VPS 中转，绝不暴露 t.me 链接。超过 20MB 的文件必须绑定 TG（切分分片上传），或在设置里改选“始终用服务器磁盘”。 <button class="link-btn" id="mediaManageStorageBtn" type="button">前往设置 →</button></span></div>
         <div class="toolbar">
+          <div class="search-inline">
+            <span data-icon="search" style="color:var(--md-on-surface-variant);display:grid;place-items:center"></span>
+            <input type="search" id="mediaSearch" placeholder="搜索文件名…" aria-label="搜索媒体文件名" autocomplete="off" spellcheck="false">
+          </div>
           <span class="chip" id="mediaCountChip">共 0 个文件</span>
           <div class="spacer"></div>
           <button class="btn btn-filled" id="mediaUploadBtn" data-needs-cap="content"><span data-icon="upload"></span>上传媒体</button>
           <input type="file" id="mediaFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden multiple>
         </div>
         <div class="media-grid" id="mediaGrid"></div>
-        <div class="pagination"><span id="mediaPageInfo"></span></div>
+        <div class="pagination" id="mediaPager" hidden>
+          <button class="btn btn-text btn-sm" id="mediaPrevBtn" type="button"><span data-icon="chevronLeft"></span>上一页</button>
+          <span id="mediaPageInfo"></span>
+          <button class="btn btn-text btn-sm" id="mediaNextBtn" type="button">下一页<span data-icon="chevronRight"></span></button>
+        </div>
       </section>
 
       <!-- ========== 访问与 IP ========== -->
@@ -1629,6 +1637,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261209b"></script>
 <script src="/static/shared/turnstile.js?v=20261209b"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261209b"></script>
+<script src="/static/admin/admin.js?v=20261211d"></script>
 </body>
 </html>

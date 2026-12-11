@@ -1,5 +1,6 @@
 """管理后台 API（二）：文章 CRUD（FTS 秒搜索）、媒体上传（Telegram 落盘）"""
 from typing import List, Optional
+import asyncio
 import mimetypes
 import os
 import re
@@ -14,7 +15,7 @@ import httpx
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from . import common, db, security
+from . import ads, common, db, security, thumbs
 from . import parts as parts_mod
 from .config import LOCAL_MEDIA_DIR, PROXY_CACHE_DIR, safe_local_media_path
 from .telegram import MAX_BOT_DOWNLOAD, TelegramClient, TelegramError, upload_to_storage
@@ -102,8 +103,8 @@ def _clean_cover(media_id):
         row = conn.execute("SELECT id, mime FROM media WHERE id = ?", (media_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=400, detail="封面图片不存在（可能已被删除），请重新选择")
-    if not str(row["mime"] or "").startswith("image/"):
-        raise HTTPException(status_code=400, detail="封面必须是图片文件")
+    if not ads.image_mime_ok(row["mime"]):
+        raise HTTPException(status_code=400, detail="封面必须是可显示的图片（SVG 不能作为封面）")
     return media_id
 
 
@@ -435,19 +436,43 @@ async def list_all_tags(request: Request, limit: int = 100):
 
 # ---------- 媒体 ----------
 @router.get("/media")
-async def list_media(request: Request, page: int = 1, per_page: int = 30):
+async def list_media(request: Request, page: int = 1, per_page: int = 30,
+                     q: str = "", images: int = 0):
     common.require_admin(request)
     page = max(1, page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
+    where = []
+    params = []
+    needle = str(q or "").strip()[:120]
+    if needle:
+        # 转义 LIKE 通配符，避免用户输入 % 时把整个媒体库都匹配出来
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("filename LIKE ? ESCAPE '\\'")
+        params.append(f"%{escaped}%")
+    if images:
+        where.append("mime LIKE 'image/%'")
+        # SVG 会被 /media/ 当成附件下载，<img> 显示不了，选择器里直接不展示
+        where.append("mime NOT LIKE 'image/svg%'")
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
     with db.connect() as conn:
-        total = conn.execute("SELECT COUNT(*) AS c FROM media").fetchone()["c"]
-        rows = conn.execute("SELECT * FROM media ORDER BY id DESC LIMIT ? OFFSET ?", (per_page, offset)).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) AS c FROM media{clause}", tuple(params)).fetchone()["c"]
+        rows = conn.execute(
+            f"SELECT * FROM media{clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+            tuple(params + [per_page, offset]),
+        ).fetchall()
     items = [{
         "id": r["id"], "filename": r["filename"], "mime": r["mime"], "size": r["size"],
         "storage": r["storage"], "created_at": r["created_at"], "url": f"/media/{r['id']}",
+        "thumb_url": f"/media/{r['id']}?thumb=1",
     } for r in rows]
-    return {"items": items, "total": total, "page": page}
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "pages": max(1, (total + per_page - 1) // per_page),
+        "q": needle,
+    }
 
 
 @router.post("/media")
@@ -541,11 +566,12 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
         else:
             local_path = None
 
+        created_at = security.iso_now()
         with db.connect() as conn:
             cur = conn.execute(
                 "INSERT INTO media(filename, mime, size, storage, tg_file_id, tg_file_unique_id, tg_message_id, local_path, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (filename, mime, size, storage, tg_file_id, tg_unique, tg_message_id, local_path, security.iso_now()),
+                (filename, mime, size, storage, tg_file_id, tg_unique, tg_message_id, local_path, created_at),
             )
             media_id = cur.lastrowid
             if sent_parts:
@@ -554,6 +580,14 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
                     [(media_id, p["seq"], p["file_id"], p["unique_id"], p["size"], p.get("message_id")) for p in sent_parts],
                 )
             conn.commit()
+        # 图片上传时就生成缩略图：后台媒体库 / 封面选择器只拿小图，几千张也不会
+        # 一次下载几千张原图。Telegram 存储同样生效（源文件此时还在临时目录）。
+        if (mime or "").lower().startswith("image/"):
+            try:
+                stamp = f"{size or 0}:{created_at}:{mime or ''}"
+                await asyncio.to_thread(thumbs.save_for_media, Path(tmp_path), media_id, stamp)
+            except Exception:
+                pass
         result = {"ok": True, "id": media_id, "url": f"/media/{media_id}", "storage": storage, "warning": warning,
                   "via": "parts" if sent_parts else ("bot_api" if use_tg and size <= MAX_BOT_DOWNLOAD else "local")}
         if sent_parts:
@@ -590,4 +624,5 @@ async def delete_media(media_id: int, request: Request):
             cached.unlink(missing_ok=True)
     except OSError:
         pass
+    thumbs.drop_for_media(media_id)
     return {"ok": True}

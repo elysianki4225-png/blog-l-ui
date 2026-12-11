@@ -5,3 +5,4 @@ python-multipart>=0.0.9
 webauthn>=2.0,<4
 # SOCKS5 代理（Telegram 代理功能）需要 socksio
 socksio>=1.0
+pillow>=10,<13  # 后台媒体库缩略图
