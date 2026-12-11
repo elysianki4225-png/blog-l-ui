@@ -3493,9 +3493,6 @@ $('#profileBio').addEventListener('input', updateBioCount);
 function applyAboutForm(s) {
   const set = (id, value) => { const el = $('#' + id); if (el) el.value = value || ''; };
   set('aboutLongBio', s && s.about_bio);
-  set('aboutLocation', s && s.about_location);
-  set('aboutOccupation', s && s.about_occupation);
-  set('aboutHobbies', s && s.about_hobbies);
   set('aboutEmail', s && s.about_email);
   set('aboutWebsite', s && s.about_website);
   set('aboutQuote', s && s.about_quote);
@@ -3516,9 +3513,6 @@ $('#aboutSaveBtn')?.addEventListener('click', async () => {
       method: 'PUT',
       body: {
         about_bio: $('#aboutLongBio').value.trim(),
-        about_location: $('#aboutLocation').value.trim(),
-        about_occupation: $('#aboutOccupation').value.trim(),
-        about_hobbies: $('#aboutHobbies').value.trim(),
         about_email: $('#aboutEmail').value.trim(),
         about_website: $('#aboutWebsite').value.trim(),
         about_quote: $('#aboutQuote').value.trim(),

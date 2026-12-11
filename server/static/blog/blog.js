@@ -146,9 +146,6 @@ function applyAboutProfile(about) {
   const data = about && typeof about === 'object' ? about : {};
   const longBio = String(data.bio || '').trim();
   const quote = String(data.quote || '').trim();
-  const location = String(data.location || '').trim();
-  const occupation = String(data.occupation || '').trim();
-  const hobbies = String(data.hobbies || '').trim();
   const email = String(data.email || '').trim();
   const website = String(data.website || '').trim();
   const hasSafeWebsite = /^https?:[/][/]/i.test(website);
@@ -162,26 +159,6 @@ function applyAboutProfile(about) {
   if (quoteEl) {
     quoteEl.textContent = quote;
     quoteEl.hidden = !quote;
-  }
-
-  const facts = $('#aboutFacts');
-  if (facts) {
-    facts.innerHTML = '';
-    const add = (label, value) => {
-      if (!value) return;
-      const row = document.createElement('div');
-      row.className = 'about-fact';
-      const k = document.createElement('span');
-      k.textContent = label;
-      const v = document.createElement('b');
-      v.textContent = value;
-      row.append(k, v);
-      facts.appendChild(row);
-    };
-    add('所在地', location);
-    add('身份', occupation);
-    add('爱好', hobbies);
-    facts.hidden = !facts.childElementCount;
   }
 
   const links = $('#aboutLinks');
@@ -208,7 +185,7 @@ function applyAboutProfile(about) {
     });
     links.hidden = !links.childElementCount;
   }
-  box.hidden = !(longBio || quote || (facts && !facts.hidden) || (links && !links.hidden));
+  box.hidden = !(longBio || quote || (links && !links.hidden));
 }
 
 /* ---------- 友链 ---------- */
