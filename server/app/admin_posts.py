@@ -1,24 +1,16 @@
 """管理后台 API（二）：文章 CRUD（FTS 秒搜索）、媒体上传（Telegram 落盘）"""
 from typing import List, Optional
-import asyncio
-import mimetypes
-import os
 import re
 import secrets
-import shutil
-import tempfile
 import time
-from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from . import ads, common, db, security, thumbs
-from . import parts as parts_mod
-from .config import LOCAL_MEDIA_DIR, PROXY_CACHE_DIR, safe_local_media_path
-from .telegram import MAX_BOT_DOWNLOAD, TelegramClient, TelegramError, upload_to_storage
+from . import ads, common, db, media_store, security
+from .telegram import TelegramClient
 
 router = APIRouter()
 
@@ -107,9 +99,13 @@ def _clean_cover(media_id):
     if not media_id:
         return None
     with db.connect() as conn:
-        row = conn.execute("SELECT id, mime FROM media WHERE id = ?", (media_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, mime, kind FROM media WHERE id = ?", (media_id,)
+        ).fetchone()
     if row is None:
         raise HTTPException(status_code=400, detail="封面图片不存在（可能已被删除），请重新选择")
+    if str(row["kind"] or "library") != "library":
+        raise HTTPException(status_code=400, detail="封面只能从媒体库选择，相册照片不支持作为封面")
     if not ads.image_mime_ok(row["mime"]):
         raise HTTPException(status_code=400, detail="封面必须是可显示的图片（SVG 不能作为封面）")
     return media_id
@@ -508,7 +504,8 @@ async def list_media(request: Request, page: int = 1, per_page: int = 30,
     page = max(1, page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
-    where = []
+    # 相册照片独立于媒体库：这里的列表、总数和封面选择器都不应看到 kind=album。
+    where = ["kind = 'library'"]
     params = []
     needle = str(q or "").strip()[:120]
     if needle:
@@ -544,176 +541,13 @@ async def list_media(request: Request, page: int = 1, per_page: int = 30,
 @router.post("/media")
 async def upload_media(request: Request, file: UploadFile = File(...)):
     common.require_cap(request, "content")
-    # 先落临时文件，最大 2GB；之后按大小分流，避免整个文件读进内存。
-    # 必须放在数据盘的 localmedia 下：默认的 /tmp 在小 VPS 上经常是 tmpfs，
-    # 传一个 2GB 视频会直接吃掉内存，而不是写到磁盘。
-    tmp_fd, tmp_path = tempfile.mkstemp(prefix=".upload-", dir=str(LOCAL_MEDIA_DIR))
-    size = 0
-    try:
-        with os.fdopen(tmp_fd, "wb") as out:
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > parts_mod.MAX_PARTS_TOTAL:
-                    raise HTTPException(status_code=413,
-                                        detail=f"文件超过 {parts_mod.MAX_PARTS_TOTAL // 1024 // 1024 // 1024}GB 上限")
-                out.write(chunk)
-    except BaseException:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
-    try:
-        if size == 0:
-            raise HTTPException(status_code=400, detail="这个文件是空的，换一个再试")
-        filename = (file.filename or "file").replace("/", "_").replace("\\", "_")[:120] or "file"
-        mime = (file.content_type or "").strip()
-        # 有些浏览器 / 客户端上传音频时 content_type 是空的或 octet-stream，
-        # 这样 <audio> 拿不到 audio/* 会拒绝播放；按扩展名补一次。
-        if not mime or mime == "application/octet-stream":
-            mime = mimetypes.guess_type(filename)[0] or mime or "application/octet-stream"
-        s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
-        tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
-        pref = (common.get_setting("media_storage", "auto").strip().lower() or "auto")
-        if pref == "telegram" and not tg_ready:
-            raise HTTPException(
-                status_code=400,
-                detail="媒体存储位置已选择“始终使用 Telegram”，但尚未绑定 Bot Token / 存储频道——请先在 设置 → Telegram 绑定；或改选“自动 / 始终用服务器磁盘”。",
-            )
-        warning = None
-        storage = "local"
-        tg_file_id = tg_unique = None
-        tg_message_id = None
-        sent_parts = None
-        # pref=local → 全走落盘；pref=telegram → 必须走 TG（失败直接报错，不静默落盘）；
-        # pref=auto   → TG 绑定时存 TG，未绑定则落盘（>20MB 必须绑定 TG）
-        use_tg = pref in ("telegram", "auto") and tg_ready
-
-        if use_tg and size <= MAX_BOT_DOWNLOAD:
-            # ≤20MB：走 Bot API（访客中转可直接 getFile）
-            content = Path(tmp_path).read_bytes()
-            try:
-                client = TelegramClient(s["tg_bot_token"])
-                tg_file_id, tg_unique, storage, tg_message_id, tg_size = await upload_to_storage(
-                    client, s["tg_chat_id"], filename, content, mime
-                )
-                # Telegram 可能压缩图片 / 视频，媒体库要记录实际大小
-                size = tg_size
-            except TelegramError as e:
-                if pref == "telegram":
-                    raise HTTPException(status_code=502, detail=f"上传到 Telegram 失败：{e}。文件未保存。") from e
-                warning = f"Telegram 上传失败（{e}），已改存服务器磁盘"
-        elif pref in ("telegram", "auto") and size > MAX_BOT_DOWNLOAD:
-            # >20MB：切 16MB 分片落 TG（频道内每文件多条分片消息），访客按需拉取重组；绝不落盘
-            if not tg_ready:
-                raise HTTPException(
-                    status_code=400,
-                    detail="文件超过 20MB。大文件通过“切分分片存 Telegram”支持（单文件最大 2GB），"
-                           "需要先在 设置 → Telegram 绑定 Bot Token 和存储会话（频道）；"
-                           "或先把文件压缩到 20MB 以内；或者在 设置 → 媒体存储位置 中改选“始终用服务器磁盘”。",
-                )
-            try:
-                client = TelegramClient(s["tg_bot_token"])
-                sent_parts = await parts_mod.send_parts(client, s["tg_chat_id"], filename, tmp_path, size)
-                storage = "telegram"
-            except TelegramError as e:
-                raise HTTPException(status_code=502,
-                                    detail=f"分片上传 Telegram 失败：{e}。文件未保存，请重试。") from e
-
-        local_file = None
-        if storage == "local":
-            ext = Path(filename).suffix[:10]
-            name = f"{security.today_str()}_{secrets.token_hex(6)}{ext}"
-            path = LOCAL_MEDIA_DIR / name
-            # 先生成好临时文件再分块拷贝，不能 read_bytes()：媒体上限 2GB，
-            # 一次性读进内存会直接把小内存 VPS 打爆。
-            shutil.copyfile(tmp_path, path)
-            local_file = path
-            local_path = str(path)
-        else:
-            local_path = None
-
-        if sent_parts:
-            # 分片实际字节总和才是访客看到的媒体大小；用上传前的大小会让 Range /
-            # Content-Length 与真实内容不一致（尤其源文件在读取期间被改动时）。
-            size = sum(int(p["size"] or 0) for p in sent_parts)
-
-        created_at = security.iso_now()
-        try:
-            with db.connect() as conn:
-                cur = conn.execute(
-                    "INSERT INTO media(filename, mime, size, storage, tg_file_id, tg_file_unique_id, tg_message_id, local_path, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (filename, mime, size, storage, tg_file_id, tg_unique, tg_message_id, local_path, created_at),
-                )
-                media_id = cur.lastrowid
-                if sent_parts:
-                    conn.executemany(
-                        "INSERT INTO media_parts(media_id, seq, tg_file_id, tg_file_unique_id, size, message_id) VALUES (?, ?, ?, ?, ?, ?)",
-                        [(media_id, p["seq"], p["file_id"], p["unique_id"], p["size"], p.get("message_id")) for p in sent_parts],
-                    )
-                conn.commit()
-        except BaseException:
-            # 落盘文件已经复制好、但写库失败：删掉它，别留下没有数据库记录的孤儿文件。
-            if local_file is not None:
-                try:
-                    local_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            raise
-        # 图片上传时就生成缩略图：后台媒体库 / 封面选择器只拿小图，几千张也不会
-        # 一次下载几千张原图。Telegram 存储同样生效（源文件此时还在临时目录）。
-        if (mime or "").lower().startswith("image/"):
-            try:
-                stamp = f"{size or 0}:{created_at}:{mime or ''}"
-                await asyncio.to_thread(thumbs.save_for_media, Path(tmp_path), media_id, stamp)
-            except Exception:
-                pass
-        # 以最终真正落库的位置为准：auto 模式下 Telegram 上传失败会回退磁盘，
-        # 此时 use_tg 仍是 True，不能把它误报成 bot_api。
-        via = "parts" if sent_parts else ("local" if storage == "local" else "bot_api")
-        result = {"ok": True, "id": media_id, "url": f"/media/{media_id}", "storage": storage,
-                  "warning": warning, "via": via}
-        if sent_parts:
-            result["parts"] = len(sent_parts)
-        return result
-    finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+    return await media_store.store_upload(file, kind="library")
 
 
 @router.delete("/media/{media_id}")
 async def delete_media(media_id: int, request: Request):
     common.require_cap(request, "content")
-    with db.connect() as conn:
-        row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="媒体不存在")
-        # 文章封面是对媒体 id 的普通引用（没有外键）。删掉媒体后如果还留着
-        # cover_media_id，首页卡片和文章页会一直请求一个已经 404 的地址。
-        # 同一个事务里先清空引用，再删除媒体，避免出现悬空封面。
-        conn.execute("UPDATE posts SET cover_media_id = NULL WHERE cover_media_id = ?", (media_id,))
-        conn.execute("DELETE FROM media_parts WHERE media_id = ?", (media_id,))
-        conn.execute("DELETE FROM media WHERE id = ?", (media_id,))
-        conn.commit()
-    if row["storage"] == "local" and row["local_path"]:
-        local = safe_local_media_path(row["local_path"])
-        if local is not None:
-            try:
-                local.unlink(missing_ok=True)
-            except OSError:
-                pass
-    # Telegram 媒体的代理缓存（{id}_{unique} / {id}_parts）也要删掉；
-    # 否则删得越多、proxycache 里的孤儿文件越多，小磁盘迟早被占满。
-    try:
-        for cached in PROXY_CACHE_DIR.glob(f"{media_id}_*"):
-            cached.unlink(missing_ok=True)
-    except OSError:
-        pass
-    thumbs.drop_for_media(media_id)
+    row = media_store.delete_media(media_id, kind="library")
+    if row is None:
+        raise HTTPException(status_code=404, detail="媒体不存在")
     return {"ok": True}

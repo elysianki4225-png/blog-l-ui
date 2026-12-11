@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import os
 import re
+import weakref
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -15,7 +16,8 @@ from .telegram import TelegramClient, TelegramError
 router = APIRouter()
 
 # 媒体下载单飞锁，防止同一文件被并发回源打爆 Telegram
-_flight: dict[str, asyncio.Lock] = {}
+# 同一张 TG 图只允许一个请求回源；弱引用让没人等待的锁自动消失，避免媒体越多内存越大。
+_flight: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 _flight_guard = asyncio.Lock()
 
 
@@ -521,7 +523,9 @@ def get_ads() -> dict:
 
     def _image_ok(conn):
         def ok(media_id: int) -> bool:
-            row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+            row = conn.execute(
+                "SELECT mime FROM media WHERE id = ? AND kind='library'", (media_id,)
+            ).fetchone()
             return bool(row and ads.image_mime_ok(row["mime"]))
         return ok
 
