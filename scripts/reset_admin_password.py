@@ -34,11 +34,12 @@ def admin_host() -> str:
 def factory_reset() -> int:
     """恢复默认管理员：root / 12345678（用于忘记密码且需要进面板修改的场景）"""
     try:
-        from app import db, security  # noqa: WPS433
+        from app import common, db, security  # noqa: WPS433
     except Exception as e:
         print(f"[x] 无法加载应用模块（{INSTALL_DIR}）：{e}")
         return 1
 
+    db.init_db()  # 全新安装 / 数据库还没建表时，factory-reset 也要能直接建出账号
     with db.connect() as conn:
         row = conn.execute("SELECT id FROM admin_users WHERE username = ?", (FACTORY_USER,)).fetchone()
         pw_hash = security.hash_password(FACTORY_PASSWORD)
@@ -58,6 +59,12 @@ def factory_reset() -> int:
             action = "已创建"
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         conn.commit()
+    # 全新安装还没走过 setup 时，界面会一直显示「初始化」页；此时已有管理员，
+    # 再点初始化只会 409。factory-reset 既然建好了账号，就要把 setup_done 一起置位。
+    try:
+        common.set_setting("setup_done", "1")
+    except Exception:
+        pass
     print(f"[+] {action}默认管理员：用户名 {FACTORY_USER}，密码 {FACTORY_PASSWORD}")
     print("[!] 这是公开默认值，任何人都能登录。请立即：")
     host = admin_host()
@@ -95,6 +102,7 @@ def main() -> int:
     except Exception as e:
         print(f"[x] 无法加载应用模块（{INSTALL_DIR}）：{e}")
         return 1
+    db.init_db()
     with db.connect() as conn:
         row = conn.execute("SELECT id, username, role FROM admin_users WHERE username = ?", (username,)).fetchone()
         if row is None:

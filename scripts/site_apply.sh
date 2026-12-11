@@ -31,7 +31,14 @@ prepare_origin_cert() {
   [ -f "$dir/origin_cert.pem" ] || return 0
   chmod 0644 "$dir/origin_cert.pem" 2>/dev/null || true
   chmod 0755 "$dir" 2>/dev/null || true
+  # data/ 默认 0700，caddy 用户无法穿过目录去读 origin/ 里的证书。
+  # 这里只放开「可穿过」的 o+x，同时把数据库 / 配置 / 快照目录重新收紧，
+  # 否则本机其它用户能直接读 blog.db 里的密码哈希和 TG Token。
   chmod o+x "$INSTALL_DIR/data" 2>/dev/null || true
+  chmod 0600 "$INSTALL_DIR/data/blog.db" "$INSTALL_DIR/data/blog.db-wal" "$INSTALL_DIR/data/blog.db-shm" "$INSTALL_DIR/data/blog.db-journal" \
+    "$INSTALL_DIR/data/site_config.json" "$INSTALL_DIR/data/site_apply_request.json" 2>/dev/null || true
+  chmod 0700 "$INSTALL_DIR/data/backups" 2>/dev/null || true
+  find "$INSTALL_DIR/data/backups" -maxdepth 1 -type f -name '*.db' -exec chmod 0600 {} + 2>/dev/null || true
   local caddy_user
   caddy_user="$(systemctl show -p User --value caddy 2>/dev/null | tr -d '[:space:]')"
   case "$caddy_user" in

@@ -159,7 +159,13 @@
       if (codeMatch) {
         flushAll();
         const block = codeBlocks[Number(codeMatch[1])];
-        html.push('<pre><code' + (block.lang ? ' data-lang="' + escapeHtml(block.lang) + '"' : '') + '>' + escapeHtml(block.code) + '</code></pre>');
+        // 文章正文里如果本来就写了一行 @@CODE_BLOCK_0@@，上面没有对应代码块；
+        // 不判空会直接 TypeError，整篇文章渲染失败。
+        if (block) {
+          html.push('<pre><code' + (block.lang ? ' data-lang="' + escapeHtml(block.lang) + '"' : '') + '>' + escapeHtml(block.code) + '</code></pre>');
+        } else {
+          html.push('<p>' + escapeHtml(trimmed) + '</p>');
+        }
         i++; continue;
       }
       if (!trimmed) { flushAll(); i++; continue; }

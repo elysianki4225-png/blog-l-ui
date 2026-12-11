@@ -23,6 +23,7 @@ from datetime import date
 from pathlib import Path
 
 from . import site_config
+from .config import CONFIG
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
 BLOG_DIR = APP_DIR / "blog"
@@ -51,12 +52,16 @@ def api_base(host: str, scheme: str) -> str:
     configured = site_config.public_url(cfg, "blog")
     if configured:
         return configured
-    h = (host or "").strip().lower()
+    # site_config 状态文件可能还没写过（旧安装只有 config.json）；优先用
+    # config.json 里的博客域名，别把当前后台域名当成前台 API 地址。
+    h = site_config.clean_host(CONFIG.get("blog_host") or host or "")
     if not h:
         return ""
-    # 还没在「站点与访问」里配置博客域名时，按当前请求的协议兜底
-    scheme = "https" if scheme == "https" else "http"
-    return f"{scheme}://{h}"
+    # config.json 的 https 是部署事实：后台可能从 Caddy 的明文回环端口
+    # 收到请求（scheme=http），但对外博客仍是 HTTPS；只看请求协议会把
+    # 静态 Pages 的 API 地址生成成 http://，浏览器按混合内容直接拦截。
+    secure = bool(CONFIG.get("https", True)) or scheme == "https"
+    return f"{'https' if secure else 'http'}://{h}"
 
 
 def _headers_text(base: str) -> str:

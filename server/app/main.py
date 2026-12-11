@@ -81,12 +81,18 @@ def _origin_ok(scope) -> bool:
         return False
     host = host.split(":")[0]
     req_host = (headers.get("host", "").split(":")[0] or "").lower()
-    allowed = {req_host}
-    for key in ("blog_host", "admin_host"):
-        value = (CONFIG.get(key) or "").lower().split(":")[0]
-        if value:
-            allowed.add(value)
-    return host in allowed
+    if host == req_host:
+        return True
+    # 只有反代把 Host 改成回环地址时才退回配置里的域名；
+    # 不能无条件把 blog / admin 两个域名都当成自己的 Origin：
+    # 那样博客域名上一旦出现 XSS，就能带着管理域名下的 cookie
+    # 直接提交后台写请求，CSRF 兜底形同虚设。
+    if req_host in ("127.0.0.1", "localhost", "::1"):
+        for key in ("blog_host", "admin_host"):
+            value = (CONFIG.get(key) or "").lower().split(":")[0]
+            if value and host == value:
+                return True
+    return False
 
 
 def _safe_header_list(raw: str | None) -> bytes:
@@ -1017,11 +1023,14 @@ def render_blog_index() -> HTMLResponse:
     if icp.get("enabled"):
         link = (f'<a class="footer-icp-link" id="siteIcp" href="{public.ICP_LINK}" '
                 f'target="_blank" rel="noopener noreferrer nofollow">{_html.escape(icp["number"])}</a>')
-        page = page.replace(
-            '<span>© <span id="footYear">2026</span> <b data-site-name>我的博客</b></span>',
-            f'<span>© <span id="footYear">2026</span> <b data-site-name>{_html.escape(title)}</b>'
-            f'<span class="footer-icp"> · {link}</span></span>',
-            1,
+        # 不能依赖页脚里的站点名还是默认值：上面的 data-site-name 已经统一替换成
+        # 当前站点标题了，按固定「我的博客」匹配会在自定义标题时静默失效，导致
+        # 首屏没有备案号（只能等 JS 拉 meta 再补）。这里直接匹配页脚结构。
+        page = re.sub(
+            r'(<span>© <span id="footYear">\d{4}</span> <b data-site-name>[^<]*</b>)(</span>)',
+            lambda m: m.group(1) + f'<span class="footer-icp"> · {link}</span>' + m.group(2),
+            page,
+            count=1,
         )
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
@@ -1037,7 +1046,9 @@ def _safe_join(base: Path, rel: str) -> Optional[Path]:
         if candidate == root or root in candidate.parents:
             if candidate.is_file():
                 return candidate
-    except OSError:
+    except (OSError, ValueError):
+        # 路径里有 NUL / 非法字符时 Path.resolve 会抛 ValueError；按「找不到」处理，
+        # 不要冒成 500。
         pass
     return None
 

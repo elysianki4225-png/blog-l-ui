@@ -6,6 +6,7 @@
 - Xray 默认未安装，只有管理员主动点「安装」并确认免责声明后才会下载；随时可一键卸载。
 """
 from typing import Optional
+import asyncio
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -120,9 +121,15 @@ async def use_xray(request: Request):
 # ---------------------------------------------------------------- Xray
 
 
-def _xray_call(fn, *args, **kwargs):
+async def _xray_call(fn, *args, **kwargs):
+    """在线程池里跑同步的 Xray 操作。
+
+    ``xray.status()`` 会同步访问 GitHub 查版本（最长 8 秒），``import_node`` 会
+    跑 ``xray -test``（最长 15 秒），``start/stop`` 还会 sleep 等进程退出。
+    这些都不能直接放在 async 路由里，否则会卡住单进程 uvicorn 的整个事件循环。
+    """
     try:
-        return fn(*args, **kwargs)
+        return await asyncio.to_thread(fn, *args, **kwargs)
     except xray.XrayError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:  # 磁盘/进程异常也给可读信息，不 500 白屏
@@ -133,7 +140,7 @@ def _xray_call(fn, *args, **kwargs):
 async def xray_status(request: Request):
     common.require_cap(request, "network")
     s = common.get_settings_dict(["tg_proxy_url"])
-    st = _xray_call(xray.status)
+    st = await _xray_call(xray.status)
     st["disclaimer"] = DISCLAIMER
     st["tg_proxy_masked"] = mask_proxy_url(s["tg_proxy_url"] or "")
     st["supported_links"] = list(xray.SUPPORTED_LINKS)
@@ -181,28 +188,28 @@ async def xray_node(payload: XrayNodePayload, request: Request):
     common.require_cap(request, "network")
     if not (1024 <= payload.socks_port <= 65535 and 1024 <= payload.http_port <= 65535):
         raise HTTPException(status_code=400, detail="端口需要在 1024-65535 之间")
-    return _xray_call(xray.import_node, payload.link, payload.socks_port, payload.http_port)
+    return await _xray_call(xray.import_node, payload.link, payload.socks_port, payload.http_port)
 
 
 @router.post("/xray/start")
 async def xray_start(request: Request):
     common.require_cap(request, "network")
     common.set_setting("xray_autostart", "1")
-    return _xray_call(xray.start)
+    return await _xray_call(xray.start)
 
 
 @router.post("/xray/stop")
 async def xray_stop(request: Request):
     common.require_cap(request, "network")
     common.set_setting("xray_autostart", "0")
-    return _xray_call(xray.stop)
+    return await _xray_call(xray.stop)
 
 
 @router.post("/xray/restart")
 async def xray_restart(request: Request):
     common.require_cap(request, "network")
-    _xray_call(xray.stop)
-    return _xray_call(xray.start)
+    await _xray_call(xray.stop)
+    return await _xray_call(xray.start)
 
 
 @router.post("/xray/uninstall")
@@ -216,7 +223,7 @@ async def xray_uninstall(payload: XrayConfirmPayload, request: Request):
     if cur.startswith(("socks5h://127.0.0.1:", "socks5://127.0.0.1:", "http://127.0.0.1:")):
         common.set_setting("tg_proxy_url", "")
     common.set_setting("xray_autostart", "0")
-    return _xray_call(xray.uninstall)
+    return await _xray_call(xray.uninstall)
 
 
 @router.get("/xray/log")

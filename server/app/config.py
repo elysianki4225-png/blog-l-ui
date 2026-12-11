@@ -4,6 +4,7 @@ import os
 import secrets
 import threading
 from pathlib import Path
+from typing import Optional
 
 # MYBLOG_HOME = 安装根目录（默认 = 仓库根目录 / /opt/myblog）
 HOME = Path(os.environ.get("MYBLOG_HOME", Path(__file__).resolve().parent.parent)).resolve()
@@ -15,6 +16,29 @@ SECRET_FILE = DATA_DIR / "secret_key"
 
 for d in (DATA_DIR, PROXY_CACHE_DIR, LOCAL_MEDIA_DIR):
     d.mkdir(parents=True, exist_ok=True)
+
+
+def safe_local_media_path(raw: str) -> Optional[Path]:
+    """把数据库里的 local_path 解析为本地媒体目录内的真实文件。
+
+    数据库内容可能来自备份导入，不能直接拿 ``local_path`` 去 open/删除：
+    否则一个被篡改的备份（或历史脏数据）能把 ``/etc/passwd`` 之类任意文件
+    通过 ``/media/<id>`` 暴露出去。解析后必须仍在 LOCAL_MEDIA_DIR 内，
+    且确实是普通文件；否则返回 None，由调用方按「文件缺失」处理。
+    """
+    try:
+        root = LOCAL_MEDIA_DIR.resolve()
+        path = Path(str(raw or "")).resolve()
+    except (OSError, ValueError):
+        return None
+    if path == root or root not in path.parents:
+        return None
+    try:
+        if not path.is_file():
+            return None
+    except OSError:
+        return None
+    return path
 
 
 def load_config() -> dict:

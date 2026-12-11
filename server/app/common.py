@@ -144,24 +144,28 @@ def _is_cf_ip(value: str) -> bool:
 
 
 def client_ip_from_parts(peer: str, headers) -> str:
-    """从 Caddy 传来的 peer + XFF 还原访客 IP。
+    """从反代传来的 peer + XFF 还原访客 IP。
 
-    不依赖 Caddy 2.7+ 的 trusted_proxies：Caddy 在 127.0.0.1 反代时，
-    XFF 末段可能是 CF 边缘；只有确认末段属于 Cloudflare 官方网段，才使用
-    ``CF-Connecting-IP``。直连访客伪造这个头会被忽略，因为其 XFF 末段
-    不是 CF 地址。
+    不依赖 Caddy 2.7+ 的 trusted_proxies：只有确认代理链末段属于 Cloudflare
+    官方网段，才使用 ``CF-Connecting-IP``；直连访客伪造这个头会被忽略，因为
+    其 XFF 末段不是 CF 地址。
+
+    注意 Uvicorn 默认开着 proxy-headers，且只信任 127.0.0.1 的 Caddy；它会把
+    ``scope["client"]`` 改写成 XFF 里的地址。所以部署后 peer 不一定是
+    127.0.0.1：经 Cloudflare 时可能是 CF 边缘节点本身。这里同时接受
+    「peer 是回环地址」和「peer 本身是 CF 网段」两种情况，否则开了 CF 小黄云
+    后所有访客都会被记成同一个边缘 IP，登录限流和访问统计全部失真。
     """
-    peer = str(peer or "")
-    if peer in ("127.0.0.1", "::1"):
-        xff = headers.get("x-forwarded-for", "") if headers else ""
-        if xff:
-            candidate = str(xff).split(",")[-1].strip()
-            if _is_cf_ip(candidate):
-                cf_ip = headers.get("cf-connecting-ip", "") if headers else ""
-                if _ip_or_none(cf_ip):
-                    return str(cf_ip).strip()
-            if candidate:
-                return candidate
+    peer = str(peer or "").strip()
+    xff = headers.get("x-forwarded-for", "") if headers else ""
+    candidate = str(xff).split(",")[-1].strip() if xff else ""
+    peer_trusted = peer in ("127.0.0.1", "::1") or _is_cf_ip(peer)
+    if peer_trusted and candidate:
+        if _is_cf_ip(candidate) or _is_cf_ip(peer):
+            cf_ip = headers.get("cf-connecting-ip", "") if headers else ""
+            if cf_ip and _ip_or_none(cf_ip):
+                return str(cf_ip).strip()
+        return candidate
     return peer or "0.0.0.0"
 
 
@@ -203,7 +207,11 @@ def current_admin(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="会话不存在，请重新登录")
     if row["disabled"]:
         raise HTTPException(status_code=403, detail="该账号已被禁用")
-    exp = datetime.strptime(row["expires_at"], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    try:
+        exp = datetime.strptime(row["expires_at"], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        # 手工改库 / 旧数据里出现坏时间时不要冒 500；直接当过期会话清掉
+        exp = datetime.fromtimestamp(0, tz=timezone.utc)
     if exp < datetime.now(timezone.utc):
         with db.connect() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (th,))

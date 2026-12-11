@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from . import common, db, parts as parts_mod, security
-from .config import LOCAL_MEDIA_DIR, PROXY_CACHE_DIR
+from .config import LOCAL_MEDIA_DIR, PROXY_CACHE_DIR, safe_local_media_path
 from .telegram import TelegramClient, TelegramError, MAX_BOT_DOWNLOAD, upload_to_storage
 
 MAX_ERRORS = 20
@@ -130,9 +130,13 @@ def migration_plan(direction: str) -> dict:
     if direction == "tg_to_local":
         items, bytes_sum, free = info["tg_count"], info["tg_bytes"], info["disk_free"]
         need = bytes_sum + max(DISK_MARGIN_ABS, int(bytes_sum * DISK_MARGIN_RATIO))
-        ok = free >= need and items > 0
+        # 从 TG 下载同样需要 Bot：token / chat 没配时，任务只会逐个失败，
+        # 不如在计划阶段就明确拒绝，前端能直接提示先去绑定。
+        ok = info["telegram_configured"] and free >= need and items > 0
         msg = ""
-        if items == 0:
+        if not info["telegram_configured"]:
+            msg = "尚未绑定 Telegram Bot / 存储频道——请先在「设置 → Telegram 绑定」配置，然后再迁移。"
+        elif items == 0:
             msg = "没有需要迁移的 Telegram 媒体。"
         elif free < need:
             msg = (f"TG 中有 {items} 个文件 · {bytes_sum / 1024 / 1024:.1f} MB，"
@@ -197,8 +201,8 @@ async def _run() -> None:
 
 async def _migrate_one_local_to_tg(client, chat_id: str, row: dict) -> int:
     """本地 → TG。成功后删除本地文件。返回迁移字节数。"""
-    src = Path(row["local_path"] or "")
-    if not src.is_file():
+    src = safe_local_media_path(row["local_path"])
+    if src is None:
         raise RuntimeError("本地文件缺失（可能已被手动删除），已跳过")
     size = row["size"] or src.stat().st_size
     filename = row["filename"] or src.name
@@ -207,11 +211,14 @@ async def _migrate_one_local_to_tg(client, chat_id: str, row: dict) -> int:
         raise RuntimeError("Telegram 未绑定")
     if size <= MAX_BOT_DOWNLOAD:
         content = src.read_bytes()
-        fid, unique, _kind, message_id = await upload_to_storage(client, chat_id, filename, content, mime)
+        fid, unique, _kind, message_id, actual_size = await upload_to_storage(
+            client, chat_id, filename, content, mime
+        )
         with db.connect() as conn:
             conn.execute(
-                "UPDATE media SET storage = 'telegram', tg_file_id = ?, tg_file_unique_id = ?, tg_message_id = ?, local_path = NULL WHERE id = ?",
-                (fid, unique, message_id, row["id"]),
+                "UPDATE media SET storage = 'telegram', tg_file_id = ?, tg_file_unique_id = ?, "
+                "tg_message_id = ?, local_path = NULL, size = ? WHERE id = ?",
+                (fid, unique, message_id, actual_size, row["id"]),
             )
             conn.commit()
     else:
@@ -261,7 +268,10 @@ async def _migrate_one_tg_to_local(client, chat_id: str, row: dict) -> int:
                 data = await client.download_file(file_path)
                 out.write(data)
                 written = len(data)
-        if row["size"] and written != row["size"]:
+        # 分片是原样字节，大小必须严格一致；单文件可能是 Telegram 压缩过的
+        # 图片 / 视频（旧记录里存的是上传前大小），不能按旧 size 判失败，
+        # 否则这些媒体永远迁不回来。迁移成功后用实际写入大小修正记录。
+        if part_rows and row["size"] and written != row["size"]:
             raise RuntimeError(f"大小不符（写入 {written} 字节，预期 {row['size']}）")
         final = LOCAL_MEDIA_DIR / unique_name
         os.replace(tmp, final)
@@ -276,8 +286,9 @@ async def _migrate_one_tg_to_local(client, chat_id: str, row: dict) -> int:
             message_ids.append(int(row["tg_message_id"]))
         conn.execute("DELETE FROM media_parts WHERE media_id = ?", (row["id"],))
         conn.execute(
-            "UPDATE media SET storage = 'local', local_path = ?, tg_file_id = NULL, tg_file_unique_id = NULL, tg_message_id = NULL WHERE id = ?",
-            (str(final), row["id"]),
+            "UPDATE media SET storage = 'local', local_path = ?, size = ?, tg_file_id = NULL, "
+            "tg_file_unique_id = NULL, tg_message_id = NULL WHERE id = ?",
+            (str(final), written, row["id"]),
         )
         conn.commit()
     _drop_proxy_cache(row["id"])
@@ -367,17 +378,17 @@ async def _export_entries():
         index_entries.append({"id": r["id"], "filename": r["filename"], "mime": r["mime"],
                               "size": size, "storage": r["storage"], "archive_path": tar_name})
         if r["storage"] == "local":
-            p = Path(r["local_path"] or "")
-            if not p.is_file():
-                continue  # 本地文件缺失：跳过（索引里仍会标记出来）
+            p = safe_local_media_path(r["local_path"])
+            if p is None:
+                continue  # 本地文件缺失 / 路径越界：跳过（索引里仍会标记出来）
             yield (tar_name, p.stat().st_size, time.time(), _iter_file_chunks(p))
         else:
+            if client is None:
+                continue  # 未绑定 Telegram：不写「有大小但没有内容」的坏 tar 条目
             part_rows = parts_mod.load_parts(r["id"])
             total = sum(int(p["size"] or 0) for p in part_rows) or size
 
             async def tg_iter(row=r, parts=part_rows, client=client):
-                if client is None:
-                    return
                 if parts:
                     for part in parts:
                         data = await parts_mod.download_part(client, part["tg_file_id"])
@@ -386,7 +397,9 @@ async def _export_entries():
                     meta = await client.get_file(row["tg_file_id"] or "")
                     file_path = meta.get("file_path")
                     if not file_path:
-                        return
+                        # 已经写了 tar header，此时不能静默 return：调用方会少写 total
+                        # 字节，整包 tar.gz 直接损坏。抛错让导出明确失败。
+                        raise RuntimeError("Telegram 未返回 file_path，导出中止")
                     data = await client.download_file(file_path)
                     yield data
 

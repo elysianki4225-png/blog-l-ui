@@ -336,14 +336,25 @@ async def update_account(user_id: int, payload: AccountUpdatePayload, request: R
         if payload.disabled is not None:
             updates.append("disabled = ?")
             params.append(1 if payload.disabled else 0)
+        password_changed = False
         if payload.password:
             updates.append("password_hash = ?")
             params.append(security.hash_password(payload.password))
+            password_changed = True
         if updates:
             params.append(user_id)
             conn.execute(f"UPDATE admin_users SET {', '.join(updates)} WHERE id = ?", params)
             if payload.disabled:
                 conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            elif password_changed:
+                # 改密码必须让旧会话失效，否则拿到过 cookie 的人还能继续用；
+                # 管理员改自己的密码时保留当前这条会话，避免刚保存就被踢回登录页。
+                token = request.cookies.get(common.COOKIE_NAME, "")
+                keep = security.session_token_hash(token) if (token and user_id == actor["id"]) else ""
+                conn.execute(
+                    "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                    (user_id, keep),
+                )
             conn.commit()
     return {"ok": True}
 
