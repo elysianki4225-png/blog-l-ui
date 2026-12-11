@@ -20,9 +20,9 @@
 })();
 </script>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/static/shared/m3.css?v=20261210g">
-<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261210g">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261210g">
+<link rel="stylesheet" href="/static/shared/m3.css?v=20261211a">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261211a">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261211a">
 </head>
 <body>
 
@@ -126,7 +126,6 @@
     <button class="nav-item" data-cap="network" data-nav="network"><span data-icon="server"></span>网络与代理</button>
     <button class="nav-item" data-cap="ip" data-nav="ip"><span data-icon="shield"></span>访问与 IP</button>
     <button class="nav-item" data-cap="accounts" data-nav="accounts"><span data-icon="users"></span>账号与权限</button>
-    <button class="nav-item" data-cap="accounts" data-nav="update"><span data-icon="refresh"></span>系统更新</button>
     <div class="nav-spacer"></div>
     <div class="nav-user">
       <span class="avatar" id="navAvatar">管</span>
@@ -843,7 +842,7 @@
                     </select>
                   </div>
                 </div>
-                <p class="domain-help">只影响登录页和管理接口；配好后博客域名下的 <code>/admin</code> 会自动跳到这里。</p>
+                <p class="domain-help">只影响登录页和管理接口；管理域名异常时，仍可用博客域名下的 <code>/admin/</code> 应急登录。</p>
                 <div class="domain-card-actions">
                   <button class="btn btn-text" type="button" data-site-test="admin"><span data-icon="activity" data-icon-class="sm"></span>测试此域名</button>
                   <button class="btn btn-text" type="button" data-cf-detect="admin"><span data-icon="globe" data-icon-class="sm"></span>检测此域名的 CF</button>
@@ -1422,74 +1421,6 @@
         </div>
       </section>
 
-      <section class="admin-page" data-page="update" aria-label="系统更新">
-        <div class="update-callout" role="note" style="margin:0 0 14px">
-          <b>⚠ 实验性功能：目前未在真实服务器上测试，不建议使用</b>
-          <p>它只在开发环境和沙箱仿真里验证过，还没有在真实 VPS 上完整跑过一次“检查 → 更新 → 重启 → 回滚”流程。生产站请先不要用它自动升级，仍建议先备份 <code>data/</code>。</p>
-          <p><b>供应链投毒风险：</b>更新助手以 root 从 GitHub <code>main</code> 下载代码并执行 <code>pip install</code>，依赖版本没有哈希锁定；如果 GitHub 账号 / 仓库、PyPI 包或下载链路被篡改，恶意代码可能在更新时以 root 执行。只在你理解并接受这个风险时试用。</p>
-        </div>
-        <div class="update-callout" id="updateDisabledBanner" role="alert" hidden style="margin:0 0 14px">
-          <b>⛔ 在线更新已被强制禁用</b>
-          <p id="updateDisabledBannerText">服务端会拒绝检查与更新请求，root 助手也会跳过排队请求。取消下方勾选并保存可解除。</p>
-        </div>
-        <div class="settings-grid">
-          <div class="card panel" id="updateCard">
-            <h2><span data-icon="refresh" data-icon-class="sm"></span>在线更新</h2>
-            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8;margin-bottom:12px">
-              从 GitHub 的 <b>main 分支</b>拉取最新代码。更新只替换程序文件，<b>不会删除或覆盖 data/ 与 config.json</b>；但新版本启动时可能写入 / 迁移数据库，升级前仍请备份 data/；
-              助手会先备份旧代码，装依赖、编译 / 导入自检、重启服务并检查 <code>/healthz</code>；代码替换后任一步失败都会自动回滚。
-            </p>
-            <div class="kv-list">
-              <div class="kv-row"><span>当前版本</span><b id="updateVersion">–</b></div>
-              <div class="kv-row"><span>本地代码</span><b class="mono" id="updateLocalCommit">–</b></div>
-              <div class="kv-row"><span>GitHub 最新</span><b class="mono" id="updateLatestCommit">–</b></div>
-              <div class="kv-row"><span>最新提交</span><b id="updateLatestMessage" style="max-width:60%;text-align:right">–</b></div>
-              <div class="kv-row"><span>检查时间</span><b id="updateCheckedAt">–</b></div>
-              <div class="kv-row"><span>更新助手</span><b id="updateHelper">–</b></div>
-            </div>
-            <div id="updateResult" class="site-test" hidden></div>
-            <pre id="updateLog" class="xray-log" hidden></pre>
-            <div class="editor-actions" style="margin-top:14px;flex-wrap:wrap">
-              <button class="btn btn-outlined" id="updateCheckBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>检查更新</button>
-              <button class="btn btn-filled" id="updateApplyBtn" type="button" hidden><span data-icon="download" data-icon-class="sm"></span>更新到最新版</button>
-              <button class="btn btn-text" id="updateReloadBtn" type="button" hidden>刷新页面</button>
-            </div>
-            <p class="field-hint" id="updateHint">先点「检查更新」对比 GitHub；检查不会改动任何文件。</p>
-            <div class="setting-row" style="margin-top:12px">
-              <div class="lbl">
-                <b>强制禁用在线更新</b>
-                <span>开启后服务端拒绝检查与更新，root 助手也会跳过排队请求；适合只用 SSH 手动升级的站点。</span>
-              </div>
-              <label class="switch"><input type="checkbox" id="updateDisabledToggle" aria-label="强制禁用在线更新" aria-describedby="updateDisabledHint"><span class="switch-track"></span><span class="switch-thumb"></span></label>
-            </div>
-            <div class="editor-actions" style="margin-top:4px">
-              <button class="btn btn-outlined" id="updateDisabledSaveBtn" type="button"><span data-icon="save" data-icon-class="sm"></span>保存禁用设置</button>
-            </div>
-            <p class="field-hint" id="updateDisabledHint">当前未强制禁用。勾选后点保存；解除前请重新评估供应链风险。</p>
-          </div>
-
-          <div class="card panel">
-            <h2><span data-icon="shield" data-icon-class="sm"></span>更新前请先备份</h2>
-            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
-              在线更新会保留 <code>data/</code>（数据库、媒体、配置）和 <code>config.json</code>，但任何升级都有风险。
-              点更新前，建议先在「存储与备份」导出一次数据，或在 SSH 里复制一份：
-            </p>
-            <pre class="xray-log" style="max-height:none">cp -a /opt/myblog/data /opt/myblog.data.bak</pre>
-            <h3 style="font-size:14px;margin:16px 0 8px">如果更新失败</h3>
-            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
-              页面会显示失败在哪一步、原始报错尾部，以及是否已自动回滚。先按上面的命令备份 <code>data/</code>，然后重跑安装脚本恢复 systemd / 依赖：
-            </p>
-            <pre class="xray-log" style="max-height:none">sudo MYBLOG_ALLOW_REINSTALL=1 bash /opt/myblog/install.sh</pre>
-            <p style="font-size:12px;color:var(--md-on-surface-variant);line-height:1.8">
-              仍然起不来就重装（默认保留数据，不会删文章 / 媒体 / 配置）：
-            </p>
-            <pre class="xray-log" style="max-height:none">sudo bash /opt/myblog/scripts/uninstall.sh --yes
-curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo bash</pre>
-            <p class="field-hint" style="margin-top:8px">重装前务必备份 data/；<code>uninstall.sh --purge</code> 会连数据一起删除，不要误用。</p>
-          </div>
-        </div>
-      </section>
-
     </main>
   </div>
 </div>
@@ -1541,12 +1472,12 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
   </div>
 </div>
 
-<script src="/static/shared/icons.js?v=20261210g"></script>
-<script src="/static/shared/theme.js?v=20261210g"></script>
-<script src="/static/shared/md.js?v=20261210g"></script>
-<script src="/static/shared/geo-names.js?v=20261210g"></script>
-<script src="/static/shared/avatar-frame.js?v=20261210g"></script>
-<script src="/static/shared/turnstile.js?v=20261210g"></script>
-<script src="/static/admin/admin.js?v=20261210g"></script>
+<script src="/static/shared/icons.js?v=20261211a"></script>
+<script src="/static/shared/theme.js?v=20261211a"></script>
+<script src="/static/shared/md.js?v=20261211a"></script>
+<script src="/static/shared/geo-names.js?v=20261211a"></script>
+<script src="/static/shared/avatar-frame.js?v=20261211a"></script>
+<script src="/static/shared/turnstile.js?v=20261211a"></script>
+<script src="/static/admin/admin.js?v=20261211a"></script>
 </body>
 </html>

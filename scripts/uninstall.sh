@@ -25,6 +25,7 @@ if [ "$ASSUME_YES" != "1" ]; then
   case "$ans" in [Yy]*) ;; *) echo "已取消"; exit 0;; esac
 fi
 
+# 清理旧版本可能残留的在线更新单元（该功能已移除）
 systemctl stop myblog-update.path myblog-update.service 2>/dev/null || true
 systemctl disable myblog-update.path 2>/dev/null || true
 rm -f /etc/systemd/system/myblog-update.path /etc/systemd/system/myblog-update.service

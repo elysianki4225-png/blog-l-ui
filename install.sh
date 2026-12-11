@@ -26,7 +26,6 @@
 #    MYBLOG_DRY_RUN=1             只演练不执行（不做任何系统改动）
 #    MYBLOG_ALLOW_REINSTALL=1    允许在已有安装（config.json 存在）上重跑本脚本
 #                                 （保留 data/ 与数据库，并沿用已装域名；缺省时非交互直接拒绝、交互默认取消）
-#    MYBLOG_UPDATE_DISABLED=1     安装时硬禁用在线更新（写入 systemd 环境变量；面板无法解除）
 #    MYBLOG_RAW_URL               管道模式下缓存脚本的地址（默认本仓库 raw 地址）
 #    FORCE_PORTS=1                80/443 被占用时自动停止冲突服务（nginx/httpd/apache2/caddy）
 #    REPO_TARBALL                 自定义代码包地址（默认本仓库 main 分支）
@@ -64,14 +63,6 @@ REPO_TARBALL="${REPO_TARBALL:-https://codeload.github.com/elysianki4225-png/blog
 INSTALL_DIR="${MYBLOG_HOME:-/opt/myblog}"
 APP_PORT="${MYBLOG_PORT:-8080}"
 STATUS_PORT="${MYBLOG_STATUS_PORT:-80}"
-UPDATE_DISABLED="${MYBLOG_UPDATE_DISABLED:-}"
-# 重装时如果没显式指定，沿用已有 service 里的硬禁用状态，避免静默解除
-if [ -z "$UPDATE_DISABLED" ] && [ -f /etc/systemd/system/myblog.service ] \
-  && grep -q '^Environment=MYBLOG_UPDATE_DISABLED=1$' /etc/systemd/system/myblog.service 2>/dev/null; then
-  UPDATE_DISABLED=1
-fi
-UPDATE_DISABLED="${UPDATE_DISABLED:-0}"
-case "$UPDATE_DISABLED" in 1|true|TRUE|yes|YES|on|ON) UPDATE_DISABLED=1 ;; *) UPDATE_DISABLED=0 ;; esac
 DRY_RUN="${MYBLOG_DRY_RUN:-0}"
 ASSUME_YES="${MYBLOG_ASSUME_YES:-0}"
 LOG_FILE="/var/log/myblog-install.log"
@@ -602,7 +593,7 @@ function render(s){
    }else if(s.cert&&s.cert.state==='ok'&&s.cert.detail){
      certHtml='<div style="margin-top:8px;opacity:.95">ℹ️ '+esc(s.cert.detail)+'</div>';
    }
-   banner.innerHTML='<b>博客已上线</b><br>博客前台：<a href="https://'+esc(s.blog_host)+'/">https://'+esc(s.blog_host)+'/</a><br>管理后台：<a href="https://'+esc(s.admin_host)+'/">https://'+esc(s.admin_host)+'/</a><br>首次进入管理后台会要求设置管理员账号密码。<br>SSH 里输入 <b>l-ui</b>（大小写均可）打开管理菜单：启动 / 停止 / 重启 / 日志 / 更新 / 重置密码。'+certHtml;
+   banner.innerHTML='<b>博客已上线</b><br>博客前台：<a href="https://'+esc(s.blog_host)+'/">https://'+esc(s.blog_host)+'/</a><br>管理后台：<a href="https://'+esc(s.admin_host)+'/">https://'+esc(s.admin_host)+'/</a><br>管理域名打不开时，可用应急入口：<a href="https://'+esc(s.blog_host)+'/admin/">https://'+esc(s.blog_host)+'/admin/</a><br>首次进入管理后台会要求设置管理员账号密码。<br>SSH 里输入 <b>l-ui</b>（大小写均可）打开管理菜单：启动 / 停止 / 重启 / 日志 / 重置密码。'+certHtml;
    if(s.blog_host){openBlog.href='https://'+s.blog_host+'/';openBlog.style.display='inline-flex';}
    document.title='我的博客 · 部署完成';
  }else if(s.state==='failed'){
@@ -1068,7 +1059,6 @@ User=myblog
 Group=myblog
 Environment=MYBLOG_HOME=$INSTALL_DIR
 Environment=MYBLOG_APP_PORT=$APP_PORT
-Environment=MYBLOG_UPDATE_DISABLED=$UPDATE_DISABLED
 ExecStart=$INSTALL_DIR/venv/bin/uvicorn app.main:app --app-dir $INSTALL_DIR/server --host 127.0.0.1 --port $APP_PORT
 Restart=always
 RestartSec=3
@@ -1144,46 +1134,15 @@ EOF
       warn "站点配置助手启用失败（后台仍可保存，但需手动执行 sudo myblog-site-apply）"
   fi
 
-  # 在线更新助手：后台「系统更新」写请求文件，systemd path 以 root 身份下载新版、
-  # 备份旧代码、装依赖、重启并自检；失败自动回滚。应用本身不能写代码 / 重启自己。
-  if [ -f "$INSTALL_DIR/scripts/update_apply.sh" ]; then
-    install -m 0755 "$INSTALL_DIR/scripts/update_apply.sh" /usr/local/bin/myblog-update-apply
-    cat > /etc/systemd/system/myblog-update.service <<EOF
-[Unit]
-Description=MyBlog online update (GitHub main -> code, deps, restart, health check)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/myblog-update-apply
-Environment=MYBLOG_HOME=$INSTALL_DIR
-Environment=MYBLOG_APP_PORT=$APP_PORT
-Environment=MYBLOG_UPDATE_DISABLED=$UPDATE_DISABLED
-Nice=10
-TimeoutStartSec=900
-EOF
-    cat > /etc/systemd/system/myblog-update.path <<EOF
-[Unit]
-Description=Watch MyBlog online update request
-
-[Path]
-PathModified=$INSTALL_DIR/data/update_request.json
-Unit=myblog-update.service
-
-[Install]
-WantedBy=paths.target
-EOF
-    # path 单元监听的是文件 inode；请求文件必须提前存在（后台只原地重写，不做 rename）
-    mkdir -p "$INSTALL_DIR/data"
-    [ -f "$INSTALL_DIR/data/update_request.json" ] || printf '{}\n' > "$INSTALL_DIR/data/update_request.json"
-    chown myblog:myblog "$INSTALL_DIR/data/update_request.json" 2>/dev/null || true
+  # 旧版本可能装过在线更新助手；该功能已移除，重装时一并清理
+  if [ -e /etc/systemd/system/myblog-update.path ] || [ -e /etc/systemd/system/myblog-update.service ] \
+    || [ -e /usr/local/bin/myblog-update-apply ]; then
+    systemctl stop myblog-update.path myblog-update.service 2>/dev/null || true
+    systemctl disable myblog-update.path myblog-update.service 2>/dev/null || true
+    rm -f /etc/systemd/system/myblog-update.path /etc/systemd/system/myblog-update.service
+    rm -f /usr/local/bin/myblog-update-apply
     systemctl daemon-reload
-    systemctl enable myblog-update.path >/dev/null 2>&1 || true
-    systemctl restart myblog-update.path >/dev/null 2>&1 && \
-      ok "已启用「系统更新」助手：后台可从 GitHub 拉新版并自检 / 回滚" || \
-      warn "系统更新助手启用失败（后台仍可检查版本，但不能一键更新；可重跑 install.sh）"
-    warn "注意：「系统更新」是实验性功能，目前未在真实服务器上测试，不建议生产使用；助手会以 root 从 GitHub 拉代码并安装依赖，存在供应链投毒风险。"
+    ok "已清理旧版本的在线更新助手"
   fi
 fi
 step services done
@@ -1202,6 +1161,15 @@ if [ "$DRY_RUN" != "1" ]; then
   done
   [ "$ok_flag" = "1" ] || die "后端启动失败，请查看: journalctl -u myblog -n 50 --no-pager"
   ok "后端健康检查通过（127.0.0.1:$APP_PORT）"
+  # 管理后台走同一个后端，只靠 Host 分流；这里用管理域名做一次本机检查，
+  # 避免部署完成后才发现后台 404 / 500。
+  ADMIN_LOCAL_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+    -H "Host: $ADMIN_HOST" "http://127.0.0.1:$APP_PORT/" 2>/dev/null || echo 000)
+  if [ "$ADMIN_LOCAL_CODE" = "200" ]; then
+    ok "管理后台后端响应正常（Host: $ADMIN_HOST）"
+  else
+    warn "管理后台后端响应异常（HTTP $ADMIN_LOCAL_CODE）。可先试 https://$BLOG_HOST/admin/ 应急入口"
+  fi
 
   # 放掉 80 端口给 Caddy：默认 80 端口的进度页迁移到 8088 继续实时播报；
   # 用户自定义 STATUS_PORT（含 0=关闭进度页）时保持原样不动
@@ -1287,6 +1255,13 @@ if [ "$DRY_RUN" != "1" ]; then
     step verify done "服务已启动；HTTPS 证书签发中（Caddy 持续自动重试）"
   fi
   export CERT_STATE CERT_DETAIL
+
+  # 管理域名单独检查一次：证书 / DNS / 防火墙有任何一处没准备好，这里能直接提示。
+  ADMIN_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://$ADMIN_HOST/" 2>/dev/null || echo 000)
+  case "$ADMIN_CODE" in
+    200|301|302|307|308) ok "管理后台 HTTPS 检查通过（HTTP $ADMIN_CODE）" ;;
+    *) warn "管理后台域名暂时打不开（https://$ADMIN_HOST/ 返回 $ADMIN_CODE）；可先用 https://$BLOG_HOST/admin/ 应急入口，或检查 DNS / 证书：journalctl -u caddy -n 80 --no-pager" ;;
+  esac
   INSTALL_STATE="done"
   export INSTALL_STATE
   write_status done
@@ -1301,10 +1276,11 @@ ${C_GREEN}${C_BOLD}  部署完成${C_RESET}
 
   博客前台（HTTPS）   https://$BLOG_HOST
   管理后台（HTTPS）   https://$ADMIN_HOST
+  后台应急入口        https://$BLOG_HOST/admin/   （管理域名打不开时用）
 
   首次打开管理后台时，会要求你设置管理员用户名与密码（仅此一次）。
 $( [ "${CERT_STATE:-}" = "failed" ] && printf '\n  ⚠️  HTTPS 证书尚未签发（网站暂时打不开）：Caddy 会持续在后台自动重试，\n      限流通常 1 小时内自动好转；排查 journalctl -u caddy -n 80 --no-pager\n      或稍后运行 l-ui deploy 查看证书状态，无需重装。\n' )
-  管理台：终端输入 l-ui 打开（大小写均可），包含 启动/停止/重启/日志/更新/
+  管理台：终端输入 l-ui 打开（大小写均可），包含 启动/停止/重启/日志/
           重置密码/卸载/重装 等全部运维操作。
 
   常用命令：
