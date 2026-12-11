@@ -2684,3 +2684,16 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
 .album-order-row input:focus { border-color: var(--md-primary); }
 
 .album-upload-card { grid-column: 1 / -1; }
+
+/* 相册从媒体库多选 */
+.picker-item { position: relative; }
+.picker-item[aria-pressed="true"] { border-color: var(--md-primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 22%, transparent); }
+.picker-item[aria-pressed="true"]::after {
+  content: '✓'; position: absolute; top: 6px; right: 6px;
+  width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--md-primary); color: var(--md-on-primary);
+  font-size: 13px; font-weight: 700;
+}
+.picker-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.picker-foot .field-hint { flex: 1; min-width: 180px; }

@@ -243,15 +243,11 @@ def _migrate_media_message_ids(conn) -> None:
 
 
 def _migrate_media_kind(conn) -> None:
-    """媒体库与相册分家：老库补 kind 列，已经被相册引用的图片归到相册。"""
+    """老库补 kind 列。kind 只记录来源（相册上传 / 媒体库上传），不再限制媒体库可见性。"""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(media)").fetchall()}
     if "kind" not in cols:
         conn.execute("ALTER TABLE media ADD COLUMN kind TEXT NOT NULL DEFAULT 'library'")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_kind_id ON media(kind, id DESC)")
-    conn.execute(
-        "UPDATE media SET kind = 'album' WHERE id IN (SELECT media_id FROM album_photos) "
-        "AND kind != 'album'"
-    )
 
 
 def _migrate_post_custom(conn) -> None:

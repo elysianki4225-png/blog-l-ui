@@ -782,7 +782,7 @@ def create_app() -> FastAPI:
         if re.fullmatch(r"/media/\d+", custom):
             with db.connect() as conn:
                 exists = conn.execute(
-                    "SELECT 1 FROM media WHERE id = ? AND kind = 'library'",
+                    "SELECT 1 FROM media WHERE id = ?",
                     (int(custom.rsplit("/", 1)[1]),),
                 ).fetchone()
             if exists:

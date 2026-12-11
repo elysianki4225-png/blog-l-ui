@@ -1,8 +1,7 @@
 """媒体文件的落盘 / Telegram 存储与索引清理。
 
-媒体库（kind=library）和相册（kind=album）共用同一套存储管线，
-但在数据库与界面层完全分开：相册照片不会出现在媒体库列表里，
-媒体库也不能把相册照片当作封面 / 广告图。
+媒体库和相册共用同一套存储管线：相册上传的照片会进入媒体库，
+媒体库上传的照片不会自动加入相册，只有被显式选中后才出现在相册里。
 """
 from typing import Optional
 
@@ -194,17 +193,12 @@ def _cleanup_media_files(data: dict) -> None:
     thumbs.drop_for_media(media_id)
 
 
-def delete_media(media_id: int, kind: Optional[str] = None) -> Optional[dict]:
-    """删除一条媒体索引、磁盘文件、代理缓存和缩略图；返回原记录。
-
-    kind 用于把媒体库删除和相册清理隔离开：后台媒体库只能删 kind=library。
-    """
+def delete_media(media_id: int) -> Optional[dict]:
+    """删除一条媒体索引、磁盘文件、代理缓存和缩略图；返回原记录。"""
     media_id = int(media_id)
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
         if row is None:
-            return None
-        if kind is not None and str(row["kind"] or "library") != kind:
             return None
         # 文章封面只是普通引用；删媒体时先清空，避免首页一直请求 404 地址。
         conn.execute("UPDATE posts SET cover_media_id = NULL WHERE cover_media_id = ?", (media_id,))
@@ -214,45 +208,3 @@ def delete_media(media_id: int, kind: Optional[str] = None) -> Optional[dict]:
         data = dict(row)
     _cleanup_media_files(data)
     return data
-
-
-def delete_media_many(media_ids, kind: Optional[str] = None) -> int:
-    """批量删除媒体索引与文件，避免删大型相册时每张照片开关两次数据库连接。"""
-    ids = []
-    seen = set()
-    for value in media_ids:
-        try:
-            mid = int(value)
-        except (TypeError, ValueError):
-            continue
-        if mid > 0 and mid not in seen:
-            seen.add(mid)
-            ids.append(mid)
-    if not ids:
-        return 0
-    rows = []
-    # SQLite 的变量数量有上限；大相册分批处理，避免一次 2 万个占位符直接报错。
-    for start in range(0, len(ids), 500):
-        chunk = ids[start:start + 500]
-        placeholders = ",".join("?" * len(chunk))
-        with db.connect() as conn:
-            sql = f"SELECT * FROM media WHERE id IN ({placeholders})"
-            params = list(chunk)
-            if kind is not None:
-                sql += " AND kind = ?"
-                params.append(kind)
-            found_rows = [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
-            if not found_rows:
-                continue
-            found = [int(r["id"]) for r in found_rows]
-            marks = ",".join("?" * len(found))
-            conn.execute(
-                f"UPDATE posts SET cover_media_id = NULL WHERE cover_media_id IN ({marks})", tuple(found)
-            )
-            conn.execute(f"DELETE FROM media_parts WHERE media_id IN ({marks})", tuple(found))
-            conn.execute(f"DELETE FROM media WHERE id IN ({marks})", tuple(found))
-            conn.commit()
-            rows.extend(found_rows)
-    for row in rows:
-        _cleanup_media_files(row)
-    return len(rows)

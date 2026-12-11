@@ -518,9 +518,7 @@ def get_ads() -> dict:
 
     def _image_ok(conn):
         def ok(media_id: int) -> bool:
-            row = conn.execute(
-                "SELECT mime FROM media WHERE id = ? AND kind='library'", (media_id,)
-            ).fetchone()
+            row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
             return bool(row and ads.image_mime_ok(row["mime"]))
         return ok
 
