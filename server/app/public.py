@@ -496,6 +496,7 @@ async def list_posts(page: int = 1, per_page: int = 10, q: str = "", tag: str = 
             "view_count": r["view_count"],
             "reading_time": reading,
             "cover_media_id": r["cover_media_id"],
+            "pinned": bool(r["pinned_at"]),
             "tags": tag_map.get(r["id"], []),
         })
     return {
@@ -540,6 +541,7 @@ async def read_post(slug: str):
         "view_count": row["view_count"] + 1,
         "reading_time": reading,
         "cover_media_id": row["cover_media_id"],
+        "pinned": bool(row["pinned_at"]),
         "post_css": row["post_css"] or "",
         "post_js": row["post_js"] or "",
         "tags": tags,

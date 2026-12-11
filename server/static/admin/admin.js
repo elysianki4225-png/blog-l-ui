@@ -384,7 +384,7 @@ const paneTitles = {
 };
 const pageSubtitles = {
   dashboard: '今天的站点概况与运行状态',
-  posts: '管理文章、草稿与发布状态',
+  posts: '管理文章、草稿、置顶与发布状态（点旗帜图标置顶）',
   editor: '写作、封面、标签与实时预览',
   media: '集中管理图片、视频与音频文件',
   ip: '访客日志、封禁记录与地区分布',
@@ -976,18 +976,24 @@ function renderPostsTable(items) {
     tbody.innerHTML = `<tr class="empty-row"><td colspan="5" style="text-align:center;padding:36px;color:var(--md-on-surface-variant)">${postsState.q ? '没有匹配的文章' : '还没有文章，点击右上角「写新文章」开始'}</td></tr>`;
     return;
   }
-  tbody.innerHTML = items.map(p => `
+  tbody.innerHTML = items.map(p => {
+    const pinned = !!p.pinned;
+    const pinTitle = pinned ? '取消置顶' : (p.status === 'published' ? '置顶到博客首页' : '发布后才能置顶');
+    const pinDisabled = p.status !== 'published' && !pinned;
+    return `
     <tr data-id="${p.id}">
-      <td data-label="标题"><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}?thumb=1" alt="" loading="lazy" decoding="async">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div>${(p.tags && p.tags.length) ? `<div class="post-tag-row">${p.tags.slice(0, 3).map((t) => `<span class="post-tag">#${esc(t)}</span>`).join('')}${p.tags.length > 3 ? `<span class="post-tag">+${p.tags.length - 3}</span>` : ''}</div>` : ''}</div></div></td>
-      <td data-label="状态">${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
+      <td data-label="标题"><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}?thumb=1" alt="" loading="lazy" decoding="async">` : ''}<div><b style="font-weight:600">${pinned ? `${icon('flag', 'sm')} ` : ''}${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div>${(p.tags && p.tags.length) ? `<div class="post-tag-row">${p.tags.slice(0, 3).map((t) => `<span class="post-tag">#${esc(t)}</span>`).join('')}${p.tags.length > 3 ? `<span class="post-tag">+${p.tags.length - 3}</span>` : ''}</div>` : ''}</div></div></td>
+      <td data-label="状态">${pinned ? '<span class="chip primary">已置顶</span> ' : ''}${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
       <td data-label="阅读">${fmtNum(p.view_count)}</td>
       <td data-label="更新时间">${esc(fmtDateTime(p.updated_at))}</td>
       <td data-label="操作">
+        <button class="icon-btn small needs-content${pinned ? ' tonal' : ''}" data-action="pin" title="${pinTitle}" aria-label="${pinTitle}" ${pinDisabled ? 'disabled' : ''}>${icon('flag', 'sm')}</button>
         <button class="icon-btn small needs-content" data-action="edit" title="编辑" aria-label="编辑">${icon('edit', 'sm')}</button>
         <button class="icon-btn small needs-content" data-action="toggle" title="${p.status === 'published' ? '转为草稿' : '发布'}" aria-label="${p.status === 'published' ? '转为草稿' : '发布'}">${icon(p.status === 'published' ? 'archive' : 'send', 'sm')}</button>
         <button class="icon-btn small danger needs-content" data-action="delete" title="删除" aria-label="删除">${icon('trash', 'sm')}</button>
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 }
 $('#postsTbody').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-action]');
@@ -996,7 +1002,14 @@ $('#postsTbody').addEventListener('click', async (e) => {
   const id = Number(tr.dataset.id);
   const action = btn.dataset.action;
   if (action === 'edit') { openEditor(id); }
-  else if (action === 'toggle') {
+  else if (action === 'pin') {
+    try {
+      const r = await api(`/api/admin/posts/${id}/pin`, { method: 'POST' });
+      snack(r.pinned ? '已置顶，博客首页会排在前面' : '已取消置顶');
+      // 置顶后文章会跳到第一页；回到第 1 页，避免它从当前页「消失」让人以为没成功。
+      loadPosts(true);
+    } catch (err) { snack(err.message); }
+  } else if (action === 'toggle') {
     try { const r = await api(`/api/admin/posts/${id}/toggle`, { method: 'POST' }); snack(r.status === 'published' ? '已发布' : '已转为草稿'); if (r.warning) snack(r.warning); loadPosts(false); }
     catch (err) { snack(err.message); }
   } else if (action === 'delete') {
@@ -1586,6 +1599,7 @@ $('#editorTitle').addEventListener('input', () => setEditorDirty(true));
 $('#editorSlug').addEventListener('input', () => setEditorDirty(true));
 if ($('#postCss')) $('#postCss').addEventListener('input', () => setEditorDirty(true));
 if ($('#postJs')) $('#postJs').addEventListener('input', () => setEditorDirty(true));
+if ($('#editorPinned')) $('#editorPinned').addEventListener('change', () => setEditorDirty(true));
 
 async function openEditor(postId) {
   editorState.postId = postId;
@@ -1601,6 +1615,7 @@ async function openEditor(postId) {
       editorBody.value = p.content_md || '';
       editorState.coverId = p.cover_media_id || null;
       editorState.tags = Array.isArray(p.tags) ? p.tags.slice(0, TAG_LIMIT) : [];
+      if ($('#editorPinned')) $('#editorPinned').checked = !!p.pinned;
       if ($('#postCss')) $('#postCss').value = p.post_css || '';
       if ($('#postJs')) $('#postJs').value = p.post_js || '';
     } catch (e) { snack(e.message); return; }
@@ -1610,6 +1625,7 @@ async function openEditor(postId) {
     editorBody.value = '';
     editorState.coverId = null;
     editorState.tags = [];
+    if ($('#editorPinned')) $('#editorPinned').checked = false;
     if ($('#postCss')) $('#postCss').value = '';
     if ($('#postJs')) $('#postJs').value = '';
   }
@@ -1644,6 +1660,7 @@ async function savePost(status) {
     tags: editorState.tags.slice(),
     post_css: editorPostCss(),
     post_js: editorPostJs(),
+    pinned: !!($('#editorPinned') && $('#editorPinned').checked),
   };
   const draftBtn = $('#saveDraftBtn');
   const publishBtn = $('#publishBtn');

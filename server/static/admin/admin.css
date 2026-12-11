@@ -2330,6 +2330,23 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
   font-size: 14px;
   line-height: 1.85;
 }
+.pin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+.pin-toggle:hover { background: color-mix(in srgb, var(--md-on-surface) 7%, transparent); color: var(--md-on-surface); }
+.pin-toggle input { width: 15px; height: 15px; margin: 0; accent-color: var(--md-primary); cursor: pointer; }
+.pin-toggle:has(input:checked) { color: var(--md-primary); background: color-mix(in srgb, var(--md-primary) 10%, transparent); }
 .sandwich-actions {
   display: flex;
   align-items: center;
