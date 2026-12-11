@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from . import ads, common, db, security
+from . import ads, common, db, security, thumbs
 from .config import PROXY_CACHE_DIR, safe_local_media_path
 from .telegram import TelegramClient, TelegramError
 
@@ -137,13 +137,39 @@ def _range_response(path: Path, mime: str, request: Request, attachment: bool = 
     return FileResponse(path, media_type=mime, headers=headers)
 
 
+def _thumb_response(path: Path) -> Response:
+    return FileResponse(
+        path,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "public, max-age=604800, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.get("/media/{media_id}")
-async def media_proxy(media_id: int, request: Request):
+async def media_proxy(media_id: int, request: Request, thumb: int = 0):
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="媒体不存在")
     mime, attachment = _safe_media_mime(row["mime"] or "")
+
+    if thumb and not attachment and mime.startswith("image/"):
+        # 缩略图只给后台媒体库/选择器用；要求管理员登录，避免被公开接口
+        # 当成批量图片转码入口。博客正文仍走原图，不受影响。
+        common.require_admin(request)
+        # 新上传的图片在上传时已按媒体 id 生成缩略图（Telegram 存储也能用）；
+        # 老数据没有 id 缓存时，本地图片再按路径补生成一次。
+        stamp = f"{row['size'] or 0}:{row['created_at'] or ''}:{row['mime'] or ''}"
+        thumb_path = await asyncio.to_thread(thumbs.for_media, media_id, stamp)
+        if thumb_path is None and row["storage"] == "local":
+            local = safe_local_media_path(row["local_path"])
+            if local is not None:
+                thumb_path = await asyncio.to_thread(thumbs.for_local, local)
+        if thumb_path is not None:
+            return _thumb_response(thumb_path)
 
     if row["storage"] == "local":
         local = safe_local_media_path(row["local_path"])
@@ -411,7 +437,7 @@ def get_ads() -> dict:
     def _image_ok(conn):
         def ok(media_id: int) -> bool:
             row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
-            return bool(row and str(row["mime"] or "").startswith("image/"))
+            return bool(row and ads.image_mime_ok(row["mime"]))
         return ok
 
     with db.connect() as conn:

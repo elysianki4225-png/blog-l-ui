@@ -90,7 +90,7 @@ def build_health() -> dict:
     with db.connect() as ad_conn:
         def _ad_image_ok(media_id: int) -> bool:
             row = ad_conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
-            return bool(row and str(row["mime"] or "").startswith("image/"))
+            return bool(row and ads.image_mime_ok(row["mime"]))
 
         structured_ads = bool(
             ads.for_public(s["ads_home"], _ad_image_ok) or ads.for_public(s["ads_post"], _ad_image_ok)

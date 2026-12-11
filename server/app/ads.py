@@ -16,6 +16,15 @@ MAX_ALT = 100
 MAX_LINK = 500
 DEFAULT_ROTATE = 6
 
+# 这些图片类型虽然 mime 是 image/*，但 /media/ 为了防 XSS 会以附件下载，
+# <img> 加载不出来；广告/封面等靠 <img> 展示的地方要排除。
+UNSAFE_IMAGE_MIMES = {"image/svg+xml"}
+
+
+def image_mime_ok(raw) -> bool:
+    mime = str(raw or "").split(";", 1)[0].strip().lower()
+    return mime.startswith("image/") and mime not in UNSAFE_IMAGE_MIMES
+
 
 class AdError(ValueError):
     """给用户看的广告配置错误。"""
@@ -60,7 +69,7 @@ def _clean_one(item: dict, image_ok: Optional[Callable[[int], bool]] = None,
                 return None
             raise AdError("图片广告需要先选一张图片")
         if require_media and image_ok is not None and not image_ok(media_id):
-            raise AdError("选中的图片不在媒体库里（可能已经被删了），重新选一张")
+            raise AdError("选中的图片已失效或格式不支持（SVG 不能作为广告图），重新选一张")
         return {"kind": "image", "media_id": media_id, "link": link, "alt": alt}
 
     text = str(item.get("text") or "").strip()

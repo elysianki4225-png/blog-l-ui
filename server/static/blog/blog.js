@@ -902,7 +902,7 @@ const adTimers = { top: 0, post: 0 };
 
 function clearAdTimer(key) {
   if (adTimers[key]) {
-    clearInterval(adTimers[key]);
+    clearTimeout(adTimers[key]);
     adTimers[key] = 0;
   }
 }
@@ -938,9 +938,12 @@ function buildAdNode(item) {
     }
   }
   if (text) {
+    const copy = String(item.text || '').trim();
     const span = document.createElement('span');
     span.className = 'listing-copy';
-    span.textContent = item.text || '';
+    span.textContent = copy;
+    // 版面只显示前几行，鼠标悬停时仍能看到完整文案
+    if (copy) node.title = copy;
     node.appendChild(span);
   } else {
     const img = document.createElement('img');
@@ -949,6 +952,8 @@ function buildAdNode(item) {
     img.alt = item.alt || '广告';
     img.loading = 'lazy';
     img.decoding = 'async';
+    img.draggable = false;
+    img.addEventListener('error', () => { node.classList.add('is-broken'); img.hidden = true; });
     node.appendChild(img);
   }
   const tag = document.createElement('span');
@@ -967,6 +972,7 @@ function renderAdSlot(slot, key, items, rotate) {
   }
   const wrap = document.createElement('div');
   wrap.className = 'listing-rotator';
+  const slides = [];
   let first = true;
   items.forEach((item) => {
     if (!item || (item.kind !== 'text' && !item.media_id)) return;
@@ -975,41 +981,179 @@ function renderAdSlot(slot, key, items, rotate) {
     node.classList.toggle('is-active', first);
     node.setAttribute('aria-hidden', first ? 'false' : 'true');
     first = false;
+    slides.push(node);
     wrap.appendChild(node);
   });
-  if (!wrap.children.length) {
+  if (!slides.length) {
     slot.hidden = true;
     return;
   }
+
+  const many = slides.length > 1;
+  let dots = null;
+  if (many) {
+    // 小圆点既是位置提示，也是桌面端/键盘用户的切换按钮。
+    dots = document.createElement('div');
+    dots.className = 'listing-dots';
+    dots.setAttribute('role', 'group');
+    dots.setAttribute('aria-label', '选择广告');
+    slides.forEach((_, i) => {
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = 'listing-dot';
+      dot.setAttribute('aria-label', '第 ' + (i + 1) + ' 条广告');
+      dot.setAttribute('aria-current', i === 0 ? 'true' : 'false');
+      dots.appendChild(dot);
+    });
+    wrap.appendChild(dots);
+    wrap.tabIndex = 0;
+    wrap.setAttribute('role', 'group');
+    wrap.setAttribute('aria-roledescription', '轮播');
+    wrap.setAttribute('aria-label', '广告轮播，可左右滑动切换');
+  } else {
+    wrap.tabIndex = -1;
+  }
+
   slot.appendChild(wrap);
   slot.hidden = false;
-  const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  if (wrap.children.length < 2 || reduceMotion) return;
+  if (!many) return;
+
   const ms = Math.max(3, Math.min(60, Number(rotate) || 6)) * 1000;
   let index = 0;
   let paused = false;
-  // 鼠标停在广告上、键盘焦点在广告里、当前视图被切走时都不要换图，
-  // 避免用户正要点击时广告突然变成另一条。鼠标和焦点分开记，避免互相覆盖。
-  let hovered = false;
-  let focused = false;
-  const syncPaused = () => { paused = hovered || focused; };
-  wrap.addEventListener('mouseenter', () => { hovered = true; syncPaused(); });
-  wrap.addEventListener('mouseleave', () => { hovered = false; syncPaused(); });
-  wrap.addEventListener('focusin', () => { focused = true; syncPaused(); });
-  wrap.addEventListener('focusout', (e) => {
-    if (!wrap.contains(e.relatedTarget)) { focused = false; syncPaused(); }
+  let timer = 0;
+  let drag = null;
+  let suppressClickUntil = 0;
+
+  const hiddenSection = () => !!(slot.closest && slot.closest('section[hidden]'));
+  const inactive = () => document.hidden || hiddenSection() || slot.hidden;
+
+  function applyIndex(next) {
+    const total = slides.length;
+    next = ((next % total) + total) % total;
+    if (next === index) return;
+    slides[index].classList.remove('is-active');
+    slides[index].setAttribute('aria-hidden', 'true');
+    index = next;
+    slides[index].classList.add('is-active');
+    slides[index].setAttribute('aria-hidden', 'false');
+    if (dots) {
+      Array.from(dots.children).forEach((dot, i) => {
+        dot.setAttribute('aria-current', i === index ? 'true' : 'false');
+      });
+    }
+  }
+
+  function schedule() {
+    if (timer) { clearTimeout(timer); timer = 0; }
+    adTimers[key] = 0;
+    if (!many || paused) return;
+    timer = setTimeout(tick, ms);
+    adTimers[key] = timer;
+  }
+
+  function tick() {
+    timer = 0;
+    adTimers[key] = 0;
+    if (paused) return;
+    // 标签页在后台、或当前视图被切走时先不换；每秒重试，回到前台/视图后自然恢复
+    if (inactive()) {
+      timer = setTimeout(tick, 1000);
+      adTimers[key] = timer;
+      return;
+    }
+    applyIndex(index + 1);
+    schedule();
+  }
+
+  function go(delta) {
+    applyIndex(index + delta);
+    schedule();
+  }
+
+  function setPaused(value) {
+    paused = !!value;
+    if (paused) {
+      if (timer) { clearTimeout(timer); timer = 0; adTimers[key] = 0; }
+    } else {
+      schedule();
+    }
+  }
+
+  if (dots) {
+    dots.addEventListener('click', (e) => {
+      const dot = e.target.closest ? e.target.closest('.listing-dot') : null;
+      if (!dot || !dots.contains(dot)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      go(Array.prototype.indexOf.call(dots.children, dot) - index);
+    });
+  }
+
+  wrap.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
   });
-  adTimers[key] = setInterval(() => {
-    if (paused || document.hidden) return;
-    if (slot.closest && slot.closest('section[hidden]')) return;
-    const nodes = wrap.children;
-    if (nodes.length < 2) return;
-    nodes[index].classList.remove('is-active');
-    nodes[index].setAttribute('aria-hidden', 'true');
-    index = (index + 1) % nodes.length;
-    nodes[index].classList.add('is-active');
-    nodes[index].setAttribute('aria-hidden', 'false');
-  }, ms);
+
+  // 鼠标拖拽和手指滑动共用 Pointer Events；touch-action: pan-y 保证竖直滚动不被拦截。
+  wrap.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target.closest && e.target.closest('.listing-dot, .listing-dots')) return;
+    if (drag) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, active: false };
+  });
+
+  wrap.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (!drag.active) {
+      // 先判断横向意图，避免用户上下滚动页面时误切换广告
+      if (Math.abs(dx) < 10 || Math.abs(dx) <= Math.abs(dy)) return;
+      drag.active = true;
+      setPaused(true);
+      wrap.classList.add('is-dragging');
+      try { wrap.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    }
+    drag.dx = dx;
+    wrap.style.setProperty('--listing-drag', Math.max(-90, Math.min(90, dx)) + 'px');
+    if (e.cancelable) e.preventDefault();
+  });
+
+  function finishDrag(e) {
+    if (!drag || (e && e.pointerId !== undefined && e.pointerId !== drag.id)) return;
+    const dx = drag.dx;
+    const moved = drag.active;
+    drag = null;
+    wrap.classList.remove('is-dragging');
+    wrap.style.removeProperty('--listing-drag');
+    if (e && e.pointerId !== undefined) {
+      try { wrap.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    }
+    if (moved) {
+      // 拖拽结束后浏览器还会补发一次 click；暂时吞掉，避免误打开广告链接
+      suppressClickUntil = Date.now() + 350;
+      if (dx <= -36) go(1);
+      else if (dx >= 36) go(-1);
+    }
+    setPaused(false);
+  }
+
+  wrap.addEventListener('pointerup', finishDrag);
+  wrap.addEventListener('pointercancel', finishDrag);
+  wrap.addEventListener('lostpointercapture', finishDrag);
+  wrap.addEventListener('dragstart', (e) => e.preventDefault());
+  wrap.addEventListener('click', (e) => {
+    if (Date.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
+  // 注意：不要再因为 prefers-reduced-motion 直接关掉自动轮换。
+  // 之前在「减少动态效果」的系统上会永远停在第 1 条，表现就是“只显示一条”。
+  // 该偏好只影响 CSS 过渡（见 blog.css），轮换本身照常进行。
+  schedule();
 }
 
 function loadAdsScript(script) {

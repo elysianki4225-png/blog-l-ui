@@ -437,7 +437,7 @@ function activatePage(name) {
   if (subEl) subEl.textContent = subtitle;
   closeMobileNav();
   if (page === 'dashboard') loadDashboard();
-  if (page === 'media') loadMedia(1);
+  if (page === 'media') loadMedia(mediaState.page || 1);
   if (page === 'ip') { loadVisits(1); loadBlocks(); }
   if (page === 'accounts') loadAccounts();
   if (page === 'settings') {
@@ -976,7 +976,7 @@ function renderPostsTable(items) {
   }
   tbody.innerHTML = items.map(p => `
     <tr data-id="${p.id}">
-      <td data-label="标题"><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}" alt="" loading="lazy">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div>${(p.tags && p.tags.length) ? `<div class="post-tag-row">${p.tags.slice(0, 3).map((t) => `<span class="post-tag">#${esc(t)}</span>`).join('')}${p.tags.length > 3 ? `<span class="post-tag">+${p.tags.length - 3}</span>` : ''}</div>` : ''}</div></div></td>
+      <td data-label="标题"><div class="post-title-cell">${p.cover_media_id ? `<img class="post-thumb" src="/media/${encodeURIComponent(String(p.cover_media_id))}?thumb=1" alt="" loading="lazy" decoding="async">` : ''}<div><b style="font-weight:600">${esc(p.title)}</b><div class="mono" style="color:var(--md-on-surface-variant);font-size:11px;margin-top:2px">/${esc(p.slug)}</div>${(p.tags && p.tags.length) ? `<div class="post-tag-row">${p.tags.slice(0, 3).map((t) => `<span class="post-tag">#${esc(t)}</span>`).join('')}${p.tags.length > 3 ? `<span class="post-tag">+${p.tags.length - 3}</span>` : ''}</div>` : ''}</div></div></td>
       <td data-label="状态">${p.status === 'published' ? '<span class="chip success">已发布</span>' : '<span class="chip outline">草稿</span>'}</td>
       <td data-label="阅读">${fmtNum(p.view_count)}</td>
       <td data-label="更新时间">${esc(fmtDateTime(p.updated_at))}</td>
@@ -1190,21 +1190,23 @@ if (tagSuggest) {
   });
 }
 
-/* ---------- 给 AI 的提示词 ---------- */
+/* ---------- AI 写稿助手：需求 → 提示词 ---------- */
 const AI_KIND_OPTIONS = [
-  { value: '教程', label: '教程 / 怎么做' },
-  { value: '经验分享', label: '经验分享' },
-  { value: '评测对比', label: '评测 / 对比' },
-  { value: '清单合集', label: '清单 / 合集' },
-  { value: '随笔', label: '随笔 / 观点' },
+  { value: '教程', label: '教程 / 怎么做', hint: '步骤清楚，带常见问题和解决办法' },
+  { value: '经验分享', label: '经验分享', hint: '讲自己的经历、判断和踩过的坑' },
+  { value: '评测对比', label: '评测 / 对比', hint: '给维度、给结论，不堆参数' },
+  { value: '清单合集', label: '清单 / 合集', hint: '按用途分组，每条都能直接用' },
+  { value: '随笔', label: '随笔 / 观点', hint: '有个人语气，不写成说明文' },
 ];
-const AI_LENGTH_OPTIONS = [
-  { value: '600', label: '短（约 600 字）' },
-  { value: '1200', label: '中（约 1200 字）' },
-  { value: '2000', label: '长（约 2000 字）' },
+const AI_TONE_OPTIONS = [
+  { value: '真诚自然', label: '真诚自然', hint: '像朋友聊天，少一点套话' },
+  { value: '专业克制', label: '专业克制', hint: '信息密度高，结论明确' },
+  { value: '轻松幽默', label: '轻松幽默', hint: '可以开玩笑，但不油' },
+  { value: '温柔治愈', label: '温柔治愈', hint: '慢一点，照顾读者情绪' },
 ];
+const aiState = { generated: false, text: '', dirty: false };
 
-function bindAiPicker(buttonId, inputId, valueId, title, options) {
+function bindAiPicker(buttonId, inputId, valueId, title, options, onChange) {
   const btn = $('#' + buttonId);
   const input = $('#' + inputId);
   const valueEl = $('#' + valueId);
@@ -1222,72 +1224,273 @@ function bindAiPicker(buttonId, inputId, valueId, title, options) {
       onPick: (picked) => {
         input.value = picked;
         sync();
-        refreshAiPrompt();
+        if (onChange) onChange();
       },
     });
   });
 }
 
+function aiWordsValue() {
+  const el = $('#aiWords');
+  const raw = parseInt(el ? el.value : '', 10);
+  if (!Number.isFinite(raw)) return 1200;
+  return Math.min(10000, Math.max(200, raw));
+}
+
+function updateAiWordPresets() {
+  const value = String(aiWordsValue());
+  document.querySelectorAll('[data-ai-words]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.aiWords === value);
+  });
+}
+
+function aiIdleStatus() {
+  const title = (editorTitle.value || '').trim();
+  return title
+    ? `生成时会带上标题「${title.slice(0, 24)}」`
+    : '标题可以留空，AI 会先给几个选题';
+}
+
+function setAiStatus(text, tone) {
+  const el = $('#aiStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('is-warn', tone === 'warn');
+}
+
+function aiControlsChanged() {
+  updateAiWordPresets();
+  if (aiState.generated) {
+    aiState.dirty = true;
+    setAiStatus('设置有改动，点「生成提示词」更新', 'warn');
+    const copy = $('#aiCopyBtn');
+    if (copy) copy.disabled = true;
+  } else {
+    setAiStatus(aiIdleStatus());
+  }
+}
+
 function buildAiPrompt() {
   const title = (editorTitle.value || '').trim();
+  const requirements = ($('#aiRequirements') && $('#aiRequirements').value.trim()) || '';
   const kind = $('#aiKind') ? $('#aiKind').value : '教程';
-  const length = $('#aiLength') ? $('#aiLength').value : '1200';
+  const tone = $('#aiTone') ? $('#aiTone').value : '真诚自然';
+  const words = aiWordsValue();
   const audience = $('#aiAudience') ? $('#aiAudience').value.trim() : '';
-  const hint = $('#aiHint');
-  if (hint) hint.textContent = title ? `提示词会带上标题「${title.slice(0, 24)}」` : '标题为空时，会让 AI 先给几个选题';
-  return [
-    '你是一名中文博客作者。请写一篇可以直接发布的 Markdown 文章。',
+  const needCss = !!($('#aiNeedCss') && $('#aiNeedCss').checked);
+  const needJs = !!($('#aiNeedJs') && $('#aiNeedJs').checked);
+  const topic = title || (requirements ? '（标题还没定，请根据下面的需求拟一个）' : '（还没想好，请先给我 5 个选题，我挑一个再写）');
+  const lines = [
+    '你是一名中文博客作者。请根据下面的需求，写一篇可以直接发布的 Markdown 文章。',
     '',
-    `主题：${title || '（还没想好，请先给我 5 个选题，我挑一个再写）'}`,
-    `类型：${kind}`,
+    '【写作需求】',
+    `主题/标题：${topic}`,
+    `我的要求：${requirements || '（没有额外要求，请围绕标题写一篇完整文章）'}`,
+    `文章类型：${kind}`,
     `目标读者：${audience || '普通读者'}`,
-    `篇幅：约 ${length} 字`,
+    `语气：${tone}`,
+    `目标篇幅：约 ${words} 字（正文，不含代码块和引用）`,
     '',
-    '要求：',
-    '1. 先给 5 个候选标题，再给一句摘要（80 字内）和 3 到 5 个标签。',
+    '【写作要求】',
+    '1. 先给 3 个候选标题，再给一段 80 字以内的摘要，以及 3–5 个标签。',
     '2. 正文用 Markdown：二级标题分节，步骤用有序列表，代码或命令放在代码块里。',
     '3. 讲清楚怎么做、为什么这么做，以及容易踩的坑；不写空话和套话。',
     '4. 不要编造数据、链接或引用；不确定的地方写「待补充」。',
-    '5. 结尾不要重复全文，用一两句话收住。',
+    '5. 直接输出内容，不要解释你正在做什么，也不要用「当然可以」之类的开场白。',
     '',
-    '输出顺序：标题 / 摘要 / 标签 / 正文。',
-  ].join('\n');
+    '【输出顺序】',
+    '一、文章信息：标题 / 摘要 / 标签',
+    '二、正文：Markdown 正文',
+  ];
+  if (needCss) {
+    lines.push(
+      '',
+      '【自定义 CSS】',
+      '另外给出一段 CSS，放在 ```css 代码块里。选择器统一用 & 开头（例如 & .tip { ... }），只影响本文正文；不要写 body、html、:root 或整站样式。',
+    );
+  }
+  if (needJs) {
+    lines.push(
+      '',
+      '【自定义 JavaScript】',
+      '另外给出一段原生 JavaScript，放在 ```js 代码块里，实现需求里提到的交互。禁止使用 document.cookie、localStorage、sessionStorage、fetch、XMLHttpRequest、eval、new Function、import、window.open；不要依赖外部库。',
+    );
+  }
+  lines.push('', '如果信息不够，请按合理假设补全，不要停下来问我；不要为了凑字数重复。');
+  return lines.join('\n');
 }
 
-function refreshAiPrompt() {
+function resetAiPrompt() {
+  aiState.generated = false;
+  aiState.text = '';
+  aiState.dirty = false;
   const box = $('#aiPrompt');
-  if (box) box.value = buildAiPrompt();
+  const output = $('#aiOutput');
+  const copy = $('#aiCopyBtn');
+  const meta = $('#aiPromptMeta');
+  if (box) box.value = '';
+  if (output) output.hidden = true;
+  if (copy) copy.disabled = true;
+  if (meta) meta.textContent = '';
+  if ($('#aiPrompt')) {
+    updateAiWordPresets();
+    setAiStatus(aiIdleStatus());
+  }
 }
 
-if ($('#aiPrompt')) {
-  refreshAiPrompt();
+function generateAiPrompt() {
+  const box = $('#aiPrompt');
+  const output = $('#aiOutput');
+  const copy = $('#aiCopyBtn');
+  if (!box || !output) return '';
+  const text = buildAiPrompt();
+  box.value = text;
+  output.hidden = false;
+  aiState.generated = true;
+  aiState.text = text;
+  aiState.dirty = false;
+  if (copy) copy.disabled = false;
+  const meta = $('#aiPromptMeta');
+  if (meta) meta.textContent = `${text.length} 字符 · 目标约 ${aiWordsValue()} 字`;
+  updateAiWordPresets();
+  setAiStatus(`已生成，目标约 ${aiWordsValue()} 字`);
+  output.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  return text;
+}
+
+async function copyAiText(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* 某些浏览器需要手动复制，走下面的兜底 */ }
+  const box = $('#aiPrompt');
+  if (!box) return false;
+  const wasReadonly = box.hasAttribute('readonly');
+  const previous = box.value;
+  if (wasReadonly) box.removeAttribute('readonly');
+  box.value = text;
+  box.focus();
+  box.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  if (wasReadonly) box.setAttribute('readonly', 'readonly');
+  if (box.value !== previous) box.value = previous;
+  if (ok && box.setSelectionRange) {
+    try { box.setSelectionRange(0, 0); } catch (e) { /* ignore */ }
+  }
+  return ok;
+}
+
+async function copyAiPrompt() {
+  if (!aiState.generated || !aiState.text) {
+    snack('先点「生成提示词」');
+    return;
+  }
+  if (aiState.dirty) {
+    snack('设置有改动，先重新生成提示词');
+    return;
+  }
+  const ok = await copyAiText(aiState.text);
+  if (ok) {
+    setAiStatus('已复制，去 AI 里粘贴吧');
+    snack('提示词已复制，粘到 AI 里就能用');
+  } else {
+    const box = $('#aiPrompt');
+    if (box) box.focus();
+    setAiStatus('自动复制失败，请手动选中提示词复制', 'warn');
+    snack('复制失败，请手动选中提示词复制');
+  }
+}
+
+async function generateAiPromptAndCopy() {
+  const text = generateAiPrompt();
+  if (!text) return;
+  const ok = await copyAiText(text);
+  if (ok) {
+    setAiStatus('已生成并复制，去 AI 里粘贴吧');
+    snack('提示词已生成并复制，去 AI 里粘贴吧');
+  } else {
+    setAiStatus('已生成，点「复制提示词」按钮', 'warn');
+    snack('提示词已生成，点「复制提示词」按钮');
+  }
+}
+
+if ($('#aiPrompt') && $('#aiGenerateBtn')) {
+  const requirementsEl = $('#aiRequirements');
+  const wordsEl = $('#aiWords');
+  const audienceEl = $('#aiAudience');
+  const needCssEl = $('#aiNeedCss');
+  const needJsEl = $('#aiNeedJs');
+
+  if (requirementsEl) {
+    requirementsEl.addEventListener('input', aiControlsChanged);
+    requirementsEl.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        generateAiPromptAndCopy();
+      }
+    });
+  }
+  if (audienceEl) audienceEl.addEventListener('input', aiControlsChanged);
+  const syncAiAddon = (el) => {
+    const label = el && el.closest ? el.closest('.ai-addon') : null;
+    if (label) label.classList.toggle('is-on', !!el.checked);
+  };
+  [needCssEl, needJsEl].forEach((el) => {
+    if (!el) return;
+    syncAiAddon(el);
+    el.addEventListener('change', () => {
+      syncAiAddon(el);
+      aiControlsChanged();
+    });
+  });
+
+  if (wordsEl) {
+    wordsEl.addEventListener('input', aiControlsChanged);
+    wordsEl.addEventListener('blur', () => {
+      const raw = parseInt(wordsEl.value, 10);
+      const next = String(Number.isFinite(raw) ? Math.min(10000, Math.max(200, raw)) : 1200);
+      if (wordsEl.value !== next) {
+        wordsEl.value = next;
+        aiControlsChanged();
+      }
+    });
+  }
+  document.querySelectorAll('[data-ai-words]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (wordsEl) wordsEl.value = btn.dataset.aiWords;
+      aiControlsChanged();
+    });
+  });
+  document.querySelectorAll('[data-ai-idea]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!requirementsEl) return;
+      const idea = btn.dataset.aiIdea || '';
+      const current = requirementsEl.value.trim();
+      requirementsEl.value = current ? `${current}\n${idea}` : idea;
+      requirementsEl.focus();
+      aiControlsChanged();
+    });
+  });
+
+  bindAiPicker('aiKindBtn', 'aiKind', 'aiKindValue', '选择文章类型', AI_KIND_OPTIONS, aiControlsChanged);
+  bindAiPicker('aiToneBtn', 'aiTone', 'aiToneValue', '选择语气', AI_TONE_OPTIONS, aiControlsChanged);
+  editorTitle.addEventListener('input', aiControlsChanged);
+
+  $('#aiGenerateBtn').addEventListener('click', generateAiPromptAndCopy);
+  $('#aiCopyBtn').addEventListener('click', copyAiPrompt);
   $('#aiHelpBtn').addEventListener('click', () => {
     const panel = $('#aiHelper');
     if (panel) panel.open = true;
-    refreshAiPrompt();
+    if (requirementsEl) requirementsEl.focus();
     $('#aiHelper')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
-  bindAiPicker('aiKindBtn', 'aiKind', 'aiKindValue', '选择文章类型', AI_KIND_OPTIONS);
-  bindAiPicker('aiLengthBtn', 'aiLength', 'aiLengthValue', '选择篇幅', AI_LENGTH_OPTIONS);
-  const audienceEl = $('#aiAudience');
-  if (audienceEl) audienceEl.addEventListener('input', refreshAiPrompt);
-  editorTitle.addEventListener('input', refreshAiPrompt);
-  $('#aiRefreshBtn').addEventListener('click', () => { refreshAiPrompt(); snack('已按当前标题重新生成'); });
-  $('#aiCopyBtn').addEventListener('click', async () => {
-    refreshAiPrompt();
-    const text = $('#aiPrompt').value;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (e) {
-      const box = $('#aiPrompt');
-      box.removeAttribute('readonly');
-      box.select();
-      try { document.execCommand('copy'); } catch (err) { /* ignore */ }
-      box.setAttribute('readonly', 'readonly');
-      box.setSelectionRange(0, 0);
-    }
-    snack('提示词已复制，粘到 AI 里就能用');
-  });
+
+  updateAiWordPresets();
+  setAiStatus(aiIdleStatus());
 }
 
 /* ---------- 图片选择器（封面 / 广告共用） ---------- */
@@ -1304,14 +1507,14 @@ async function openCoverPicker(onPick, opts) {
   dlg.hidden = false;
   grid.innerHTML = '<div class="picker-empty">正在加载媒体库…</div>';
   try {
-    const r = await api('/api/admin/media?per_page=48');
-    const imgs = (r.items || []).filter((m) => /^image\//.test(m.mime || ''));
+    const r = await api('/api/admin/media?per_page=60&images=1');
+    const imgs = (r.items || []).filter((m) => mediaIsImage(m));
     if (!imgs.length) {
       grid.innerHTML = '<div class="picker-empty">媒体库里还没有图片，点右上角「上传新图」。</div>';
       return;
     }
     grid.innerHTML = imgs.map((m) =>
-      `<button type="button" class="picker-item" data-media-id="${m.id}" title="${esc(m.filename)}"><img src="${esc(m.url)}" alt="" loading="lazy"></button>`
+      `<button type="button" class="picker-item" data-media-id="${m.id}" title="${esc(m.filename)}"><img src="${esc(mediaThumbSrc(m))}" alt="" loading="lazy" decoding="async" width="240" height="160"></button>`
     ).join('');
   } catch (e) {
     grid.innerHTML = `<div class="picker-empty">${esc(e.message)}</div>`;
@@ -1413,7 +1616,7 @@ async function openEditor(postId) {
   if (tagInput) tagInput.value = '';
   renderTagChips();
   loadTagSuggestions();
-  refreshAiPrompt();
+  resetAiPrompt();
   renderCover();
   renderPreview();
   setTimeout(() => editorTitle.focus(), 50);
@@ -1758,23 +1961,62 @@ function insertAtCursor(textarea, text) {
 }
 
 /* ---------- 媒体库 ---------- */
-const mediaState = { page: 1 };
+const mediaState = { page: 1, pages: 1, q: '', req: 0 };
+const mediaSearchInput = $('#mediaSearch');
+
+function mediaThumbSrc(m) {
+  if (!m) return '';
+  if (m.thumb_url) return m.thumb_url;
+  return m.url ? `${m.url}?thumb=1` : '';
+}
+function mediaIsImage(m) {
+  const mime = String((m && m.mime) || '');
+  // /media/ 对 SVG 强制附件下载，<img> 加载不了；显示成普通文件图标
+  return /^image\//i.test(mime) && !/svg/i.test(mime);
+}
+
 async function loadMedia(page) {
-  mediaState.page = page || 1;
+  const target = Math.max(1, Number(page) || 1);
+  mediaState.page = target;
+  const seq = ++mediaState.req;
+  const grid = $('#mediaGrid');
+  if (!grid) return;
+  grid.setAttribute('aria-busy', 'true');
   try {
-    const d = await api(`/api/admin/media?page=${mediaState.page}&per_page=60`);
-    $('#mediaCountChip').textContent = `共 ${fmtNum(d.total)} 个文件`;
-    $('#mediaPageInfo').textContent = d.total > 60 ? `第 ${d.page} 页` : '';
-    const grid = $('#mediaGrid');
+    const q = mediaState.q;
+    const d = await api(`/api/admin/media?page=${target}&per_page=60&q=${encodeURIComponent(q)}`);
+    if (seq !== mediaState.req) return;
+    const pages = Math.max(1, Number(d.pages) || Math.ceil((d.total || 0) / 60) || 1);
+    mediaState.pages = pages;
+    // 删掉当前页最后一张，或导入/搜索后页数变少：自动退到还有内容的页
+    if (!d.items.length && target > 1) {
+      loadMedia(Math.max(1, Math.min(target - 1, pages)));
+      return;
+    }
+    $('#mediaCountChip').textContent = q
+      ? `找到 ${fmtNum(d.total)} 个文件`
+      : `共 ${fmtNum(d.total)} 个文件`;
+    const pager = $('#mediaPager');
+    if (pager) {
+      pager.hidden = pages <= 1;
+      const info = $('#mediaPageInfo');
+      if (info) info.textContent = `第 ${target} / ${pages} 页`;
+      const prev = $('#mediaPrevBtn');
+      const next = $('#mediaNextBtn');
+      if (prev) prev.disabled = target <= 1;
+      if (next) next.disabled = target >= pages;
+    }
     if (!d.items.length) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>媒体库是空的</h3><p>上传的图片、视频与文件会出现在这里</p></div>`;
+      grid.innerHTML = q
+        ? `<div class="empty-state" style="grid-column:1/-1">${icon('search', 'lg')}<h3>没有找到匹配文件</h3><p>换个文件名关键字试试</p></div>`
+        : `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>媒体库是空的</h3><p>上传的图片、视频与文件会出现在这里</p></div>`;
       return;
     }
     grid.innerHTML = d.items.map(m => {
-      const isImage = (m.mime || '').startsWith('image/');
+      const isImage = mediaIsImage(m);
       const isAudio = (m.mime || '').startsWith('audio/');
       const thumb = isImage
-        ? `<img class="media-thumb-img" src="${esc(m.url)}" alt="${esc(m.filename)}" loading="lazy" style="width:100%;height:120px;object-fit:cover">`
+        ? `<img class="media-thumb-img" src="${esc(mediaThumbSrc(m))}" alt="${esc(m.filename)}" loading="lazy" decoding="async" width="480" height="360" style="width:100%;height:120px;object-fit:cover">`
         : `<div class="media-thumb">${icon(isAudio ? 'music' : (m.mime || '').startsWith('video/') ? 'eye' : 'fileText', 'lg')}</div>`;
       return `<div class="card media-item" data-id="${m.id}">
         ${thumb}
@@ -1784,8 +2026,26 @@ async function loadMedia(page) {
         </div>
       </div>`;
     }).join('');
-  } catch (e) { snack(e.message); }
+  } catch (e) {
+    if (seq === mediaState.req) snack(e.message);
+  } finally {
+    if (seq === mediaState.req) grid.removeAttribute('aria-busy');
+  }
 }
+
+if (mediaSearchInput) {
+  let searchTimer = 0;
+  mediaSearchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      mediaState.q = mediaSearchInput.value.trim();
+      loadMedia(1);
+    }, 220);
+  });
+}
+$('#mediaPrevBtn')?.addEventListener('click', () => loadMedia(mediaState.page - 1));
+$('#mediaNextBtn')?.addEventListener('click', () => loadMedia(mediaState.page + 1));
+
 $('#mediaUploadBtn').addEventListener('click', () => $('#mediaFileInput').click());
 $('#mediaFileInput').addEventListener('change', async (e) => {
   const files = Array.from(e.target.files || []);
@@ -1801,6 +2061,8 @@ $('#mediaFileInput').addEventListener('change', async (e) => {
     } catch (err) { snack(`${file.name}：${err.message}`); }
   }
   e.target.value = '';
+  if (mediaSearchInput) mediaSearchInput.value = '';
+  mediaState.q = '';
   loadMedia(1);
 });
 $('#mediaGrid').addEventListener('click', async (e) => {
@@ -1810,8 +2072,12 @@ $('#mediaGrid').addEventListener('click', async (e) => {
   const id = card.dataset.id;
   const ok = await confirmDialog({ title: '删除媒体', bodyHTML: '仅删除索引（Telegram 上已发送的文件仍保留在你的存储会话中）。确定？', confirmLabel: '删除', danger: true });
   if (!ok) return;
-  try { await api(`/api/admin/media/${id}`, { method: 'DELETE' }); snack('已删除'); loadMedia(mediaState.page); }
-  catch (err) { snack(err.message); }
+  try {
+    await api(`/api/admin/media/${id}`, { method: 'DELETE' });
+    snack('已删除');
+    const left = $('#mediaGrid').querySelectorAll('.media-item').length;
+    loadMedia(left <= 1 && mediaState.page > 1 ? mediaState.page - 1 : mediaState.page);
+  } catch (err) { snack(err.message); }
 });
 
 /* ---------- 访问与 IP ---------- */
@@ -3118,6 +3384,7 @@ function normalizeAd(raw) {
     text: String(it.text || ''),
     link: String(it.link || ''),
     alt: String(it.alt || ''),
+    missing: !!it.missing,
   };
 }
 
@@ -3127,9 +3394,10 @@ function adListEl(slot) {
 
 function adItemHTML(item, index, total, slot) {
   const isImage = item.kind === 'image';
-  const thumb = item.media_id
-    ? `<img src="/media/${Number(item.media_id)}" alt="" loading="lazy">`
-    : '<span>还没选图</span>';
+  const missing = isImage && !!item.missing;
+  const thumb = item.media_id && !missing
+    ? `<img src="/media/${Number(item.media_id)}?thumb=1" alt="" loading="lazy" decoding="async">`
+    : `<span>${missing ? '图片失效' : '还没选图'}</span>`;
   return `<div class="listing-item" data-listing-slot="${slot}" data-listing-index="${index}">
     <div class="listing-item-head">
       <span class="chip outline">${isImage ? '图片' : '文字'}</span>
@@ -3143,6 +3411,7 @@ function adItemHTML(item, index, total, slot) {
     <div class="listing-item-body${isImage ? '' : ' text-only'}">
       ${isImage ? `<div class="listing-thumb-col">
         <div class="listing-thumb${item.media_id ? '' : ' empty'}">${thumb}</div>
+        ${missing ? '<span class="listing-missing">图片已失效（被删除或格式不支持），请重新选择</span>' : ''}
         <button class="btn btn-outlined btn-sm" type="button" data-listing-pick>${item.media_id ? '更换图片' : '选择图片'}</button>
       </div>` : ''}
       <div class="listing-fields">
@@ -3192,7 +3461,7 @@ function wireAdList(slot) {
     }
     if (e.target.closest('[data-listing-pick]')) {
       openCoverPicker((mediaId) => {
-        if (mediaId) { item.media_id = mediaId; renderAdsEditor(); }
+        if (mediaId) { item.media_id = mediaId; item.missing = false; renderAdsEditor(); }
       }, { title: '选择广告图片' });
     }
   });
@@ -3241,6 +3510,10 @@ function collectAds(slot, label) {
       if (!item.media_id) {
         // 不要静默跳过：保存成功但前台没有这条广告，最容易让人以为“设置没生效”
         snack(`${label}有一条图片广告还没选图，先选图或删掉这条`);
+        return null;
+      }
+      if (item.missing) {
+        snack(`${label}有一条广告的图片已失效（被删除或格式不支持），先重新选图或删掉这条`);
         return null;
       }
       out.push({
