@@ -233,7 +233,13 @@ class CacheControlMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        if path.startswith("/api") or path.startswith("/media"):
+        # /media 的成功响应（原图 / Range / 缩略图）自己带了精确的缓存策略：
+        # 原图 public、后台缩略图 private。这里只在处理器没写 Cache-Control 时兜底，
+        # 不能像 API 那样无条件覆盖，否则所有媒体都会退化成 no-store、每次播放都回源。
+        media_cache = path.startswith("/media")
+        if path.startswith("/api"):
+            value = b"no-store"
+        elif media_cache:
             value = b"no-store"
         elif path.startswith("/static") or path.startswith("/favicon"):
             value = b"no-cache"
@@ -243,6 +249,10 @@ class CacheControlMiddleware:
 
         async def send_wrapper(message):
             if message.get("type") == "http.response.start":
+                existing = [(k, v) for k, v in message.get("headers", []) if k.lower() == b"cache-control"]
+                if media_cache and existing:
+                    await send(message)
+                    return
                 headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"cache-control"]
                 headers.append((b"cache-control", value))
                 message = dict(message, headers=headers)
@@ -741,6 +751,13 @@ def create_app() -> FastAPI:
         if fields:
             hint += "：" + "、".join(fields) + " 需要检查一下"
         return JSONResponse({"detail": hint}, status_code=422)
+
+    @app.exception_handler(OverflowError)
+    async def _number_too_large(request: Request, exc: OverflowError):
+        # 路径 / 查询参数里的整数（媒体 ID、文章 ID 等）没有上限，
+        # 超过 SQLite INTEGER 范围时会在绑定参数阶段抛 OverflowError。
+        # 这是客户端传了非法数字，返回 400，不要让中间件兜底成 500。
+        return JSONResponse({"detail": "数字太大了，请换一个合理的值"}, status_code=400)
 
     @app.exception_handler(Exception)
     async def _unhandled_error(request: Request, exc: Exception):

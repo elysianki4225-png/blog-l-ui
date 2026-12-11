@@ -102,7 +102,7 @@ async def change_password(payload: ChangePasswordPayload, request: Request):
 @router.get("/visits")
 async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_page: int = 50):
     common.require_cap(request, "ip")
-    page = max(1, page)
+    page = common.clamp_page(page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
     where = "WHERE v.malicious = 1" if malicious else ""

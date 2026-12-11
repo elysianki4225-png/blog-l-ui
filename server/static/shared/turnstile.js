@@ -189,6 +189,9 @@
         config().then(function (cfg) { start(cfg.site_key, cfg.pass_minutes); });
       }
     });
+    // 调用方（博客启动 / 接口 403）会 await 或 .then 这个 Promise，
+    // 验证通过后才继续加载；漏掉 return 会让 await 立即拿到 undefined。
+    return gatePromise;
   }
 
   window.TurnstileGate = {

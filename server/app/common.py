@@ -12,6 +12,29 @@ from .config import DEV_MODE
 COOKIE_NAME = "myblog_session"
 MIN_PASSWORD_LEN = 8
 
+# 分页 / 主键都来自 URL，必须限制在 SQLite 能接受的范围内：
+# Python 的 int 没有上限，直接绑给 sqlite3 会抛 OverflowError 变成 500。
+MAX_PAGE = 1_000_000
+MAX_SQLITE_INT = 2**63 - 1
+
+
+def clamp_page(page, default: int = 1) -> int:
+    try:
+        value = int(page)
+    except (TypeError, ValueError):
+        return default
+    return min(MAX_PAGE, max(1, value))
+
+
+def safe_row_id(value) -> int:
+    """把外部传进来的主键收敛成 0（不存在）或合法 SQLite 正整数。"""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return number if 1 <= number <= MAX_SQLITE_INT else 0
+
+
 # ---------- 角色与权限 ----------
 # 四个等级：管理员（admin）> 副管理员（manager）> 编辑（editor）> 只读（viewer）。
 # 权限点按「功能域」划分，后端每个接口都要求对应的点；前端只负责把菜单藏起来，
