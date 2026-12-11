@@ -10,6 +10,7 @@
 import ipaddress
 import json
 import re
+import threading
 import urllib.request
 
 from . import db, security
@@ -144,8 +145,24 @@ def pending_ips(limit: int = 15) -> list[str]:
     return [r["ip_raw"] for r in rows]
 
 
+_resolve_lock = threading.Lock()
+
+
 def resolve_pending(limit: int = 15) -> int:
-    """后台任务：识别 pending IPs。返回识别成功（得到已知国家码）的数量。"""
+    """后台任务：识别 pending IPs。返回识别成功（得到已知国家码）的数量。
+
+    启动循环和后台的「访问与 IP」页可能同时触发；用非阻塞锁保证同一时刻
+    只有一批出境查询，避免线程池里堆积重复任务（每个任务都会占内存和网络）。
+    """
+    if not _resolve_lock.acquire(blocking=False):
+        return 0
+    try:
+        return _resolve_pending_locked(limit)
+    finally:
+        _resolve_lock.release()
+
+
+def _resolve_pending_locked(limit: int = 15) -> int:
     try:
         from .common import get_setting
         if (get_setting("geo_lookup", "1") or "1").strip() == "0":
