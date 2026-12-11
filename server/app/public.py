@@ -403,7 +403,7 @@ def get_author_profile() -> dict:
     cfg = common.get_settings_dict([
         "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
-        "about_bio", "about_email", "about_website", "about_quote", "about_social",
+        "about_bio", "about_email", "about_website", "about_social",
     ])
     name = (cfg["author_name"] or "").strip()
     bio = (cfg["author_bio"] or "").strip()
@@ -429,7 +429,6 @@ def get_author_profile() -> dict:
         "bio": (cfg["about_bio"] or "").strip(),
         "email": email,
         "website": website,
-        "quote": (cfg["about_quote"] or "").strip(),
         "social": _parse_social_links(cfg["about_social"] or ""),
     }
     return {

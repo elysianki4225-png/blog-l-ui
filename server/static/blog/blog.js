@@ -145,7 +145,6 @@ function applyAboutProfile(about) {
   if (!box) return;
   const data = about && typeof about === 'object' ? about : {};
   const longBio = String(data.bio || '').trim();
-  const quote = String(data.quote || '').trim();
   const email = String(data.email || '').trim();
   const website = String(data.website || '').trim();
   const hasSafeWebsite = /^https?:[/][/]/i.test(website);
@@ -155,12 +154,6 @@ function applyAboutProfile(about) {
     longEl.textContent = longBio;
     longEl.hidden = !longBio;
   }
-  const quoteEl = $('#aboutQuote');
-  if (quoteEl) {
-    quoteEl.textContent = quote;
-    quoteEl.hidden = !quote;
-  }
-
   const links = $('#aboutLinks');
   if (links) {
     links.innerHTML = '';
@@ -185,7 +178,7 @@ function applyAboutProfile(about) {
     });
     links.hidden = !links.childElementCount;
   }
-  box.hidden = !(longBio || quote || (links && !links.hidden));
+  box.hidden = !(longBio || (links && !links.hidden));
 }
 
 /* ---------- 友链 ---------- */
