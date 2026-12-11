@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFil
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import ads, archive_sync, common, cors, db, public, security, site_guard, thumbs, turnstile
+from . import ads, archive_sync, common, community, cors, db, public, security, site_guard, thumbs, turnstile
 from .config import CONFIG, PROXY_CACHE_DIR, safe_local_media_path
 from .telegram import TelegramClient, TelegramError
 
@@ -369,6 +369,15 @@ class SettingsPayload(BaseModel):
     author_gender_custom: Optional[str] = None
     author_frame: Optional[str] = None
     author_frame_css: Optional[str] = None
+    # ---- 关于页补充信息 ----
+    about_bio: Optional[str] = None
+    about_location: Optional[str] = None
+    about_occupation: Optional[str] = None
+    about_hobbies: Optional[str] = None
+    about_email: Optional[str] = None
+    about_website: Optional[str] = None
+    about_quote: Optional[str] = None
+    about_social: Optional[str] = None
     turnstile_enabled: Optional[bool] = None
     turnstile_login: Optional[bool] = None
     turnstile_blog_gate: Optional[bool] = None
@@ -451,6 +460,8 @@ async def get_settings(request: Request):
         "site_title", "setup_done", "media_storage",
         "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
+        "about_bio", "about_location", "about_occupation", "about_hobbies",
+        "about_email", "about_website", "about_quote", "about_social",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_secret", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
@@ -484,6 +495,14 @@ async def get_settings(request: Request):
         "author_gender_custom": public.normalize_gender_custom(s["author_gender_custom"]),
         "author_frame": s["author_frame"] or "none",
         "author_frame_css": s["author_frame_css"] or "",
+        "about_bio": s["about_bio"] or "",
+        "about_location": s["about_location"] or "",
+        "about_occupation": s["about_occupation"] or "",
+        "about_hobbies": s["about_hobbies"] or "",
+        "about_email": s["about_email"] or "",
+        "about_website": s["about_website"] or "",
+        "about_quote": s["about_quote"] or "",
+        "about_social": s["about_social"] or "",
         "turnstile_enabled": s["turnstile_enabled"] == "1",
         "turnstile_login": s["turnstile_login"] == "1",
         "turnstile_blog_gate": s["turnstile_blog_gate"] == "1",
@@ -591,6 +610,29 @@ async def put_settings(payload: SettingsPayload, request: Request):
         updates["author_frame"] = frame or "none"
     if payload.author_frame_css is not None:
         updates["author_frame_css"] = clean_frame_css(payload.author_frame_css)
+    # ---- 关于页补充信息 ----
+    if payload.about_bio is not None:
+        updates["about_bio"] = payload.about_bio.strip()[:2000]
+    if payload.about_location is not None:
+        updates["about_location"] = payload.about_location.strip()[:80]
+    if payload.about_occupation is not None:
+        updates["about_occupation"] = payload.about_occupation.strip()[:80]
+    if payload.about_hobbies is not None:
+        updates["about_hobbies"] = payload.about_hobbies.strip()[:200]
+    if payload.about_email is not None:
+        email = payload.about_email.strip()[:120]
+        if email and not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,120}", email):
+            raise HTTPException(status_code=400, detail="邮箱格式不对")
+        updates["about_email"] = email
+    if payload.about_website is not None:
+        website = payload.about_website.strip()[:500]
+        if website and not website.lower().startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="个人网站必须以 http:// 或 https:// 开头")
+        updates["about_website"] = website
+    if payload.about_quote is not None:
+        updates["about_quote"] = payload.about_quote.strip()[:200]
+    if payload.about_social is not None:
+        updates["about_social"] = public.normalize_social_links(payload.about_social)[:2000]
     # ---- Cloudflare Turnstile ----
     if payload.turnstile_site_key is not None:
         key = payload.turnstile_site_key.strip()[:100]
@@ -800,6 +842,8 @@ def build_backup_payload() -> bytes:
     safe_settings = [
         "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
+        "about_bio", "about_location", "about_occupation", "about_hobbies",
+        "about_email", "about_website", "about_quote", "about_social",
         "announcement_enabled", "announcement_text",
         "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
@@ -846,6 +890,9 @@ def build_backup_payload() -> bytes:
         ip_blocks = [dict(r) for r in conn.execute(
             "SELECT cidr, reason, created_at, created_by FROM ip_blocks"
         ).fetchall()]
+        friend_links = community.export_friends(conn)
+        albums = community.export_albums(conn)
+        album_photos = community.export_album(conn)
     doc = {
         "format": "myblog-backup",
         "version": 2,
@@ -854,6 +901,7 @@ def build_backup_payload() -> bytes:
         "counts": {
             "posts": len(posts), "published": sum(1 for p in posts if p["status"] == "published"),
             "media": len(media), "blocks": len(ip_blocks),
+            "friends": len(friend_links), "albums": len(albums), "album": len(album_photos),
         },
         "settings": settings,
         "posts": posts,
@@ -861,6 +909,9 @@ def build_backup_payload() -> bytes:
         "counters": counters,
         "stats_daily": stats_daily,
         "ip_blocks": ip_blocks,
+        "friend_links": friend_links,
+        "albums": albums,
+        "album_photos": album_photos,
     }
     return json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")
 
@@ -928,6 +979,9 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
     counters = doc.get("counters") if isinstance(doc.get("counters"), list) else []
     stats_daily = doc.get("stats_daily") if isinstance(doc.get("stats_daily"), list) else []
     blocks = doc.get("ip_blocks") if isinstance(doc.get("ip_blocks"), list) else []
+    friend_links = doc.get("friend_links") if isinstance(doc.get("friend_links"), list) else []
+    albums = doc.get("albums") if isinstance(doc.get("albums"), list) else []
+    album_photos = doc.get("album_photos") if isinstance(doc.get("album_photos"), list) else []
 
     snapshot = _snapshot_db_file()
 
@@ -940,6 +994,9 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("DELETE FROM post_tags")
             conn.execute("DELETE FROM posts")
+            conn.execute("DELETE FROM album_photos")
+            conn.execute("DELETE FROM albums")
+            conn.execute("DELETE FROM friend_links")
             conn.execute("DELETE FROM media")
             conn.execute("DELETE FROM ip_blocks")
             conn.execute("DELETE FROM counters")
@@ -1029,6 +1086,15 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                             int(val(part, "size", 0) or 0), val(part, "message_id"),
                         ),
                     )
+            restored_albums = community.restore_albums(conn, albums)
+            if not restored_albums:
+                conn.execute(
+                    "INSERT INTO albums(id, name, description, sort_order, created_at) "
+                    "VALUES (1, '默认相册', '', 0, ?)", (security.iso_now(),)
+                )
+                restored_albums = 1
+            restored_friends = community.restore_friends(conn, friend_links)
+            restored_album = community.restore_album(conn, album_photos)
             if db.fts_mode() != "none":
                 # 旧实现只替换了 posts，没有重建索引：搜索结果会沿用旧文章的内容，
                 # 新导入的文章反而搜不到。这里按 posts 全量重建一次（普通 FTS5 表
@@ -1107,6 +1173,9 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
         "media": len(media),
         "blocks": len(blocks),
         "settings": restored_keys,
+        "friends": restored_friends,
+        "albums": restored_albums,
+        "album": restored_album,
     }
 
 
@@ -1117,6 +1186,8 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
 SETTINGS_EXPORT_KEYS = [
     "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
     "author_frame", "author_frame_css",
+    "about_bio", "about_location", "about_occupation", "about_hobbies",
+    "about_email", "about_website", "about_quote", "about_social",
     "announcement_enabled", "announcement_text",
     "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
     "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
@@ -1238,6 +1309,26 @@ def _sanitize_setting(key: str, value) -> str:
         raw = raw[:40]
     elif key == "author_bio":
         raw = raw[:300]
+    elif key == "about_bio":
+        raw = raw[:2000]
+    elif key == "about_location":
+        raw = raw[:80]
+    elif key == "about_occupation":
+        raw = raw[:80]
+    elif key == "about_hobbies":
+        raw = raw[:200]
+    elif key == "about_email":
+        raw = raw[:120]
+        if raw and not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,120}", raw):
+            raise ValueError("邮箱格式不对")
+    elif key == "about_website":
+        raw = raw[:500]
+        if raw and not raw.lower().startswith(("http://", "https://")):
+            raise ValueError("个人网站必须以 http:// 或 https:// 开头")
+    elif key == "about_quote":
+        raw = raw[:200]
+    elif key == "about_social":
+        raw = public.normalize_social_links(raw)[:2000]
     elif key == "author_gender":
         if raw not in public.GENDER_LABELS:
             raise ValueError("性别选项无效")
@@ -1406,7 +1497,10 @@ async def import_from_telegram(request: Request, confirm: int = 0):
 RESET_GROUPS = {
     "appearance": [
         "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
-        "author_frame", "author_frame_css", "announcement_enabled", "announcement_text",
+        "author_frame", "author_frame_css",
+        "about_bio", "about_location", "about_occupation", "about_hobbies",
+        "about_email", "about_website", "about_quote", "about_social",
+        "announcement_enabled", "announcement_text",
     ],
     "security": [
         "turnstile_enabled", "turnstile_site_key", "turnstile_secret", "turnstile_login",

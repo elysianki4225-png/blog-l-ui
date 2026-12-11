@@ -376,6 +376,7 @@ function enterApp(user) {
 /* ---------- 导航 ---------- */
 const pageTitles = {
   dashboard: '概览', posts: '文章管理', editor: '写文章', media: '媒体库',
+  album: '相册', friends: '友链',
   ip: '访问与 IP', accounts: '账号与权限', settings: '设置', sandwich: '三明治',
 };
 const paneTitles = {
@@ -387,6 +388,8 @@ const pageSubtitles = {
   posts: '管理文章、草稿、置顶与发布状态（点旗帜图标置顶）',
   editor: '写作、封面、标签与实时预览',
   media: '集中管理图片、视频与音频文件',
+  album: '上传、说明与整理博客相册；一次只加载一页，照片再多也不卡',
+  friends: '配置博客侧边栏展示的友情链接',
   ip: '访客日志、封禁记录与地区分布',
   accounts: '管理员账号、角色与登录设备',
   settings: '站点、安全、存储与网络配置',
@@ -402,7 +405,8 @@ const paneSubtitles = {
 };
 // 左侧菜单 → 页面；带面板的菜单都落在 settings 页里，用 data-pane 切换卡片
 const NAV_PAGE = {
-  dashboard: 'dashboard', posts: 'posts', media: 'media', ip: 'ip', accounts: 'accounts',
+  dashboard: 'dashboard', posts: 'posts', media: 'media', album: 'album', friends: 'friends',
+  ip: 'ip', accounts: 'accounts',
   appearance: 'settings', site: 'settings', ads: 'settings',
   security: 'settings', storage: 'settings', network: 'settings', sandwich: 'sandwich',
 };
@@ -440,6 +444,8 @@ function activatePage(name) {
   closeMobileNav();
   if (page === 'dashboard') loadDashboard();
   if (page === 'media') loadMedia(mediaState.page || 1);
+  if (page === 'album') loadAlbumGroups();
+  if (page === 'friends') loadFriends();
   if (page === 'ip') { loadVisits(1); loadBlocks(); }
   if (page === 'accounts') loadAccounts();
   if (page === 'settings') {
@@ -2099,6 +2105,649 @@ $('#mediaGrid').addEventListener('click', async (e) => {
   } catch (err) { snack(err.message); }
 });
 
+
+/* ---------- 友链 ---------- */
+const friendsState = { items: [], editing: 0, loading: false };
+
+function friendAvatarNode(item) {
+  const wrap = document.createElement('span');
+  wrap.className = 'friend-admin-avatar';
+  const raw = String((item && item.avatar) || '');
+  if (raw && (raw.startsWith('/') || /^https?:\/\//i.test(raw))) {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    img.src = raw;
+    img.onerror = () => { img.remove(); wrap.textContent = String(item.name || '友').slice(0, 1); };
+    wrap.appendChild(img);
+  } else {
+    wrap.textContent = String((item && item.name) || '友').slice(0, 1);
+  }
+  return wrap;
+}
+
+function renderFriendsAdmin() {
+  const list = $('#friendAdminList');
+  if (!list) return;
+  list.innerHTML = '';
+  const count = $('#friendCount');
+  if (count) count.textContent = `${friendsState.items.length} 条`;
+  if (!friendsState.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'friend-admin-empty';
+    empty.textContent = '还没有友链。填写左侧表单，保存后会立刻出现在博客侧边栏。';
+    list.appendChild(empty);
+    return;
+  }
+  friendsState.items.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'friend-admin-item';
+    row.dataset.friendId = String(item.id);
+    row.appendChild(friendAvatarNode(item));
+    const main = document.createElement('div');
+    main.className = 'friend-admin-main';
+    const name = document.createElement('b');
+    name.textContent = item.name || '（未命名）';
+    const rawUrl = String(item.url || '');
+    const link = /^https?:\/\//i.test(rawUrl) ? document.createElement('a') : document.createElement('span');
+    if (link.tagName === 'A') {
+      link.href = rawUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
+    link.textContent = rawUrl;
+    main.append(name, link);
+    if (item.description) {
+      const desc = document.createElement('span');
+      desc.textContent = item.description;
+      main.appendChild(desc);
+    }
+    row.appendChild(main);
+    const chip = document.createElement('span');
+    chip.className = 'chip' + (item.enabled ? ' primary' : ' outline');
+    chip.textContent = item.enabled ? '显示' : '隐藏';
+    const actions = document.createElement('span');
+    actions.className = 'friend-admin-actions';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'icon-btn small';
+    edit.dataset.friendEdit = String(item.id);
+    edit.setAttribute('aria-label', `编辑 ${item.name}`);
+    edit.innerHTML = icon('edit', 'sm');
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'icon-btn small danger';
+    del.dataset.friendDelete = String(item.id);
+    del.setAttribute('aria-label', `删除 ${item.name}`);
+    del.innerHTML = icon('trash', 'sm');
+    actions.append(chip, edit, del);
+    row.appendChild(actions);
+    list.appendChild(row);
+  });
+  if (window.hydrateIcons) hydrateIcons(list);
+}
+
+async function loadFriends() {
+  if (friendsState.loading) return;
+  friendsState.loading = true;
+  const list = $('#friendAdminList');
+  if (list) list.innerHTML = '<div class="friend-admin-empty">正在加载友链…</div>';
+  try {
+    const d = await api('/api/admin/friends');
+    friendsState.items = Array.isArray(d.items) ? d.items : [];
+    renderFriendsAdmin();
+  } catch (e) {
+    if (list) list.innerHTML = '<div class="friend-admin-empty">友链加载失败，点这里重试</div>';
+    snack(e.message);
+  } finally {
+    friendsState.loading = false;
+  }
+}
+
+function resetFriendForm() {
+  friendsState.editing = 0;
+  const set = (id, value) => { const el = $('#' + id); if (el) el.value = value; };
+  set('friendName', '');
+  set('friendUrl', '');
+  set('friendDesc', '');
+  set('friendAvatar', '');
+  set('friendOrder', '0');
+  const enabled = $('#friendEnabled');
+  if (enabled) enabled.checked = true;
+  const title = $('#friendFormTitle');
+  if (title) title.textContent = '添加友链';
+  const cancel = $('#friendCancelBtn');
+  if (cancel) cancel.hidden = true;
+}
+
+function fillFriendForm(item) {
+  friendsState.editing = Number(item.id) || 0;
+  const set = (id, value) => { const el = $('#' + id); if (el) el.value = value == null ? '' : value; };
+  set('friendName', item.name);
+  set('friendUrl', item.url);
+  set('friendDesc', item.description);
+  set('friendAvatar', item.avatar);
+  set('friendOrder', item.sort_order || 0);
+  const enabled = $('#friendEnabled');
+  if (enabled) enabled.checked = !!item.enabled;
+  const title = $('#friendFormTitle');
+  if (title) title.textContent = '编辑友链';
+  const cancel = $('#friendCancelBtn');
+  if (cancel) cancel.hidden = false;
+  const card = $('#friendName');
+  if (card) card.focus({ preventScroll: true });
+}
+
+$('#friendSaveBtn')?.addEventListener('click', async () => {
+  const name = ($('#friendName').value || '').trim();
+  const url = ($('#friendUrl').value || '').trim();
+  if (!name) { snack('请填写友链名称'); $('#friendName').focus(); return; }
+  if (!/^https?:\/\//i.test(url)) { snack('友链链接必须以 http:// 或 https:// 开头'); $('#friendUrl').focus(); return; }
+  const body = {
+    name,
+    url,
+    description: ($('#friendDesc').value || '').trim(),
+    avatar: ($('#friendAvatar').value || '').trim(),
+    sort_order: Number($('#friendOrder').value) || 0,
+    enabled: !!$('#friendEnabled').checked,
+  };
+  const btn = $('#friendSaveBtn');
+  const done = setButtonBusy(btn, '保存中…');
+  try {
+    if (friendsState.editing) {
+      await api(`/api/admin/friends/${friendsState.editing}`, { method: 'PUT', body });
+      snack('友链已更新');
+    } else {
+      await api('/api/admin/friends', { method: 'POST', body });
+      snack('友链已添加');
+    }
+    resetFriendForm();
+    await loadFriends();
+  } catch (e) { snack(e.message); }
+  finally { done(); }
+});
+$('#friendCancelBtn')?.addEventListener('click', resetFriendForm);
+$('#friendAdminList')?.addEventListener('click', async (e) => {
+  const editBtn = e.target.closest('[data-friend-edit]');
+  if (editBtn) {
+    const item = friendsState.items.find((it) => Number(it.id) === Number(editBtn.dataset.friendEdit));
+    if (item) fillFriendForm(item);
+    return;
+  }
+  const delBtn = e.target.closest('[data-friend-delete]');
+  if (!delBtn) return;
+  const item = friendsState.items.find((it) => Number(it.id) === Number(delBtn.dataset.friendDelete));
+  if (!item) return;
+  const ok = await confirmDialog({
+    title: '删除友链',
+    bodyHTML: `确定从博客侧边栏移除 <b>${esc(item.name)}</b> 吗？`,
+    confirmLabel: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/admin/friends/${item.id}`, { method: 'DELETE' });
+    snack('友链已删除');
+    if (friendsState.editing === Number(item.id)) resetFriendForm();
+    await loadFriends();
+  } catch (err) { snack(err.message); }
+});
+
+/* ---------- 相册 ---------- */
+const albumAdminState = { page: 1, pages: 1, total: 0, req: 0, uploading: false, albumId: 0, albums: [], editingAlbum: 0 };
+const ALBUM_ADMIN_PAGE_SIZE = 48;
+
+function albumGroupName(id) {
+  const item = albumAdminState.albums.find((a) => Number(a.id) === Number(id));
+  return item ? item.name : '';
+}
+
+function updateAlbumUploadTarget() {
+  const el = $('#albumUploadTarget');
+  if (!el) return;
+  const name = albumGroupName(albumAdminState.albumId);
+  el.textContent = name ? `当前：${name}` : '';
+}
+
+function resetAlbumGroupForm() {
+  albumAdminState.editingAlbum = 0;
+  $('#albumGroupName').value = '';
+  $('#albumGroupDesc').value = '';
+  $('#albumGroupOrder').value = '0';
+  const btn = $('#albumGroupSaveBtn');
+  if (btn) btn.innerHTML = icon('plus', 'sm') + '新建相册';
+  const cancel = $('#albumGroupCancelBtn');
+  if (cancel) cancel.hidden = true;
+}
+
+function renderAlbumGroups() {
+  const list = $('#albumGroupList');
+  if (!list) return;
+  list.innerHTML = '';
+  const count = $('#albumGroupCount');
+  if (count) count.textContent = `${albumAdminState.albums.length} 个`;
+  if (!albumAdminState.albums.length) {
+    const empty = document.createElement('div');
+    empty.className = 'album-group-empty';
+    empty.textContent = '还没有相册分组。';
+    list.appendChild(empty);
+    return;
+  }
+  albumAdminState.albums.forEach((album) => {
+    const wrap = document.createElement('span');
+    wrap.className = 'album-group-item' + (Number(album.id) === Number(albumAdminState.albumId) ? ' active' : '');
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    pick.className = 'album-group-pick';
+    pick.dataset.albumPick = String(album.id);
+    const name = document.createElement('b');
+    name.textContent = album.name || '未命名相册';
+    const num = document.createElement('span');
+    num.textContent = `${album.count || 0} 张`;
+    pick.append(name, num);
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'album-group-edit';
+    edit.dataset.albumEdit = String(album.id);
+    edit.title = '编辑相册名称';
+    edit.setAttribute('aria-label', `编辑 ${album.name}`);
+    edit.innerHTML = icon('edit', 'sm');
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'icon-btn small danger';
+    del.dataset.albumGroupDelete = String(album.id);
+    del.title = '删除相册分组（照片仍保留在媒体库）';
+    del.setAttribute('aria-label', `删除 ${album.name}`);
+    del.innerHTML = icon('trash', 'sm');
+    wrap.append(pick, edit, del);
+    list.appendChild(wrap);
+  });
+  if (window.hydrateIcons) hydrateIcons(list);
+  updateAlbumUploadTarget();
+}
+
+async function loadAlbumGroups() {
+  try {
+    const d = await api('/api/admin/albums');
+    albumAdminState.albums = Array.isArray(d.items) ? d.items : [];
+    if (!albumAdminState.albums.some((a) => Number(a.id) === Number(albumAdminState.albumId))) {
+      albumAdminState.albumId = albumAdminState.albums.length ? Number(albumAdminState.albums[0].id) : 0;
+    }
+    renderAlbumGroups();
+    await loadAlbumAdmin(1);
+  } catch (e) { snack(e.message); }
+}
+
+function selectAlbum(id) {
+  if (albumAdminState.uploading) { snack('照片还在上传，等这批传完再切换相册'); return; }
+  albumAdminState.albumId = Number(id) || 0;
+  albumAdminState.loaded = false;
+  renderAlbumGroups();
+  loadAlbumAdmin(1);
+}
+
+$('#albumGroupSaveBtn')?.addEventListener('click', async () => {
+  if (albumAdminState.uploading) { snack('照片还在上传，等这批传完再管理相册分组'); return; }
+  const name = ($('#albumGroupName').value || '').trim();
+  if (!name) { snack('请填写相册名称'); $('#albumGroupName').focus(); return; }
+  const body = {
+    name,
+    description: ($('#albumGroupDesc').value || '').trim(),
+    sort_order: Number($('#albumGroupOrder').value) || 0,
+  };
+  const btn = $('#albumGroupSaveBtn');
+  const done = setButtonBusy(btn, '保存中…');
+  try {
+    if (albumAdminState.editingAlbum) {
+      await api(`/api/admin/albums/${albumAdminState.editingAlbum}`, { method: 'PUT', body });
+      snack('相册已更新');
+    } else {
+      const r = await api('/api/admin/albums', { method: 'POST', body });
+      albumAdminState.albumId = Number(r.album && r.album.id) || albumAdminState.albumId;
+      snack('相册已创建');
+    }
+    resetAlbumGroupForm();
+    await loadAlbumGroups();
+  } catch (e) { snack(e.message); }
+  finally { done(); }
+});
+$('#albumGroupCancelBtn')?.addEventListener('click', resetAlbumGroupForm);
+$('#albumGroupList')?.addEventListener('click', async (e) => {
+  if (albumAdminState.uploading) { snack('照片还在上传，等这批传完再管理相册分组'); return; }
+  const pick = e.target.closest('[data-album-pick]');
+  if (pick) { selectAlbum(pick.dataset.albumPick); return; }
+  const edit = e.target.closest('[data-album-edit]');
+  if (edit) {
+    const item = albumAdminState.albums.find((a) => Number(a.id) === Number(edit.dataset.albumEdit));
+    if (!item) return;
+    albumAdminState.editingAlbum = Number(item.id);
+    $('#albumGroupName').value = item.name || '';
+    $('#albumGroupDesc').value = item.description || '';
+    $('#albumGroupOrder').value = item.sort_order || 0;
+    const btn = $('#albumGroupSaveBtn');
+    if (btn) btn.innerHTML = icon('save', 'sm') + '保存相册';
+    $('#albumGroupCancelBtn').hidden = false;
+    $('#albumGroupName').focus({ preventScroll: true });
+    return;
+  }
+  const del = e.target.closest('[data-album-group-delete]');
+  if (!del) return;
+  const item = albumAdminState.albums.find((a) => Number(a.id) === Number(del.dataset.albumGroupDelete));
+  if (!item) return;
+  const ok = await confirmDialog({
+    title: '删除相册分组',
+    bodyHTML: `确定删除 <b>${esc(item.name)}</b> 吗？相册里的照片会从相册移除，但<b>不会删除媒体库里的原图</b>。`,
+    confirmLabel: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/admin/albums/${item.id}`, { method: 'DELETE' });
+    snack('相册已删除');
+    if (Number(albumAdminState.albumId) === Number(item.id)) albumAdminState.albumId = 0;
+    if (albumAdminState.editingAlbum === Number(item.id)) resetAlbumGroupForm();
+    await loadAlbumGroups();
+  } catch (err) { snack(err.message); }
+});
+
+function albumAdminThumb(item) {
+  const img = document.createElement('img');
+  img.alt = item.caption || item.filename || '相册照片';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.width = 480;
+  img.height = 360;
+  img.src = item.thumb_url || item.url;
+  img.onerror = () => { img.onerror = null; img.src = item.url; };
+  return img;
+}
+
+function renderAlbumAdmin(d) {
+  const grid = $('#albumAdminGrid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  const items = Array.isArray(d.items) ? d.items : [];
+  albumAdminState.total = Number(d.total) || 0;
+  albumAdminState.pages = Math.max(1, Number(d.pages) || 1);
+  albumAdminState.page = Math.max(1, Number(d.page) || 1);
+  const count = $('#albumAdminCount');
+  if (count) count.textContent = `共 ${fmtNum(albumAdminState.total)} 张照片`;
+  const pager = $('#albumAdminPager');
+  if (pager) {
+    pager.hidden = albumAdminState.pages <= 1;
+    const info = $('#albumAdminPageInfo');
+    if (info) info.textContent = `第 ${albumAdminState.page} / ${albumAdminState.pages} 页`;
+    const prev = $('#albumAdminPrev');
+    const next = $('#albumAdminNext');
+    if (prev) prev.disabled = albumAdminState.page <= 1;
+    if (next) next.disabled = albumAdminState.page >= albumAdminState.pages;
+  }
+  if (!items.length) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>相册还是空的</h3><p>在上面选择照片上传，或从媒体库按 ID 添加</p></div>`;
+    return;
+  }
+  items.forEach((item) => {
+    const card = document.createElement('div');
+    card.className = 'card media-item album-admin-item';
+    card.dataset.albumId = String(item.id);
+    card.appendChild(albumAdminThumb(item));
+    const meta = document.createElement('div');
+    meta.className = 'album-admin-meta';
+    const caption = document.createElement('input');
+    caption.type = 'text';
+    caption.className = 'album-caption-input';
+    caption.maxLength = 200;
+    caption.placeholder = '照片说明（可留空）';
+    caption.value = item.caption || '';
+    caption.dataset.albumCaption = String(item.id);
+    const orderRow = document.createElement('label');
+    orderRow.className = 'album-order-row';
+    const orderLabel = document.createElement('span');
+    orderLabel.textContent = '排序';
+    const orderInput = document.createElement('input');
+    orderInput.type = 'number';
+    orderInput.min = '-999999';
+    orderInput.max = '999999';
+    orderInput.value = String(item.sort_order || 0);
+    orderInput.dataset.albumOrder = String(item.id);
+    orderInput.title = '数字越小越靠前';
+    orderInput.setAttribute('aria-label', '照片排序，数字越小越靠前');
+    orderRow.append(orderLabel, orderInput);
+    const sub = document.createElement('div');
+    sub.className = 'sub';
+    const name = document.createElement('span');
+    name.textContent = item.filename || '';
+    name.title = item.filename || '';
+    name.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    const storage = document.createElement('span');
+    storage.className = 'storage-tag ' + (item.storage === 'local' ? 'local' : '');
+    storage.textContent = item.storage === 'telegram' ? 'TG' : '磁盘';
+    sub.append(name, storage);
+    const actions = document.createElement('div');
+    actions.className = 'album-admin-actions';
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'btn btn-text btn-sm';
+    save.dataset.albumSaveCaption = String(item.id);
+    save.textContent = '保存';
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'icon-btn small danger';
+    del.dataset.albumDelete = String(item.id);
+    del.title = '从相册移除（不删除媒体文件）';
+    del.setAttribute('aria-label', '从相册移除');
+    del.innerHTML = icon('trash', 'sm');
+    actions.append(save, del);
+    meta.append(caption, orderRow, sub, actions);
+    card.appendChild(meta);
+    grid.appendChild(card);
+  });
+  if (window.hydrateIcons) hydrateIcons(grid);
+}
+
+async function loadAlbumAdmin(page) {
+  const target = Math.max(1, Number(page) || 1);
+  albumAdminState.page = target;
+  const seq = ++albumAdminState.req;
+  const grid = $('#albumAdminGrid');
+  if (!grid) return;
+  grid.setAttribute('aria-busy', 'true');
+  try {
+    const albumQuery = albumAdminState.albumId ? `&album_id=${albumAdminState.albumId}` : '';
+    const d = await api(`/api/admin/album?page=${target}&per_page=${ALBUM_ADMIN_PAGE_SIZE}${albumQuery}`);
+    if (seq !== albumAdminState.req) return;
+    if (!d.items.length && target > 1) {
+      loadAlbumAdmin(Math.max(1, Math.min(target - 1, d.pages || 1)));
+      return;
+    }
+    renderAlbumAdmin(d);
+  } catch (e) {
+    if (seq === albumAdminState.req) snack(e.message);
+  } finally {
+    if (seq === albumAdminState.req) grid.removeAttribute('aria-busy');
+  }
+}
+
+$('#albumAdminPrev')?.addEventListener('click', () => { if (albumAdminState.page > 1) loadAlbumAdmin(albumAdminState.page - 1); });
+$('#albumAdminNext')?.addEventListener('click', () => { if (albumAdminState.page < albumAdminState.pages) loadAlbumAdmin(albumAdminState.page + 1); });
+$('#albumAdminRefresh')?.addEventListener('click', () => loadAlbumGroups());
+
+async function saveAlbumCaption(id, input, btn) {
+  const done = setButtonBusy(btn, '保存中…');
+  const orderInput = $(`[data-album-order="${id}"]`);
+  const body = { caption: (input.value || '').trim() };
+  if (orderInput) body.sort_order = Number(orderInput.value) || 0;
+  try {
+    await api(`/api/admin/album/${id}`, { method: 'PUT', body });
+    snack('照片说明与排序已保存');
+    await loadAlbumAdmin(albumAdminState.page);
+  } catch (e) { snack(e.message); }
+  finally { done(); }
+}
+
+$('#albumAdminGrid')?.addEventListener('click', async (e) => {
+  const saveBtn = e.target.closest('[data-album-save-caption]');
+  if (saveBtn) {
+    const id = Number(saveBtn.dataset.albumSaveCaption);
+    const input = $(`[data-album-caption="${id}"]`);
+    if (input) await saveAlbumCaption(id, input, saveBtn);
+    return;
+  }
+  const delBtn = e.target.closest('[data-album-delete]');
+  if (!delBtn) return;
+  const id = Number(delBtn.dataset.albumDelete);
+  const ok = await confirmDialog({
+    title: '从相册移除',
+    bodyHTML: '只从相册移除这张照片，<b>不会删除媒体库里的原图</b>。确定？',
+    confirmLabel: '移除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/admin/album/${id}`, { method: 'DELETE' });
+    snack('已从相册移除');
+    const left = $('#albumAdminGrid').querySelectorAll('.album-admin-item').length;
+    loadAlbumAdmin(left <= 1 && albumAdminState.page > 1 ? albumAdminState.page - 1 : albumAdminState.page);
+  } catch (err) { snack(err.message); }
+});
+$('#albumAdminGrid')?.addEventListener('keydown', async (e) => {
+  if (e.key !== 'Enter') return;
+  const caption = e.target.closest('[data-album-caption]');
+  const order = e.target.closest('[data-album-order]');
+  const id = Number((caption && caption.dataset.albumCaption) || (order && order.dataset.albumOrder));
+  if (!id) return;
+  e.preventDefault();
+  const input = $(`[data-album-caption="${id}"]`);
+  const btn = $(`[data-album-save-caption="${id}"]`);
+  if (input && btn) await saveAlbumCaption(id, input, btn);
+});
+
+function albumIsImageFile(file) {
+  if (!file) return false;
+  const type = String(file.type || '');
+  if (type.startsWith('image/')) return !/svg/i.test(type);
+  return /\.(png|jpe?g|webp|gif|avif)$/i.test(file.name || '');
+}
+
+function setAlbumUploadUI(active, text) {
+  albumAdminState.uploading = active;
+  const input = $('#albumFileInput');
+  if (input) input.disabled = active;
+  const btn = $('#albumAddIdsBtn');
+  if (btn) btn.disabled = active;
+  const bar = $('#albumProgress');
+  if (bar) bar.hidden = !active && !text;
+  const status = $('#albumUploadStatus');
+  if (status && text != null) status.textContent = text;
+}
+
+function setAlbumProgress(done, total, label) {
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  const bar = $('#albumProgressBar');
+  if (bar) bar.style.width = pct + '%';
+  const status = $('#albumUploadStatus');
+  if (status) status.textContent = `${label}（${done}/${total}）`;
+}
+
+async function albumUploadFiles(fileList) {
+  if (albumAdminState.uploading) return;
+  const files = Array.from(fileList || []).filter(albumIsImageFile);
+  const input = $('#albumFileInput');
+  if (input) input.value = '';
+  if (!files.length) { snack('请选择 PNG / JPG / WebP / GIF / AVIF 图片'); return; }
+  const targetAlbumId = albumAdminState.albumId || undefined;
+  setAlbumUploadUI(true, `准备上传 ${files.length} 张照片…`);
+  const progress = $('#albumProgress');
+  if (progress) progress.hidden = false;
+  setAlbumProgress(0, files.length, '正在上传');
+  const queue = files.slice();
+  const ids = [];
+  const failures = [];
+  let done = 0;
+  const worker = async () => {
+    while (queue.length) {
+      const file = queue.shift();
+      const fd = new FormData();
+      fd.append('file', file, file.name || 'photo.jpg');
+      try {
+        const r = await uploadWithProgress('/api/admin/media', fd, { timeout: 600000 });
+        if (r && r.id) ids.push(Number(r.id));
+        else failures.push(`${file.name}：上传成功但没有拿到媒体 ID`);
+      } catch (err) {
+        failures.push(`${file.name}：${err.message}`);
+      }
+      done += 1;
+      setAlbumProgress(done, files.length, `正在上传：${file.name}`);
+      // 让出主线程，几百张照片排队时页面仍可滚动 / 切换输入
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  //最多同时传 2 张：兼顾速度与浏览器/Telegram 的并发承受能力
+  const workers = Array.from({ length: Math.min(2, files.length) }, worker);
+  await Promise.all(workers);
+  const hint = $('#albumUploadHint');
+  if (ids.length) {
+    setAlbumUploadUI(true, `正在把 ${ids.length} 张照片加入相册…`);
+    let added = 0;
+    let skipped = 0;
+    try {
+      for (let i = 0; i < ids.length; i += 100) {
+        const r = await api('/api/admin/album', { method: 'POST', body: { media_ids: ids.slice(i, i + 100), album_id: targetAlbumId } });
+        added += Number(r.added) || 0;
+        skipped += Number(r.skipped) || 0;
+      }
+      setAlbumUploadUI(false, `上传完成：新增 ${added} 张${skipped ? `，${skipped} 张已在相册里` : ''}`);
+      const bar = $('#albumProgressBar');
+      if (bar) bar.style.width = '100%';
+      if (hint) hint.textContent = failures.length ? `${failures.length} 张没有上传成功：${failures.slice(0, 4).join('；')}${failures.length > 4 ? '…' : ''}` : '';
+      snack(`相册已新增 ${added} 张照片`);
+    } catch (err) {
+      setAlbumUploadUI(false, '照片已上传到媒体库，但加入相册失败');
+      if (hint) hint.textContent = err.message;
+      snack(err.message);
+    }
+  } else {
+    setAlbumUploadUI(false, '没有照片上传成功');
+    if (hint) hint.textContent = failures.slice(0, 5).join('；');
+  }
+  setTimeout(() => { const p = $('#albumProgress'); if (p) p.hidden = true; }, 2500);
+  await loadAlbumGroups();
+}
+
+$('#albumFileInput')?.addEventListener('change', (e) => albumUploadFiles(e.target.files));
+const albumDrop = $('#albumDrop');
+if (albumDrop) {
+  ['dragenter', 'dragover'].forEach((evt) => albumDrop.addEventListener(evt, (e) => {
+    e.preventDefault();
+    albumDrop.classList.add('dragover');
+  }));
+  ['dragleave', 'drop'].forEach((evt) => albumDrop.addEventListener(evt, (e) => {
+    e.preventDefault();
+    albumDrop.classList.remove('dragover');
+  }));
+  albumDrop.addEventListener('drop', (e) => {
+    if (e.dataTransfer && e.dataTransfer.files) albumUploadFiles(e.dataTransfer.files);
+  });
+}
+
+$('#albumAddIdsBtn')?.addEventListener('click', async () => {
+  if (albumAdminState.uploading) { snack('照片还在上传，等这批传完再操作'); return; }
+  const raw = ($('#albumMediaIds').value || '');
+  const ids = Array.from(new Set((raw.match(/\d+/g) || []).map(Number).filter((n) => n > 0))).slice(0, 200);
+  if (!ids.length) { snack('请填写至少一个媒体 ID'); return; }
+  const btn = $('#albumAddIdsBtn');
+  const done = setButtonBusy(btn, '加入中…');
+  try {
+    const r = await api('/api/admin/album', { method: 'POST', body: { media_ids: ids, album_id: albumAdminState.albumId || undefined } });
+    $('#albumMediaIds').value = '';
+    snack(`已加入 ${r.added} 张${r.skipped ? `，${r.skipped} 张已存在或不是图片` : ''}`);
+    await loadAlbumGroups();
+  } catch (e) { snack(e.message); }
+  finally { done(); }
+});
+
 /* ---------- 访问与 IP ---------- */
 const visitsState = { page: 1, malicious: 0, pages: 1 };
 let geoLoaded = false;
@@ -2456,6 +3105,7 @@ async function loadSettings() {
     if ($('#icpNumber')) $('#icpNumber').value = s.icp_number || '';
     applyCors(s);
     applyProfileForm(s);
+    applyAboutForm(s);
     $('#infoBlogHost').textContent = s.blog_host || '（当前由安装脚本写入的域名生效）';
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
     $('#infoVersion').textContent = 'v' + '1.0.0';
@@ -2849,6 +3499,48 @@ function updateBioCount() {
   $('#profileBioCount').textContent = `${n} / 300`;
 }
 $('#profileBio').addEventListener('input', updateBioCount);
+
+/* ---------- 关于页补充信息 ---------- */
+function applyAboutForm(s) {
+  const set = (id, value) => { const el = $('#' + id); if (el) el.value = value || ''; };
+  set('aboutLongBio', s && s.about_bio);
+  set('aboutLocation', s && s.about_location);
+  set('aboutOccupation', s && s.about_occupation);
+  set('aboutHobbies', s && s.about_hobbies);
+  set('aboutEmail', s && s.about_email);
+  set('aboutWebsite', s && s.about_website);
+  set('aboutQuote', s && s.about_quote);
+  set('aboutSocial', s && s.about_social);
+  updateAboutCount();
+}
+function updateAboutCount() {
+  const el = $('#aboutLongBio');
+  const count = $('#aboutLongBioCount');
+  if (el && count) count.textContent = `${(el.value || '').length} / 2000`;
+}
+$('#aboutLongBio')?.addEventListener('input', updateAboutCount);
+$('#aboutSaveBtn')?.addEventListener('click', async () => {
+  const btn = $('#aboutSaveBtn');
+  const done = setButtonBusy(btn, '保存中…');
+  try {
+    await api('/api/admin/settings', {
+      method: 'PUT',
+      body: {
+        about_bio: $('#aboutLongBio').value.trim(),
+        about_location: $('#aboutLocation').value.trim(),
+        about_occupation: $('#aboutOccupation').value.trim(),
+        about_hobbies: $('#aboutHobbies').value.trim(),
+        about_email: $('#aboutEmail').value.trim(),
+        about_website: $('#aboutWebsite').value.trim(),
+        about_quote: $('#aboutQuote').value.trim(),
+        about_social: $('#aboutSocial').value.trim(),
+      },
+    });
+    updateAboutCount();
+    snack('关于页信息已保存，刷新博客即可看到');
+  } catch (e) { snack(e.message); }
+  finally { done(); }
+});
 
 /* ---------- 头像框 ---------- */
 let profileFrame = 'none';
