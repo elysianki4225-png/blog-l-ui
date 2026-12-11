@@ -2358,7 +2358,7 @@ function renderAlbumGroups() {
     del.type = 'button';
     del.className = 'icon-btn small danger';
     del.dataset.albumGroupDelete = String(album.id);
-    del.title = '删除相册分组（照片仍保留在媒体库）';
+    del.title = '删除相册分组（相册照片会一起删除，不影响媒体库）';
     del.setAttribute('aria-label', `删除 ${album.name}`);
     del.innerHTML = icon('trash', 'sm');
     wrap.append(pick, edit, del);
@@ -2438,7 +2438,7 @@ $('#albumGroupList')?.addEventListener('click', async (e) => {
   if (!item) return;
   const ok = await confirmDialog({
     title: '删除相册分组',
-    bodyHTML: `确定删除 <b>${esc(item.name)}</b> 吗？相册里的照片会从相册移除，但<b>不会删除媒体库里的原图</b>。`,
+    bodyHTML: `确定删除 <b>${esc(item.name)}</b> 吗？相册里的照片和说明会一起删除，<b>不会影响媒体库</b>，删除后不可恢复。`,
     confirmLabel: '删除',
     danger: true,
   });
@@ -2485,7 +2485,7 @@ function renderAlbumAdmin(d) {
     if (next) next.disabled = albumAdminState.page >= albumAdminState.pages;
   }
   if (!items.length) {
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>相册还是空的</h3><p>在上面选择照片上传，或从媒体库按 ID 添加</p></div>`;
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${icon('image', 'lg')}<h3>相册还是空的</h3><p>在上面选择照片上传；相册照片不会进入媒体库</p></div>`;
     return;
   }
   items.forEach((item) => {
@@ -2536,8 +2536,8 @@ function renderAlbumAdmin(d) {
     del.type = 'button';
     del.className = 'icon-btn small danger';
     del.dataset.albumDelete = String(item.id);
-    del.title = '从相册移除（不删除媒体文件）';
-    del.setAttribute('aria-label', '从相册移除');
+    del.title = '删除这张相册照片（同时删除文件）';
+    del.setAttribute('aria-label', '删除照片');
     del.innerHTML = icon('trash', 'sm');
     actions.append(save, del);
     meta.append(caption, orderRow, sub, actions);
@@ -2599,9 +2599,9 @@ $('#albumAdminGrid')?.addEventListener('click', async (e) => {
   if (!delBtn) return;
   const id = Number(delBtn.dataset.albumDelete);
   const ok = await confirmDialog({
-    title: '从相册移除',
-    bodyHTML: '只从相册移除这张照片，<b>不会删除媒体库里的原图</b>。确定？',
-    confirmLabel: '移除',
+    title: '删除照片',
+    bodyHTML: '只删除这张相册照片和它自己的文件，<b>不影响媒体库</b>。确定？',
+    confirmLabel: '删除',
     danger: true,
   });
   if (!ok) return;
@@ -2635,8 +2635,6 @@ function setAlbumUploadUI(active, text) {
   albumAdminState.uploading = active;
   const input = $('#albumFileInput');
   if (input) input.disabled = active;
-  const btn = $('#albumAddIdsBtn');
-  if (btn) btn.disabled = active;
   const bar = $('#albumProgress');
   if (bar) bar.hidden = !active && !text;
   const status = $('#albumUploadStatus');
@@ -2672,7 +2670,7 @@ async function albumUploadFiles(fileList) {
       const fd = new FormData();
       fd.append('file', file, file.name || 'photo.jpg');
       try {
-        const r = await uploadWithProgress('/api/admin/media', fd, { timeout: 600000 });
+        const r = await uploadWithProgress('/api/admin/album/upload', fd, { timeout: 600000 });
         if (r && r.id) ids.push(Number(r.id));
         else failures.push(`${file.name}：上传成功但没有拿到媒体 ID`);
       } catch (err) {
@@ -2704,7 +2702,14 @@ async function albumUploadFiles(fileList) {
       if (hint) hint.textContent = failures.length ? `${failures.length} 张没有上传成功：${failures.slice(0, 4).join('；')}${failures.length > 4 ? '…' : ''}` : '';
       snack(`相册已新增 ${added} 张照片`);
     } catch (err) {
-      setAlbumUploadUI(false, '照片已上传到媒体库，但加入相册失败');
+      // 批量入库失败时清掉还没被任何相册引用的照片，避免留下看不见的孤儿文件。
+      // 一次选几千张时按 1000 个一批清，别让请求体超过服务端上限。
+      try {
+        for (let i = 0; i < ids.length; i += 1000) {
+          await api('/api/admin/album/media/cleanup', { method: 'POST', body: { media_ids: ids.slice(i, i + 1000) } });
+        }
+      } catch (cleanupErr) { /* 清理失败不覆盖原始错误 */ }
+      setAlbumUploadUI(false, '照片已上传，但加入相册失败');
       if (hint) hint.textContent = err.message;
       snack(err.message);
     }
@@ -2731,22 +2736,6 @@ if (albumDrop) {
     if (e.dataTransfer && e.dataTransfer.files) albumUploadFiles(e.dataTransfer.files);
   });
 }
-
-$('#albumAddIdsBtn')?.addEventListener('click', async () => {
-  if (albumAdminState.uploading) { snack('照片还在上传，等这批传完再操作'); return; }
-  const raw = ($('#albumMediaIds').value || '');
-  const ids = Array.from(new Set((raw.match(/\d+/g) || []).map(Number).filter((n) => n > 0))).slice(0, 200);
-  if (!ids.length) { snack('请填写至少一个媒体 ID'); return; }
-  const btn = $('#albumAddIdsBtn');
-  const done = setButtonBusy(btn, '加入中…');
-  try {
-    const r = await api('/api/admin/album', { method: 'POST', body: { media_ids: ids, album_id: albumAdminState.albumId || undefined } });
-    $('#albumMediaIds').value = '';
-    snack(`已加入 ${r.added} 张${r.skipped ? `，${r.skipped} 张已存在或不是图片` : ''}`);
-    await loadAlbumGroups();
-  } catch (e) { snack(e.message); }
-  finally { done(); }
-});
 
 /* ---------- 访问与 IP ---------- */
 const visitsState = { page: 1, malicious: 0, pages: 1 };

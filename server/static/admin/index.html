@@ -23,7 +23,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261209b">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209b">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261212d">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261213a">
 </head>
 <body class="admin-body">
 
@@ -431,7 +431,7 @@
 
       <!-- ========== 相册 ========== -->
       <section class="admin-page" data-page="album" aria-label="相册管理">
-        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>相册只保存「哪张媒体属于相册」和照片说明，不复制图片；照片仍然存在媒体库 / Telegram 里。上传会逐张排队，几百上千张也不会一次性把浏览器卡死；列表每页只渲染 48 张。</span></div>
+        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>相册和媒体库是两套独立内容：从相册上传的照片只出现在相册里，不会进入媒体库，也不会被封面 / 广告选择器选中；媒体库里的文件同样不会自动加入相册。上传会逐张排队，几百上千张也不会一次性把浏览器卡死；列表每页只渲染 48 张。</span></div>
         <div class="card panel album-groups-panel">
           <h2><span data-icon="layout" data-icon-class="sm"></span>相册分组 <small id="albumGroupCount">0 个</small></h2>
           <div class="album-group-form">
@@ -455,9 +455,9 @@
           <div class="album-group-list" id="albumGroupList"></div>
         </div>
         <div class="community-grid">
-          <div class="card panel">
+          <div class="card panel album-upload-card">
             <h2><span data-icon="upload" data-icon-class="sm"></span>上传照片 <small id="albumUploadTarget">未选择相册</small></h2>
-            <p class="panel-lead">支持一次选择多张图片，也可以把整个文件夹拖进来。上传成功后会加入当前选中的相册。</p>
+            <p class="panel-lead">照片会保存到相册自己的存储索引里，不经过媒体库。支持一次选择多张图片，也可以把图片拖进来；上传成功后加入当前选中的相册。</p>
             <div class="album-drop" id="albumDrop">
               <label class="btn btn-filled" for="albumFileInput"><span data-icon="upload"></span>选择照片上传</label>
               <input type="file" id="albumFileInput" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden>
@@ -468,17 +468,6 @@
               <span id="albumUploadStatus">准备上传…</span>
             </div>
             <div class="field-hint" id="albumUploadHint" style="margin-top:10px"></div>
-          </div>
-          <div class="card panel">
-            <h2><span data-icon="image" data-icon-class="sm"></span>从媒体库添加</h2>
-            <p class="panel-lead">已知媒体 ID 时可以直接加入，不用重新上传。多个 ID 用空格、逗号或换行分开。</p>
-            <div class="field">
-              <label for="albumMediaIds">媒体 ID</label>
-              <div class="field-box"><textarea id="albumMediaIds" rows="4" placeholder="例如：12, 13, 14" spellcheck="false"></textarea></div>
-            </div>
-            <div class="editor-actions" style="margin-top:0">
-              <button class="btn btn-tonal" id="albumAddIdsBtn" type="button"><span data-icon="plus"></span>加入相册</button>
-            </div>
           </div>
         </div>
         <div class="toolbar" style="margin-top:18px">
@@ -1879,6 +1868,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261209b"></script>
 <script src="/static/shared/turnstile.js?v=20261209b"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261212d"></script>
+<script src="/static/admin/admin.js?v=20261213a"></script>
 </body>
 </html>

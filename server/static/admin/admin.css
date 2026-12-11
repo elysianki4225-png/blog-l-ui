@@ -2682,3 +2682,5 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
   outline: none;
 }
 .album-order-row input:focus { border-color: var(--md-primary); }
+
+.album-upload-card { grid-column: 1 / -1; }

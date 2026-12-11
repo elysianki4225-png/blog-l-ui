@@ -66,7 +66,7 @@ def build_health() -> dict:
         ).fetchone()[0]
         posts = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
         published = conn.execute("SELECT COUNT(*) FROM posts WHERE status = 'published'").fetchone()[0]
-        media = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
+        media = conn.execute("SELECT COUNT(*) FROM media WHERE kind='library'").fetchone()[0]
     try:
         usage = shutil.disk_usage(DATA_DIR)
         disk = {"total": usage.total, "free": usage.free,
@@ -92,7 +92,9 @@ def build_health() -> dict:
     # 用前台同一套规则判断：图片已被删掉的广告等于没展示，别让健康检查误以为广告位有内容
     with db.connect() as ad_conn:
         def _ad_image_ok(media_id: int) -> bool:
-            row = ad_conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+            row = ad_conn.execute(
+                "SELECT mime FROM media WHERE id = ? AND kind='library'", (media_id,)
+            ).fetchone()
             return bool(row and ads.image_mime_ok(row["mime"]))
 
         structured_ads = bool(

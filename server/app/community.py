@@ -7,11 +7,11 @@ import asyncio
 import re
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import common, db, security, thumbs
+from . import common, db, media_store, security, thumbs
 from .config import safe_local_media_path
 
 router = APIRouter()
@@ -422,14 +422,21 @@ async def update_album(album_id: int, payload: AlbumPayload, request: Request):
 @router.delete("/api/admin/albums/{album_id}")
 async def delete_album(album_id: int, request: Request):
     common.require_cap(request, "content")
+    media_ids = []
     with db.connect() as conn:
         if not conn.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
             raise HTTPException(status_code=404, detail="这个相册不存在")
         total = conn.execute("SELECT COUNT(*) FROM albums").fetchone()[0]
         if total <= 1:
             raise HTTPException(status_code=400, detail="至少保留一个相册")
+        media_ids = [
+            int(r["media_id"]) for r in conn.execute(
+                "SELECT media_id FROM album_photos WHERE album_id = ?", (album_id,)
+            ).fetchall()
+        ]
         conn.execute("DELETE FROM albums WHERE id = ?", (album_id,))
         conn.commit()
+    _drop_orphan_album_media(media_ids)
     return {"ok": True}
 
 
@@ -482,6 +489,66 @@ def restore_album(conn, rows) -> int:
     return count
 
 
+def _drop_orphan_album_media(media_ids) -> int:
+    """相册照片删除后，只有不再被任何分组引用时才删除文件与索引。
+
+    正常上传是「一照片一记录」，但旧数据可能把同一张图放进多个分组；
+    这里做引用计数，避免删一个分组把另一个分组的图也弄丢。
+    """
+    ids = []
+    seen = set()
+    for value in media_ids:
+        try:
+            mid = int(value)
+        except (TypeError, ValueError):
+            continue
+        if mid > 0 and mid not in seen:
+            seen.add(mid)
+            ids.append(mid)
+    if not ids:
+        return 0
+    candidates = []
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        placeholders = ",".join("?" * len(chunk))
+        with db.connect() as conn:
+            rows = conn.execute(
+                f"SELECT m.id FROM media m WHERE m.id IN ({placeholders}) AND m.kind = 'album' "
+                "AND NOT EXISTS (SELECT 1 FROM album_photos a WHERE a.media_id = m.id)",
+                tuple(chunk),
+            ).fetchall()
+        candidates.extend(int(r["id"]) for r in rows)
+    return media_store.delete_media_many(candidates, kind="album")
+
+
+@router.post("/api/admin/album/upload")
+async def upload_album_photo(request: Request, file: UploadFile = File(...)):
+    """相册自己的上传入口：落库为 kind=album，不进入媒体库。"""
+    common.require_cap(request, "content")
+    return await media_store.store_upload(file, kind="album", image_only=True)
+
+
+class AlbumMediaCleanupPayload(BaseModel):
+    media_ids: list[int] = Field(default_factory=list)
+
+
+@router.post("/api/admin/album/media/cleanup")
+async def cleanup_unused_album_media(payload: AlbumMediaCleanupPayload, request: Request):
+    """只清理没有被任何相册引用的 album 媒体，用于批量入库失败后的兜底。"""
+    common.require_cap(request, "content")
+    ids = []
+    seen = set()
+    for value in payload.media_ids[:ALBUM_BATCH_LIMIT * 20]:
+        try:
+            mid = int(value)
+        except (TypeError, ValueError):
+            continue
+        if mid > 0 and mid not in seen:
+            seen.add(mid)
+            ids.append(mid)
+    return {"ok": True, "deleted": _drop_orphan_album_media(ids)}
+
+
 class AlbumAddPayload(BaseModel):
     media_ids: list[int] = Field(default_factory=list)
     caption: str = ""
@@ -514,7 +581,7 @@ def _ensure_local_thumbs(ids: list[int]) -> None:
         placeholders = ",".join("?" * len(ids))
         rows = conn.execute(
             f"SELECT id, filename, mime, size, storage, local_path, created_at FROM media "
-            f"WHERE id IN ({placeholders}) AND storage = 'local'",
+            f"WHERE id IN ({placeholders}) AND kind = 'album' AND storage = 'local'",
             tuple(ids),
         ).fetchall()
     for row in rows:
@@ -550,13 +617,13 @@ async def add_album_photos(payload: AlbumAddPayload, request: Request):
         placeholders = ",".join("?" * len(raw_ids))
         good = {
             int(r["id"]) for r in conn.execute(
-                f"SELECT id FROM media WHERE id IN ({placeholders}) "
+                f"SELECT id FROM media WHERE id IN ({placeholders}) AND kind = 'album' "
                 "AND mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'",
                 tuple(raw_ids),
             ).fetchall()
         }
         if not good:
-            raise HTTPException(status_code=400, detail="这些媒体不是可以放进相册的图片（SVG 不支持）")
+            raise HTTPException(status_code=400, detail="请先在相册里上传照片；媒体库里的文件不会自动加入相册")
         existing = {
             int(r["media_id"]) for r in conn.execute(
                 f"SELECT media_id FROM album_photos WHERE album_id = ? AND media_id IN ({placeholders})",
@@ -615,11 +682,14 @@ async def update_album_photo(photo_id: int, payload: AlbumUpdatePayload, request
 async def delete_album_photo(photo_id: int, request: Request):
     common.require_cap(request, "content")
     with db.connect() as conn:
-        cur = conn.execute("DELETE FROM album_photos WHERE id = ?", (photo_id,))
-        if not cur.rowcount:
+        row = conn.execute("SELECT media_id FROM album_photos WHERE id = ?", (photo_id,)).fetchone()
+        if row is None:
             raise HTTPException(status_code=404, detail="这张照片不在相册里")
+        media_id = int(row["media_id"])
+        conn.execute("DELETE FROM album_photos WHERE id = ?", (photo_id,))
         conn.commit()
-    # 只从相册移除，媒体文件本身保留在媒体库（文章封面等可能还在用）。
+    # 相册照片有独立索引；不再被任何分组引用时，文件也一起删掉。
+    _drop_orphan_album_media([media_id])
     return {"ok": True}
 
 

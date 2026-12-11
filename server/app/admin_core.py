@@ -283,8 +283,8 @@ async def dashboard(request: Request):
         row = conn.execute("SELECT"
                            " (SELECT COUNT(*) FROM posts WHERE status='published') AS published,"
                            " (SELECT COUNT(*) FROM posts WHERE status='draft') AS drafts,"
-                           " (SELECT COUNT(*) FROM media) AS media_count,"
-                           " (SELECT COALESCE(SUM(size),0) FROM media) AS media_bytes,"
+                           " (SELECT COUNT(*) FROM media WHERE kind='library') AS media_count,"
+                           " (SELECT COALESCE(SUM(size),0) FROM media WHERE kind='library') AS media_bytes,"
                            " (SELECT COUNT(*) FROM visit_log WHERE malicious=1) AS malicious_recent,"
                            " (SELECT COUNT(*) FROM visit_log) AS visits_recent,"
                            " (SELECT COUNT(*) FROM ip_blocks) AS blocked"
@@ -436,7 +436,7 @@ def _mark_missing_ad_images(items: list) -> None:
     with db.connect() as conn:
         placeholders = ",".join("?" * len(set(ids)))
         for row in conn.execute(
-            f"SELECT id FROM media WHERE id IN ({placeholders}) "
+            f"SELECT id FROM media WHERE id IN ({placeholders}) AND kind='library' "
             "AND mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'",
             tuple(set(ids)),
         ).fetchall():
@@ -718,7 +718,9 @@ async def put_settings(payload: SettingsPayload, request: Request):
     cleaned_ads = {}
     with db.connect() as conn:
         def _ad_image_ok(media_id: int) -> bool:
-            row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+            row = conn.execute(
+                "SELECT mime FROM media WHERE id = ? AND kind='library'", (media_id,)
+            ).fetchone()
             return bool(row and ads.image_mime_ok(row["mime"]))
 
         for field, key, label in (
@@ -870,7 +872,7 @@ def build_backup_payload() -> bytes:
         for post in posts:
             post["tags"] = tag_map.get(post["id"], [])
         media = [dict(r) for r in conn.execute(
-            "SELECT id, filename, mime, size, storage, tg_file_id, tg_file_unique_id, "
+            "SELECT id, kind, filename, mime, size, storage, tg_file_id, tg_file_unique_id, "
             "tg_message_id, local_path, created_at FROM media"
         ).fetchall()]
         # 大文件在 TG 里是分片的；只备份 media 主表会丢掉 media_parts，
@@ -1052,12 +1054,13 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                     safe_local_media_path(val(m, "local_path")) if storage_kind == "local" else None
                 )
                 local_path = str(restored_local) if restored_local is not None else None
+                kind = "album" if val(m, "kind") == "album" else "library"
                 cur = conn.execute(
-                    "INSERT INTO media(id, filename, mime, size, storage, tg_file_id, "
+                    "INSERT INTO media(id, kind, filename, mime, size, storage, tg_file_id, "
                     "tg_file_unique_id, tg_message_id, local_path, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
-                        media_id, str(val(m, "filename", "file"))[:200],
+                        media_id, kind, str(val(m, "filename", "file"))[:200],
                         str(val(m, "mime", "application/octet-stream"))[:120],
                         int(val(m, "size", 0) or 0),
                         storage_kind,
@@ -1095,6 +1098,11 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                 restored_albums = 1
             restored_friends = community.restore_friends(conn, friend_links)
             restored_album = community.restore_album(conn, album_photos)
+            # 老备份里的 media 没有 kind；只要被相册引用，就归到相册侧，
+            # 避免恢复后相册照片又出现在媒体库里。新备份本身已带 kind。
+            conn.execute(
+                "UPDATE media SET kind = 'album' WHERE id IN (SELECT media_id FROM album_photos)"
+            )
             if db.fts_mode() != "none":
                 # 旧实现只替换了 posts，没有重建索引：搜索结果会沿用旧文章的内容，
                 # 新导入的文章反而搜不到。这里按 posts 全量重建一次（普通 FTS5 表

@@ -107,6 +107,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_post_tags_unique ON post_tags(post_id, tag
 CREATE INDEX IF NOT EXISTS idx_post_tags_tag ON post_tags(tag COLLATE NOCASE, post_id);
 CREATE TABLE IF NOT EXISTS media (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL DEFAULT 'library' CHECK(kind IN ('library','album')),
   filename TEXT NOT NULL DEFAULT 'file',
   mime TEXT NOT NULL DEFAULT 'application/octet-stream',
   size INTEGER NOT NULL DEFAULT 0,
@@ -217,8 +218,6 @@ CREATE TABLE IF NOT EXISTS album_photos (
   created_at TEXT NOT NULL,
   UNIQUE(album_id, media_id)
 );
-CREATE INDEX IF NOT EXISTS idx_album_photos_order ON album_photos(album_id, sort_order, id);
-CREATE INDEX IF NOT EXISTS idx_album_photos_media ON album_photos(media_id);
 """
 
 FTS_TRIGRAM = "CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, excerpt, content_md, tokenize='trigram')"
@@ -241,6 +240,18 @@ def _migrate_media_message_ids(conn) -> None:
             conn.execute("ALTER TABLE media ADD COLUMN tg_message_id INTEGER")
         if "message_id" not in cols("media_parts"):
             conn.execute("ALTER TABLE media_parts ADD COLUMN message_id INTEGER")
+
+
+def _migrate_media_kind(conn) -> None:
+    """媒体库与相册分家：老库补 kind 列，已经被相册引用的图片归到相册。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(media)").fetchall()}
+    if "kind" not in cols:
+        conn.execute("ALTER TABLE media ADD COLUMN kind TEXT NOT NULL DEFAULT 'library'")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_kind_id ON media(kind, id DESC)")
+    conn.execute(
+        "UPDATE media SET kind = 'album' WHERE id IN (SELECT media_id FROM album_photos) "
+        "AND kind != 'album'"
+    )
 
 
 def _migrate_post_custom(conn) -> None:
@@ -446,6 +457,7 @@ def init_db() -> None:
     with _lock, connect() as conn:
         conn.executescript(SCHEMA)
         _migrate_album_groups(conn)
+        _migrate_media_kind(conn)
         _migrate_admin_roles(conn)
         _migrate_media_message_ids(conn)
         _migrate_post_custom(conn)
