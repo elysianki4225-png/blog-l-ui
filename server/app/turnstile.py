@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from . import common
+from .limits import SlidingWindow
 from .config import get_secret_key
 
 router = APIRouter()
@@ -161,19 +162,13 @@ async def verify_token(token: str, ip: str = "") -> tuple[bool, str]:
 
 
 # ---------- 接口高频挑战 ----------
-_hits: dict[str, list[float]] = {}
+# 每个来源只保留 60 秒窗口内的最近 128 次命中；IP 数量也有硬上限。
+# 之前超阈值时每次请求都全量遍历 dict，被刷时本身就是热点。
+_api_hits = SlidingWindow(window=60.0, max_keys=2048, max_events=128)
 
 
 def api_rate_exceeded(ip: str, limit: int, window: float = 60.0) -> bool:
-    now = time.time()
-    bucket = [t for t in _hits.get(ip, ()) if now - t < window]
-    bucket.append(now)
-    _hits[ip] = bucket
-    # 顺手清掉过期严重的桶，避免内存无上限增长
-    if len(_hits) > 5000:
-        for k in [k for k, v in _hits.items() if not v or now - v[-1] > window * 5][:1000]:
-            _hits.pop(k, None)
-    return len(bucket) > limit
+    return _api_hits.hit(ip, window=window) > limit
 
 
 def render_gate(site_key: str, site_name: str, next_url: str) -> str:

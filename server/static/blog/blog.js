@@ -136,7 +136,12 @@ function animateReaderBody() {
   body.classList.remove('reader-body-enter');
   void body.offsetWidth;
   body.classList.add('reader-body-enter');
-  body.addEventListener('animationend', () => body.classList.remove('reader-body-enter'), { once: true });
+  // 用属性而不是 addEventListener：快速连续打开文章时，上一次动画可能被
+  // innerHTML 替换打断，once 监听器永远等不到 animationend，就会一个个堆积。
+  body.onanimationend = () => {
+    body.classList.remove('reader-body-enter');
+    body.onanimationend = null;
+  };
 }
 
 /* ---------- 关于页补充信息 ---------- */
@@ -408,6 +413,7 @@ async function loadAlbumPage(page, append) {
 function showAlbum() {
   if (postAbort) { postAbort.abort(); postAbort = null; }
   applyPostCustom('', '');
+  releaseReader();
   showView(albumView);
   setActiveNav('navAlbum');
   document.title = '相册 · ' + state.siteTitle;
@@ -714,6 +720,7 @@ async function openPost(slug) {
   setActiveNav(null);
   // 先撤掉上一篇的自定义 CSS / JS，避免加载失败或切换文章时残留在页面上
   applyPostCustom('', '');
+  releaseReader();
   window.scrollTo(0, 0);
   $('#readerTitle').textContent = '加载中…';
   $('#readerBody').innerHTML = '<div class="skeleton" style="height:240px;border-radius:16px"></div>';
@@ -779,6 +786,79 @@ function renderReaderTags(tags) {
   readerTags.hidden = false;
 }
 
+/* 每篇文章的自定义 JS 可能注册定时器 / 监听器；离开文章时必须一并清掉，
+   否则每打开一次文章就会多一份 interval、rAF 和事件回调。 */
+const postCustomTimers = new Map();   // id -> timeout | interval | raf
+const postCustomListeners = [];      // [target, type, fn, options]
+
+function clearPostCustomRuntime() {
+  postCustomTimers.forEach((kind, id) => {
+    try {
+      if (kind === 'interval') clearInterval(id);
+      else if (kind === 'raf') cancelAnimationFrame(id);
+      else clearTimeout(id);
+    } catch (e) { /* ignore */ }
+  });
+  postCustomTimers.clear();
+  postCustomListeners.forEach(([target, type, fn, options]) => {
+    try { target.removeEventListener(type, fn, options); } catch (e) { /* ignore */ }
+  });
+  postCustomListeners.length = 0;
+}
+
+function trackPostListener(target, type, fn, options) {
+  if (typeof fn === 'function') {
+    postCustomListeners.push([target, type, fn, options]);
+  }
+  return target.addEventListener(type, fn, options);
+}
+
+function untrackPostListener(target, type, fn, options) {
+  for (let i = postCustomListeners.length - 1; i >= 0; i -= 1) {
+    const row = postCustomListeners[i];
+    if (row[0] === target && row[1] === type && row[2] === fn) {
+      postCustomListeners.splice(i, 1);
+      break;
+    }
+  }
+  return target.removeEventListener(type, fn, options);
+}
+
+function postSetTimeout(fn, ms, ...args) {
+  if (typeof fn !== 'function') throw new Error('文章自定义 JS 的定时器必须传函数');
+  const id = setTimeout(() => {
+    postCustomTimers.delete(id);
+    fn(...args);
+  }, ms);
+  postCustomTimers.set(id, 'timeout');
+  return id;
+}
+
+function postSetInterval(fn, ms, ...args) {
+  if (typeof fn !== 'function') throw new Error('文章自定义 JS 的定时器必须传函数');
+  const id = setInterval(() => { fn(...args); }, ms);
+  postCustomTimers.set(id, 'interval');
+  return id;
+}
+
+function postClearTimer(id) {
+  const kind = postCustomTimers.get(id);
+  if (kind === 'interval') clearInterval(id);
+  else if (kind === 'raf') cancelAnimationFrame(id);
+  else clearTimeout(id);
+  postCustomTimers.delete(id);
+}
+
+function postRequestAnimationFrame(fn) {
+  if (typeof fn !== 'function') throw new Error('文章自定义 JS 的动画帧必须传函数');
+  const id = requestAnimationFrame((time) => {
+    postCustomTimers.delete(id);
+    fn(time);
+  });
+  postCustomTimers.set(id, 'raf');
+  return id;
+}
+
 /* 每篇文章的自定义 CSS / JS（CSS 自动限定在正文内；JS 只在管理员允许时存在） */
 function postJsSandbox() {
   const deny = (what) => { throw new Error('文章自定义 JS 不允许访问 ' + what); };
@@ -789,6 +869,8 @@ function postJsSandbox() {
       if (k === 'cookie') deny('cookie');
       if (k === 'location') return safeLocation;
       if (k === 'defaultView') return safeWindow;
+      if (k === 'addEventListener') return (type, fn, opts) => trackPostListener(t, type, fn, opts);
+      if (k === 'removeEventListener') return (type, fn, opts) => untrackPostListener(t, type, fn, opts);
       return bind(t, Reflect.get(t, k));
     },
     set(t, k, v) {
@@ -807,6 +889,13 @@ function postJsSandbox() {
       if (k === 'localStorage' || k === 'sessionStorage' || k === 'indexedDB' || k === 'caches') deny(k);
       if (k === 'fetch' || k === 'XMLHttpRequest' || k === 'WebSocket' || k === 'EventSource') deny(k);
       if (k === 'open' || k === 'eval' || k === 'Function') deny(k);
+      if (k === 'setTimeout') return postSetTimeout;
+      if (k === 'setInterval') return postSetInterval;
+      if (k === 'clearTimeout' || k === 'clearInterval') return postClearTimer;
+      if (k === 'requestAnimationFrame') return postRequestAnimationFrame;
+      if (k === 'cancelAnimationFrame') return postClearTimer;
+      if (k === 'addEventListener') return (type, fn, opts) => trackPostListener(t, type, fn, opts);
+      if (k === 'removeEventListener') return (type, fn, opts) => untrackPostListener(t, type, fn, opts);
       return bind(t, Reflect.get(t, k));
     },
     set(t, k, v) {
@@ -845,10 +934,18 @@ function postJsSandbox() {
     WebSocket: denyFn('网络请求'),
     EventSource: denyFn('网络请求'),
     cookieStore: denyFn('cookie'),
+    setTimeout: postSetTimeout,
+    setInterval: postSetInterval,
+    clearTimeout: postClearTimer,
+    clearInterval: postClearTimer,
+    requestAnimationFrame: postRequestAnimationFrame,
+    cancelAnimationFrame: postClearTimer,
   };
 }
 
 function applyPostCustom(css, js) {
+  // 先清掉上一篇文章留下的定时器与监听器，再装载新文章的自定义 JS。
+  clearPostCustomRuntime();
   let styleEl = document.getElementById('postCustomCss');
   if (!styleEl) {
     styleEl = document.createElement('style');
@@ -874,11 +971,32 @@ function applyPostCustom(css, js) {
   }
 }
 
+/* 离开阅读视图时真正释放正文：清空长文章的 DOM、暂停并断开音视频、丢掉封面解码缓存。
+   只 hidden 不清理会让几万节点的文章、视频解码器和封面图一直占着内存。 */
+function releaseReader() {
+  const body = $('#readerBody');
+  if (body) {
+    body.onanimationend = null;
+    body.classList.remove('reader-body-enter');
+    body.querySelectorAll('video, audio').forEach((media) => {
+      try { media.pause(); } catch (e) { /* 已停止 */ }
+      try { media.removeAttribute('src'); media.load(); } catch (e) { /* ignore */ }
+    });
+    body.querySelectorAll('iframe').forEach((frame) => {
+      try { frame.src = 'about:blank'; } catch (e) { /* ignore */ }
+    });
+    body.innerHTML = '';
+  }
+  const coverImg = $('#readerCoverImg');
+  if (coverImg) { coverImg.removeAttribute('src'); coverImg.alt = ''; }
+  const cover = $('#readerCover');
+  if (cover) cover.hidden = true;
+}
+
 function showHome() {
   if (postAbort) { postAbort.abort(); postAbort = null; }
   applyPostCustom('', '');
-  const homeCover = $('#readerCover');
-  if (homeCover) homeCover.hidden = true;
+  releaseReader();
   showView(listView);
   setActiveNav('navHome');
   document.title = state.siteTitle;
@@ -889,8 +1007,7 @@ function showHome() {
 function showAbout() {
   if (postAbort) { postAbort.abort(); postAbort = null; }
   applyPostCustom('', '');
-  const aboutCover = $('#readerCover');
-  if (aboutCover) aboutCover.hidden = true;
+  releaseReader();
   showView(aboutView);
   setActiveNav('navAbout');
   document.title = '关于 · ' + state.siteTitle;
@@ -1610,10 +1727,15 @@ function showAdblockLock(show) {
   }
 }
 
+let adblockPending = null;
 async function checkAdblock() {
-  const blocked = await detectAdblock();
-  showAdblockLock(blocked);
-  return blocked;
+  // 重试按钮 / 配置加载可能并发触发；复用同一次探测，避免反复创建
+  // 隐藏的探测节点和 320ms 定时器。
+  if (adblockPending) return adblockPending;
+  adblockPending = detectAdblock()
+    .then((blocked) => { showAdblockLock(blocked); return blocked; })
+    .finally(() => { adblockPending = null; });
+  return adblockPending;
 }
 
 const readingShieldRetry = $('#readingShieldRetry');

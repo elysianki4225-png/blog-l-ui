@@ -1,5 +1,6 @@
 """管理后台 API（三）：访客日志（脱敏）、IP 封禁（单个/CIDR/批量）、账号批量管理"""
 from typing import Optional
+import asyncio
 import re
 import secrets
 import string
@@ -34,6 +35,38 @@ def _valid_username(u: str) -> bool:
 def _gen_password(n: int = 12) -> str:
     alphabet = string.ascii_letters + string.digits
     return "".join(secrets.choice(alphabet) for _ in range(n))
+
+
+_geo_task: Optional[asyncio.Task] = None
+
+
+def _consume_geo_task(task: asyncio.Task) -> None:
+    global _geo_task
+    if _geo_task is task:
+        _geo_task = None
+    try:
+        task.exception()
+    except (asyncio.CancelledError, Exception):
+        pass
+
+
+def _kick_geo_lookup(limit: int = 8) -> None:
+    """后台识别一批 IP 的国家码。
+
+    两个 IP 页面可能同时刷新，以前每次都会 create_task，既没有持引用，也可能
+    在后台堆出几十个重复任务。这里同一时刻只保留一个：正在跑就复用，跑完
+    再允许下一批。
+    """
+    global _geo_task
+    if _geo_task is not None and not _geo_task.done():
+        return
+    try:
+        from . import geo
+        task = asyncio.create_task(asyncio.to_thread(geo.resolve_pending, limit))
+    except Exception:
+        return
+    _geo_task = task
+    task.add_done_callback(_consume_geo_task)
 
 
 class ChangePasswordPayload(BaseModel):
@@ -74,12 +107,7 @@ async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_p
     offset = (page - 1) * per_page
     where = "WHERE v.malicious = 1" if malicious else ""
     # 后台悄悄识别一批未出境查询过的 IP（不阻塞本次请求）
-    try:
-        import asyncio
-        from . import geo as _geo
-        asyncio.create_task(asyncio.to_thread(_geo.resolve_pending, 8))
-    except Exception:
-        pass
+    _kick_geo_lookup(8)
     with db.connect() as conn:
         total = conn.execute(f"SELECT COUNT(*) AS c FROM visit_log v {where}").fetchone()["c"]
         rows = conn.execute(
@@ -107,11 +135,7 @@ async def visits_geo(request: Request):
     """各国家访问累计（geo_daily，不随访客日志清理）。"""
     common.require_cap(request, "ip")
     from . import geo
-    try:
-        import asyncio
-        asyncio.create_task(asyncio.to_thread(geo.resolve_pending, 8))
-    except Exception:
-        pass
+    _kick_geo_lookup(8)
     return geo.country_totals()
 
 

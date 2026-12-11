@@ -14,6 +14,7 @@
   var gateEl = null;
   var widgetId = null;
   var resolveGate = null;
+  var gatePromise = null;
 
   function loadScript() {
     if (window.turnstile) return Promise.resolve(window.turnstile);
@@ -29,11 +30,13 @@
         } else {
           // 允许用户点「重新加载验证」再试一次，别被 rejected 的 promise 永久卡住。
           loading = null;
+          if (s.parentNode) s.parentNode.removeChild(s);
           reject(new Error('验证组件没有正确加载'));
         }
       };
       s.onerror = function () {
         loading = null;
+        if (s.parentNode) s.parentNode.removeChild(s);
         reject(new Error('连不上 Cloudflare 验证服务，请检查网络后重试'));
       };
       document.head.appendChild(s);
@@ -130,6 +133,9 @@
 
   function showGate(opts) {
     opts = opts || {};
+    // 多个接口同时 403 时只保留一个验证流程；重复调用复用同一个 Promise，
+    // 否则旧 Promise 永远不 resolve，闭包和等待者会一直留在内存里。
+    if (gatePromise) return gatePromise;
     var el = buildGate();
     var widget = el.querySelector('.ts-gate-widget');
     var errEl = el.querySelector('.ts-gate-err');
@@ -142,7 +148,7 @@
       try { card.focus({ preventScroll: true }); } catch (e) { card.focus(); }
     }
 
-    return new Promise(function (resolve) {
+    gatePromise = new Promise(function (resolve) {
       resolveGate = resolve;
       function fail(msg) {
         errEl.textContent = msg;
@@ -159,6 +165,7 @@
             .then(function () {
               el.hidden = true;
               document.body.classList.remove('ts-gate-open');
+              gatePromise = null;
               if (resolveGate) { resolveGate(true); resolveGate = null; }
             })
             .catch(function (err) { fail(err.message || '验证失败'); });

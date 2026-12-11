@@ -39,6 +39,7 @@ class MigrateJob:
         self.done_bytes = 0
         self.current = ""
         self.errors: list[str] = []
+        self.error_count = 0
         self.summary = ""
         self.started_at: Optional[float] = None
         self.finished_at: Optional[float] = None
@@ -57,7 +58,7 @@ class MigrateJob:
             "done_bytes": self.done_bytes,
             "current": self.current,
             "errors": list(self.errors[:MAX_ERRORS]),
-            "error_count": len(self.errors),
+            "error_count": self.error_count,
             "summary": self.summary,
             "cancel_requested": self.cancel_requested,
             "tg_deleted": self.tg_deleted,
@@ -153,6 +154,19 @@ def migration_plan(direction: str) -> dict:
     raise ValueError("direction 必须是 tg_to_local 或 local_to_tg")
 
 
+_task: Optional[asyncio.Task] = None
+
+
+def _consume_task(task: asyncio.Task) -> None:
+    global _task
+    if _task is task:
+        _task = None
+    try:
+        task.exception()
+    except (asyncio.CancelledError, Exception):
+        pass
+
+
 async def start_migration(direction: str) -> dict:
     if job.state == "running":
         raise RuntimeError("已有迁移任务正在进行中")
@@ -165,7 +179,10 @@ async def start_migration(direction: str) -> dict:
     job.total_items = plan["items"]
     job.total_bytes = plan["bytes"]
     job.started_at = time.time()
-    asyncio.create_task(_run())
+    global _task
+    task = asyncio.create_task(_run())
+    _task = task
+    task.add_done_callback(_consume_task)
     return job.snapshot()
 
 
@@ -178,7 +195,7 @@ async def _run() -> None:
         for row in rows:
             if job.cancel_requested:
                 job.state = "cancelled"
-                job.summary = f"已取消：完成 {job.done_items}/{job.total_items} 个，失败 {len(job.errors)} 个"
+                job.summary = f"已取消：完成 {job.done_items}/{job.total_items} 个，失败 {job.error_count} 个"
                 job.finished_at = time.time()
                 return
             job.current = row["filename"] or f"#{row['id']}"
@@ -189,16 +206,20 @@ async def _run() -> None:
                 job.done_bytes += migrated_bytes
                 job.done_items += 1
             except Exception as e:  # 单文件失败：记录并继续，来源侧数据保留
-                job.errors.append(f"{row['filename']}: {e}")
+                job.error_count += 1
+                # 只保留前 MAX_ERRORS 条方便排查；错误总数单独计数，
+                # 否则海量坏文件会把迁移任务自己的内存撑爆。
+                if len(job.errors) < MAX_ERRORS:
+                    job.errors.append(f"{row['filename']}: {e}")
         job.current = ""
         job.finished_at = time.time()
-        if job.done_items == 0 and job.errors:
+        if job.done_items == 0 and job.error_count:
             job.state = "failed"
-            job.summary = f"迁移失败：{len(job.errors)} 个文件均未成功（来源侧数据已保留）"
+            job.summary = f"迁移失败：{job.error_count} 个文件均未成功（来源侧数据已保留）"
         else:
             job.state = "done"
             job.summary = (f"完成 {job.done_items}/{job.total_items} 个"
-                           + (f"，{len(job.errors)} 个失败（来源侧保留）" if job.errors else "，全部成功"))
+                           + (f"，{job.error_count} 个失败（来源侧保留）" if job.error_count else "，全部成功"))
     except Exception as e:
         job.state = "failed"
         job.summary = f"迁移中断：{e}"

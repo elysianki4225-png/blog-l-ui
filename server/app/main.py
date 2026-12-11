@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, common, community, cors, db, geo, public, security, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
+from .limits import ExpiringSet
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
 BLOG_DIR = APP_DIR / "blog"
@@ -393,7 +394,9 @@ def _risk_settings() -> dict:
     return cfg
 
 
-_block_log_at: dict[str, float] = {}
+# 被拦日志去重：5 秒 TTL + 固定容量。原实现超过 5000 个 IP 就整表清空，
+# 扫描器可以靠不停换 IP 让去重失效、把 visit_log 刷爆；这里改成精确过期。
+_block_log_seen = ExpiringSet(ttl=5.0, max_keys=8192)
 
 
 def _log_blocked(ip: str, headers: dict, path: str, reason: str) -> None:
@@ -404,13 +407,9 @@ def _log_blocked(ip: str, headers: dict, path: str, reason: str) -> None:
     """
     if path.startswith(("/static/", "/media/")) or security.is_self_ip(ip):
         return
-    now = time.time()
-    last = _block_log_at.get(ip)
-    if last and now - last < 5:
+    if _block_log_seen.seen(ip):
         return
-    if len(_block_log_at) > 5000:
-        _block_log_at.clear()
-    _block_log_at[ip] = now
+    _block_log_seen.add(ip)
     try:
         now = security.iso_now()
         with db.connect() as conn:
@@ -803,19 +802,50 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     async def _startup() -> None:
-        asyncio.create_task(_prune_loop())
-        asyncio.create_task(_self_identity_loop())
-        asyncio.create_task(_geo_loop())
-        asyncio.create_task(_archive_loop())
-        asyncio.create_task(_config_loop())
+        # 持住任务引用：asyncio 只保存弱引用，循环任务被 GC 会在无日志的情况下
+        # 悄悄停掉（尤其是 CPython 在内存压力下）。done 回调负责消费异常并移除。
+        _spawn_background(_prune_loop())
+        _spawn_background(_self_identity_loop())
+        _spawn_background(_geo_loop())
+        _spawn_background(_archive_loop())
+        _spawn_background(_config_loop())
         # 可选 Xray：上次开着的会接着跑（默认没装就不会做任何事）
-        asyncio.create_task(asyncio.to_thread(xray.autostart))
+        _spawn_background(asyncio.to_thread(xray.autostart))
+
+    @app.on_event("shutdown")
+    async def _shutdown() -> None:
+        """退出时取消后台循环，避免测试 / 热重载时残留任务与连接。"""
+        tasks = list(_BACKGROUND_TASKS)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        _BACKGROUND_TASKS.clear()
 
     @app.get("/{full_path:path}")
     async def spa(full_path: str, request: Request):
         return serve_spa(full_path, request)
 
     return app
+
+
+_BACKGROUND_TASKS: set[asyncio.Task] = set()
+
+
+def _forget_task(task: asyncio.Task) -> None:
+    _BACKGROUND_TASKS.discard(task)
+    # 取一次 exception() 防止「Task exception was never retrieved」；被取消不算错误。
+    try:
+        task.exception()
+    except (asyncio.CancelledError, Exception):
+        pass
+
+
+def _spawn_background(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_forget_task)
+    return task
 
 
 def _seed_from_config() -> None:

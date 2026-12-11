@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import ads, archive_sync, common, community, cors, db, public, security, site_guard, thumbs, turnstile
 from .config import CONFIG, PROXY_CACHE_DIR, safe_local_media_path
+from .limits import SlidingWindow
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
@@ -24,37 +25,28 @@ def _safe_int(value, default: int = 0) -> int:
     except (TypeError, ValueError):
         return default
 
-# ---------- 登录限流（内存，进程内即可；上限极小不会泄漏） ----------
-_login_attempts: dict[str, list[float]] = {}
+# ---------- 登录限流（进程内、固定上限 + 5 分钟滑动窗口） ----------
+# IP 来自请求头，扫描器可以伪造出大量不同来源；固定容量 + 过期扫描保证内存
+# 不随请求量增长，同时保留「同一 IP 5 分钟内最多 12 次」的既有语义。
+_login_attempts = SlidingWindow(window=300.0, max_keys=4096, max_events=64)
+LOGIN_ATTEMPT_LIMIT = 12
 
 
 def _rate_limited(ip: str) -> bool:
-    import time
-
-    now = time.time()
-    attempts = [t for t in _login_attempts.get(ip, []) if now - t < 300]
-    _login_attempts[ip] = attempts
-    if len(_login_attempts) > 10000:  # 防御性清理
-        for k in list(_login_attempts)[:5000]:
-            _login_attempts.pop(k, None)
-    return len(attempts) >= 12
+    # 只读取，不记录：真正失败时由 _record_fail 记一次，避免一次请求算两次。
+    return _login_attempts.count(ip) >= LOGIN_ATTEMPT_LIMIT
 
 
 def _record_fail(ip: str) -> None:
-    import time
-
-    _login_attempts.setdefault(ip, []).append(time.time())
+    _login_attempts.hit(ip)
 
 
 def _clear_attempts(ip: str) -> None:
-    _login_attempts.pop(ip, None)
+    _login_attempts.clear(ip)
 
 
 def _fail_count(ip: str) -> int:
-    import time
-
-    now = time.time()
-    return len([t for t in _login_attempts.get(ip, []) if now - t < 300])
+    return _login_attempts.count(ip)
 
 
 # ---------- 登录审计 + 账号级锁定 ----------

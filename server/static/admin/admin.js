@@ -215,6 +215,9 @@ const dialogBox = $('#dialogBox');
 let dialogResolver = null;
 let dialogCloseTimer = null;
 function openDialog(html, extraClass = '') {
+  // 上一个 confirm 还没被用户选择就被新弹层顶掉时，先把它的 Promise 结束掉，
+  // 否则 dialogResolver 被覆盖，旧的 await 永远挂着（闭包 / 调用栈一起泄漏）。
+  if (dialogScrim.classList.contains('open')) closeDialog(null);
   clearTimeout(dialogCloseTimer);
   dialogBox.className = 'dialog' + (extraClass ? ' ' + extraClass : '');
   dialogBox.innerHTML = html;
@@ -237,7 +240,6 @@ function closeDialog(result) {
 }
 function confirmDialog({ title, bodyHTML = '', confirmLabel = '确定', cancelLabel = '取消', danger = false }) {
   return new Promise((resolve) => {
-    dialogResolver = resolve;
     const box = openDialog(`
       <h2>${esc(title)}</h2>
       ${bodyHTML ? `<div style="font-size:14px;line-height:1.8;color:var(--md-on-surface-variant)">${bodyHTML}</div>` : ''}
@@ -245,6 +247,7 @@ function confirmDialog({ title, bodyHTML = '', confirmLabel = '确定', cancelLa
         <button class="btn btn-text" data-dialog-cancel>${esc(cancelLabel)}</button>
         <button class="btn ${danger ? 'btn-danger' : 'btn-filled'}" data-dialog-confirm>${esc(confirmLabel)}</button>
       </div>`);
+    dialogResolver = resolve;
     box.querySelector('[data-dialog-cancel]').addEventListener('click', () => closeDialog(false));
     box.querySelector('[data-dialog-confirm]').addEventListener('click', () => closeDialog(true));
   });
@@ -2891,7 +2894,6 @@ $('#visitsTbody').addEventListener('click', async (e) => {
 });
 function banDialog() {
   return new Promise((resolve) => {
-    dialogResolver = resolve;
     const box = openDialog(`
       <h2>封禁该访客</h2>
       <p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">管理员无法查看访客完整 IP，封禁由服务器直接按日志内的原始地址执行。</p>
@@ -2907,6 +2909,7 @@ function banDialog() {
         <button class="btn btn-text" data-cancel>取消</button>
         <button class="btn btn-danger" data-confirm>${icon('ban', 'sm')}确认封禁</button>
       </div>`);
+    dialogResolver = resolve;
     box.querySelector('[data-cancel]').addEventListener('click', () => closeDialog(null));
     box.querySelector('[data-confirm]').addEventListener('click', () => {
       const scope = box.querySelector('input[name=banScope]:checked').value;
@@ -5482,6 +5485,8 @@ function setBootPhase(phase, pct) {
   if (wrap) wrap.setAttribute('aria-valuenow', String(pct));
 }
 function showBootError(title, detail) {
+  // 启动失败时加载卡片不再需要计时；不主动停掉的话 400ms 的 interval 会一直跑。
+  clearInterval(bootTick);
   const box = $('#bootErrorBox');
   if (box) box.hidden = false;
   const t = $('#bootErrorTitle'); if (t) t.textContent = title;
@@ -5720,14 +5725,40 @@ function geoPointerEnd(ev) {
   }
 }
 
+function geoHover(ev) {
+  const tip = $('#geoTooltip');
+  const card = $('.geo-map-card');
+  const box = geoBoxEl();
+  if (!tip) return;
+  const path = ev.target && ev.target.closest ? ev.target.closest('path') : null;
+  if (!path || !box || !box.contains(path) || !card) { tip.hidden = true; return; }
+  const code = path.dataset.cc || '';
+  const req = Number(path.dataset.requests || 0);
+  const mal = Number(path.dataset.malicious || 0);
+  const totals = geoHover.totals || { requests: 0 };
+  const share = totals.requests > 0 ? ((req / totals.requests) * 100).toFixed(1) : '0.0';
+  tip.textContent = `${geoFlag(code)} ${geoName(code)} · ${fmtNum(req)} 次请求 · 恶意 ${fmtNum(mal)} · 占比 ${share}%`;
+  tip.hidden = false;
+  const rect = card.getBoundingClientRect();
+  tip.style.left = (ev.clientX - rect.left + 12) + 'px';
+  tip.style.top = (ev.clientY - rect.top + 12) + 'px';
+}
+geoHover.totals = { requests: 0 };
+
 function initGeoZoom() {
   const box = geoBoxEl();
   if (!box) return;
+  // 悬停提示用事件委托：地图 SVG 每次刷新都会重建，若给几百个 path
+  // 各加一对 mousemove/mouseleave，每次切到「国家」页都会叠加几百个监听器，
+  // 是后台最容易积累的内存泄漏之一。
+  box.addEventListener('mousemove', geoHover);
+  box.addEventListener('mouseleave', () => { const tip = $('#geoTooltip'); if (tip) tip.hidden = true; });
   box.addEventListener('wheel', geoWheel, { passive: false });
   box.addEventListener('pointerdown', geoPointerDown);
   box.addEventListener('pointermove', geoPointerMove);
   box.addEventListener('pointerup', geoPointerEnd);
   box.addEventListener('pointercancel', geoPointerEnd);
+  box.addEventListener('lostpointercapture', geoPointerEnd);
   box.addEventListener('dblclick', () => geoResetView(true));
   const resetBtn = $('#geoZoomReset');
   if (resetBtn) resetBtn.addEventListener('click', () => geoResetView(true));
@@ -5741,23 +5772,28 @@ function geoBucket(v, max) {
   return Math.min(GEO_SHADES.length - 1, Math.floor(t * GEO_SHADES.length));
 }
 
+let geoLoadSeq = 0;
 async function loadGeo(force) {
   const box = $('#geoMapBox');
+  if (!box) return;
+  const seq = ++geoLoadSeq;
   try {
     if (!worldSvgCache) {
       const res = await fetch('/static/shared/world.svg', { cache: 'force-cache' });
       if (!res.ok) throw new Error('地图资源加载失败（HTTP ' + res.status + '）');
       worldSvgCache = await res.text();
     }
+    if (seq !== geoLoadSeq) return;
     if (force || !box.querySelector('svg')) {
       box.innerHTML = worldSvgCache;
       geoResetView(false);
     }
     const d = await api('/api/admin/visits/geo');
+    if (seq !== geoLoadSeq) return;
     renderGeo(d);
     geoLoaded = true;
   } catch (e) {
-    snack(e.message || '国家地图加载失败');
+    if (seq === geoLoadSeq) snack(e.message || '国家地图加载失败');
   }
 }
 
@@ -5785,25 +5821,10 @@ function renderGeo(d) {
     });
   }
 
-  // 悬停提示
+  // 悬停提示由 initGeoZoom 的事件委托统一处理，这里只更新占比基数。
+  geoHover.totals = totals;
   const tip = $('#geoTooltip');
-  const card = $('.geo-map-card');
-  if (svg && tip && card) {
-    svg.querySelectorAll('path').forEach(p => {
-      p.addEventListener('mousemove', ev => {
-        const code = p.dataset.cc || '';
-        const req = Number(p.dataset.requests || 0);
-        const mal = Number(p.dataset.malicious || 0);
-        const share = totals.requests > 0 ? ((req / totals.requests) * 100).toFixed(1) : '0.0';
-        tip.textContent = `${geoFlag(code)} ${geoName(code)} · ${fmtNum(req)} 次请求 · 恶意 ${fmtNum(mal)} · 占比 ${share}%`;
-        tip.hidden = false;
-        const rect = card.getBoundingClientRect();
-        tip.style.left = (ev.clientX - rect.left + 12) + 'px';
-        tip.style.top = (ev.clientY - rect.top + 12) + 'px';
-      });
-      p.addEventListener('mouseleave', () => { tip.hidden = true; });
-    });
-  }
+  if (tip) tip.hidden = true;
 
   // 排行榜 Top 8 + 其他
   const rank = $('#geoRank');
