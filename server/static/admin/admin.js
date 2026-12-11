@@ -3467,6 +3467,8 @@ function wireAdList(slot) {
     if (e.target.closest('[data-listing-remove]')) {
       adsState[slot].splice(index, 1);
       renderAdsEditor();
+      // 删除必须立刻落库：只改内存的话，用户刷新页面就会看到广告“复活”。
+      queueAdsAutoSave(slot);
       return;
     }
     const move = e.target.closest('[data-listing-move]');
@@ -3522,16 +3524,29 @@ document.querySelectorAll('[data-listing-add]').forEach((btn) => {
   });
 });
 
-function collectAds(slot, label) {
+function adSlotField(slot) {
+  return slot === 'post' ? 'ads_post' : 'ads_home';
+}
+
+function adSlotLabel(slot) {
+  return slot === 'post' ? '文章页' : '首页';
+}
+
+function collectAds(slot, label, options = {}) {
+  // skipInvalid 只给「删除后自动保存」用：别的卡片可能刚添加还没填完，
+  // 不能让它们挡住这次删除；这些半成品本来也不会出现在前台。
+  const skipInvalid = !!options.skipInvalid;
   const out = [];
   for (const item of adsState[slot]) {
     if (item.kind === 'image') {
       if (!item.media_id) {
         // 不要静默跳过：保存成功但前台没有这条广告，最容易让人以为“设置没生效”
+        if (skipInvalid) continue;
         snack(`${label}有一条图片广告还没选图，先选图或删掉这条`);
         return null;
       }
       if (item.missing) {
+        if (skipInvalid) continue;
         snack(`${label}有一条广告的图片已失效（被删除或格式不支持），先重新选图或删掉这条`);
         return null;
       }
@@ -3544,6 +3559,7 @@ function collectAds(slot, label) {
     } else {
       const text = String(item.text || '').trim();
       if (!text) {
+        if (skipInvalid) continue;
         snack(`${label}有一条文字广告还没写文字，先填写或删掉这条`);
         return null;
       }
@@ -3553,10 +3569,48 @@ function collectAds(slot, label) {
   return out;
 }
 
+// 删除广告后按顺序串行保存，避免连点删除时两个请求乱序，把旧列表写回去。
+let adsAutoSaveChain = Promise.resolve();
+const adsAutoDirty = new Set();
+
+function flushAdsAutoSave() {
+  if (!adsAutoDirty.size) return adsAutoSaveChain;
+  const slots = Array.from(adsAutoDirty);
+  adsAutoDirty.clear();
+  adsAutoSaveChain = adsAutoSaveChain.catch(() => {}).then(async () => {
+    const body = { verify: false };
+    for (const slot of slots) {
+      const items = collectAds(slot, adSlotLabel(slot), { skipInvalid: true });
+      if (items) body[adSlotField(slot)] = items;
+    }
+    if (Object.keys(body).length === 1) return; // 只有 verify，没东西可存
+    // keepalive：用户删完马上刷新 / 关标签页时，浏览器也会把这次保存发完。
+    await api('/api/admin/settings', { method: 'PUT', body, keepalive: true });
+    snack('广告已删除并保存');
+  }).catch((e) => {
+    // 自动保存失败时保留脏标记，下次删除或手动点保存会重试。
+    slots.forEach((slot) => adsAutoDirty.add(slot));
+    snack(`广告删除没能自动保存：${e.message}。请点「保存广告设置」重试`);
+  });
+  return adsAutoSaveChain;
+}
+
+function queueAdsAutoSave(slot) {
+  adsAutoDirty.add(slot);
+  return flushAdsAutoSave();
+}
+
+async function waitAdsAutoSave() {
+  await adsAutoSaveChain.catch(() => {});
+  if (adsAutoDirty.size) await flushAdsAutoSave();
+}
+
 async function saveAds() {
   const btn = $('#adsSaveBtn');
   const hint = $('#adsHint');
   if (hint) { hint.textContent = ''; hint.style.color = ''; }
+  // 先等删除触发的自动保存跑完，避免它晚到一步把刚保存的列表覆盖回旧版本。
+  await waitAdsAutoSave();
   const enabled = !!$('#adsEnabled')?.checked;
   let home = null;
   let post = null;
