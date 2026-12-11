@@ -371,9 +371,6 @@ class SettingsPayload(BaseModel):
     author_frame_css: Optional[str] = None
     # ---- 关于页补充信息 ----
     about_bio: Optional[str] = None
-    about_location: Optional[str] = None
-    about_occupation: Optional[str] = None
-    about_hobbies: Optional[str] = None
     about_email: Optional[str] = None
     about_website: Optional[str] = None
     about_quote: Optional[str] = None
@@ -460,8 +457,7 @@ async def get_settings(request: Request):
         "site_title", "setup_done", "media_storage",
         "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
-        "about_bio", "about_location", "about_occupation", "about_hobbies",
-        "about_email", "about_website", "about_quote", "about_social",
+        "about_bio", "about_email", "about_website", "about_quote", "about_social",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_secret", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
@@ -496,9 +492,6 @@ async def get_settings(request: Request):
         "author_frame": s["author_frame"] or "none",
         "author_frame_css": s["author_frame_css"] or "",
         "about_bio": s["about_bio"] or "",
-        "about_location": s["about_location"] or "",
-        "about_occupation": s["about_occupation"] or "",
-        "about_hobbies": s["about_hobbies"] or "",
         "about_email": s["about_email"] or "",
         "about_website": s["about_website"] or "",
         "about_quote": s["about_quote"] or "",
@@ -613,12 +606,6 @@ async def put_settings(payload: SettingsPayload, request: Request):
     # ---- 关于页补充信息 ----
     if payload.about_bio is not None:
         updates["about_bio"] = payload.about_bio.strip()[:2000]
-    if payload.about_location is not None:
-        updates["about_location"] = payload.about_location.strip()[:80]
-    if payload.about_occupation is not None:
-        updates["about_occupation"] = payload.about_occupation.strip()[:80]
-    if payload.about_hobbies is not None:
-        updates["about_hobbies"] = payload.about_hobbies.strip()[:200]
     if payload.about_email is not None:
         email = payload.about_email.strip()[:120]
         if email and not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,120}", email):
@@ -844,8 +831,7 @@ def build_backup_payload() -> bytes:
     safe_settings = [
         "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
-        "about_bio", "about_location", "about_occupation", "about_hobbies",
-        "about_email", "about_website", "about_quote", "about_social",
+        "about_bio", "about_email", "about_website", "about_quote", "about_social",
         "announcement_enabled", "announcement_text",
         "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
         "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
@@ -1194,8 +1180,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
 SETTINGS_EXPORT_KEYS = [
     "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
     "author_frame", "author_frame_css",
-    "about_bio", "about_location", "about_occupation", "about_hobbies",
-    "about_email", "about_website", "about_quote", "about_social",
+    "about_bio", "about_email", "about_website", "about_quote", "about_social",
     "announcement_enabled", "announcement_text",
     "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
     "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
@@ -1319,12 +1304,6 @@ def _sanitize_setting(key: str, value) -> str:
         raw = raw[:300]
     elif key == "about_bio":
         raw = raw[:2000]
-    elif key == "about_location":
-        raw = raw[:80]
-    elif key == "about_occupation":
-        raw = raw[:80]
-    elif key == "about_hobbies":
-        raw = raw[:200]
     elif key == "about_email":
         raw = raw[:120]
         if raw and not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,120}", raw):
@@ -1506,8 +1485,7 @@ RESET_GROUPS = {
     "appearance": [
         "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
-        "about_bio", "about_location", "about_occupation", "about_hobbies",
-        "about_email", "about_website", "about_quote", "about_social",
+        "about_bio", "about_email", "about_website", "about_quote", "about_social",
         "announcement_enabled", "announcement_text",
     ],
     "security": [
