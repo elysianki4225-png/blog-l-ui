@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, admin_update, archive_sync, cloudflare, common, cors, db, geo, public, security, site_guard, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, common, cors, db, geo, public, security, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -249,7 +249,8 @@ class VisitGuardMiddleware:
     不依赖 BaseHTTPMiddleware，内存占用低、无响应体缓冲。"""
 
     EXCLUDED = ("/api", "/media", "/static", "/favicon", "/robots", "/healthz")
-    ADMIN_API = "/api/admin"  # 管理 API 不拦封禁，避免管理员误封自己后无法解封
+    # 管理 API 和 /admin 应急入口都不拦封禁，避免管理员误封自己后无法解封
+    ADMIN_PATHS = ("/api/admin", "/admin")
 
     def __init__(self, app):
         self.app = app
@@ -273,7 +274,8 @@ class VisitGuardMiddleware:
         # 1) IP 封禁（博客侧生效；admin 域名与 /api/admin 保持可达用于自救解封）
         # 本机 / 内网地址直接放行：否则自检、Caddy 健康检查或误封会把自己锁在门外。
         is_self = security.is_self_ip(ip)
-        if (not is_self and scope_kind != "admin" and not path.startswith(self.ADMIN_API)
+        admin_surface = any(path == p or path.startswith(p + "/") for p in self.ADMIN_PATHS)
+        if (not is_self and scope_kind != "admin" and not admin_surface
                 and security.ip_is_blocked(ip, db.connect)):
             body = BLOCKED_PAGE.encode("utf-8")
             await send({
@@ -296,6 +298,7 @@ class VisitGuardMiddleware:
 
         # 2) 访客记录（仅博客域名，排除静态/API/媒体资源；本机 / 内网 IP 不算访客）
         if (is_self or scope_kind != "blog" or path.startswith(self.EXCLUDED)
+                or path == "/admin" or path.startswith("/admin/")
                 or method not in ("GET", "HEAD")):
             return
         ua = headers.get("user-agent", "")[:200]
@@ -757,7 +760,6 @@ def create_app() -> FastAPI:
     app.include_router(admin_net.router, prefix="/api/admin")
     app.include_router(admin_cf.router, prefix="/api/admin")
     app.include_router(admin_health.router, prefix="/api/admin")
-    app.include_router(admin_update.router, prefix="/api/admin")
 
     @app.get("/robots.txt")
     async def robots():
@@ -887,19 +889,9 @@ def serve_spa(full_path: str, request: Request):
     scope = _host_scope(host)
     rel = full_path.lstrip("/")
 
-    admin_host = (CONFIG.get("admin_host") or "").strip()
-    # /admin 路径：仅在未配置独立管理域名（或开发模式）时作为管理端入口；
-    # 生产环境配置了 admin_host 后，博客域名上的 /admin/* 永久重定向到管理域名（严格分域）
-    if scope != "admin" and admin_host and not DEV_MODE and (rel == "admin" or rel.startswith("admin/")):
-        from fastapi.responses import RedirectResponse
-        # 两个入口可以有各自的协议 / 端口：按管理员入口自己的配置跳，别用全局 https 猜
-        from . import site_config as _site_config
-        target = _site_config.public_url(_site_config.load(), "admin", host=admin_host)
-        if not target:
-            scheme = "https" if CONFIG.get("https", True) else "http"
-            target = f"{scheme}://{admin_host}"
-        return RedirectResponse(url=target + "/", status_code=301)
-    if scope != "admin" and (not admin_host or DEV_MODE) and (rel == "admin" or rel.startswith("admin/")):
+    # /admin 是管理后台的应急入口：即使配置了独立管理域名也直接提供后台页面，
+    # 避免管理域名 DNS / 证书异常时完全进不去。独立管理域名仍是推荐入口。
+    if rel == "admin" or rel.startswith("admin/"):
         scope = "admin"
         rel = rel[len("admin"):].lstrip("/")
 

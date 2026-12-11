@@ -8,9 +8,7 @@
 curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo bash
 ```
 
-> **⚠ 安全提示**
->
-> 「系统更新」目前是实验性功能，尚未在真实 VPS 上完整验证，并且会以 root 从 GitHub `main` 下载代码、安装没有哈希锁定的依赖，存在供应链投毒风险。**生产站不建议使用**；可在后台「系统更新」里强制禁用，或在安装时设置 `MYBLOG_UPDATE_DISABLED=1`。详见 [管理后台](#管理后台) 与 [环境变量](#环境变量)。
+> 升级方式：先在 SSH 里备份 `data/`，再用 `sudo MYBLOG_ALLOW_REINSTALL=1 bash /opt/myblog/install.sh` 重跑安装脚本；本项目不提供在线热更新，也不会从 GitHub 自动拉取代码。
 
 ## 目录
 
@@ -73,14 +71,9 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 
 ### 管理后台
 
-> **⚠ 系统更新功能目前未在真实服务器上测试，不建议使用。**
->
-> 它只在开发环境和沙箱仿真里验证过，还没有在真实 VPS 上完整跑过一次“检查 → 更新 → 重启 → 回滚”流程。生产站请先不要用它自动升级。
->
-> **供应链投毒风险：** 更新助手以 root 从 GitHub `main` 下载代码并执行 `pip install`，依赖版本没有哈希锁定；如果 GitHub 账号 / 仓库、PyPI 包或下载链路被篡改，恶意代码可能在更新时以 root 执行。使用前请自行评估风险，并先备份 `data/`。
+> 管理后台推荐用独立域名（`https://admin.你的域名/`）。如果管理域名 DNS 或证书暂时没准备好，可以用博客域名下的 **`/admin/`** 应急入口登录；两个入口是同一个后端、同一套账号。
 
-- **在线更新（实验性；未在真实服务器测试，不建议使用）**：后台「系统更新」里点「检查更新」对比 GitHub main 最新提交，确认后由 root 助手下载新版 → 备份旧代码 → 安装依赖 → 编译 / 导入自检 → 重启服务 → 检查 `/healthz`。**只替换程序代码，不会删除或覆盖 `data/` 与 `config.json`（但新版本启动可能写入 / 迁移数据库，升级前仍请备份 `data/`）**；替换代码后任一步失败会自动回滚，并明确提示失败步骤、备份路径和重装命令。更新助手由 `install.sh` 注册（老安装需重跑一次安装脚本），首次更新后会在 `data/app_commit.json` 记录本地 commit
-- **强制禁用在线更新**：同页有「强制禁用在线更新」开关，勾选并保存后服务端会拒绝 `/update/check` 与 `/update/apply`，root 助手看到 `data/update_disabled` 也会跳过排队请求；适合只用 SSH 手动升级的站点。安装时设置 `MYBLOG_UPDATE_DISABLED=1`（会写进 systemd），或直接改 systemd 环境变量，可做部署级硬禁用（面板不能解除）
+- **没有在线热更新**：后台不提供从 GitHub 自动拉代码 / 重启的功能；升级请先备份 `data/`，再用 `sudo MYBLOG_ALLOW_REINSTALL=1 bash /opt/myblog/install.sh` 重跑安装（保留数据）。`l-ui` 的「彻底重装」会清空数据，不要把它当升级用
 - **四级账号权限**：管理员（全部）/ 副管理员（日常运营全部，不能管账号）/ 编辑（只能写文章、传媒体）/ 只读（只能看）。左侧菜单和按钮会按等级自动隐藏，服务端每个接口都按权限点校验（直接调接口也会 403），账号页可直接下拉改角色，批量建号也能指定角色
 - **把「设置」拆成多个面板**：外观与资料 / 广告与备案 / 站点与访问 / 安全与登录 / 存储与备份 / 网络与代理，各有独立入口，不再一股脑塞在一页里
 - **后台安全加固**：写操作校验 Origin（跨站表单 / fetch 直接 403）· 后台页面 `X-Frame-Options: DENY` + CSP + `no-store` + `Referrer-Policy: no-referrer` · 登录审计（成功 / 失败 / 锁定原因都能查）· 同一 IP + 账号连错 6 次锁 15 分钟 · 「登录设备」可查看 IP / 浏览器并单独下线或一键下线其它设备
@@ -130,7 +123,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 - 一台有 root 权限的 VPS，80 / 443 端口可用；脚本会写入 `/opt/myblog`、Caddy 配置和 systemd 服务。
 - 建议先确认域名解析（或用 nip.io），并放行云安全组的 80 / 443。
 - 已有安装要重跑时，先备份 `data/`，再使用 `MYBLOG_ALLOW_REINSTALL=1`（见下方环境变量）。
-- 「系统更新」为实验性功能，安装完成后建议保持强制禁用；详见顶部安全提示。
+- 升级或重装前先备份 `data/`；重装会保留 `data/` 和域名配置，但不会自动迁移未来版本的数据库结构。
 
 ### 方式一：交互式（推荐）
 
@@ -166,10 +159,9 @@ curl -fsSL .../install.sh | sudo BLOG_DOMAIN=blog.example.com ADMIN_DOMAIN=admin
 | `MYBLOG_PORT` | 后端端口（默认 `8080`） |
 | `MYBLOG_SELF_IPS` | 追加「服务器自己」的 IP（逗号分隔）；本机网卡、回环、私网和自动探测到的公网 IP 已默认忽略 |
 | `MYBLOG_STATUS_PORT` | 部署进度页端口（默认 `80`；占用时改用 `8081`，切换到 Caddy 前自动迁移到 `8088`；设为 `0` 关闭进度页） |
-| `MYBLOG_UPDATE_DISABLED=1` | 安装时硬禁用在线更新（写入 systemd，后台面板无法解除） |
 | `MYBLOG_ASSUME_YES=1` | 跳过确认提示 |
 | `MYBLOG_DRY_RUN=1` | 仅演练，不做任何系统改动 |
-| `MYBLOG_ALLOW_REINSTALL=1` | 允许在已有安装上重跑；保留 `data/` 与域名配置，并沿用已有更新禁用状态 |
+| `MYBLOG_ALLOW_REINSTALL=1` | 允许在已有安装上重跑；保留 `data/` 与域名配置 |
 | `ZEROSSL_EAB_KID` / `ZEROSSL_EAB_HMAC_KEY` | 可选：追加 ZeroSSL 作为第三 ACME 签发源（需先在 ZeroSSL 免费注册获取 EAB） |
 | `CADDY_VERSION` | 强制指定 Caddy 版本（默认自动取最新版） |
 | `FORCE_PORTS=1` | 80/443 被占用时自动停用冲突服务（nginx/httpd/apache2/caddy） |
@@ -257,7 +249,6 @@ systemctl status myblog     # 后端状态
 journalctl -u myblog -f     # 后端实时日志
 systemctl reload caddy      # 重载 HTTPS 配置
 sudo bash scripts/uninstall.sh --keep    # 卸载（保留数据；--purge 连数据一起删）
-# 系统更新为实验性功能（未在真实服务器测试，存在供应链投毒风险）；生产站不建议使用
 # 老安装重跑安装（保留 data/ 与 config.json；先备份 data/）
 sudo MYBLOG_ALLOW_REINSTALL=1 bash /opt/myblog/install.sh
 # 重装不会删除 data/ 与 config.json（只有 uninstall.sh --purge 会连数据一起删）
@@ -306,6 +297,10 @@ Caddy 会按 **Let's Encrypt → BuyPass →（可选 ZeroSSL）** 顺序自动�
 排查顺序：1) `journalctl -u caddy -n 80 --no-pager` 看具体报错；2) 确认 A/AAAA 记录指向本机（`ping 域名`）；3) 云安全组/防火墙放行 80 与 443；4) nip.io 是多人共用的解析服务，多次重装很容易触发 LE 频率上限（同名 5 张/周、同注册域名 50 张/周），限流后通常 1 小时内自动恢复，也可**直接改用自己的域名**重装；仍失败可设置 `ZEROSSL_EAB_KID` / `ZEROSSL_EAB_HMAC_KEY` 后重跑脚本，追加 ZeroSSL 第三签发源。
 **注意**：这是 Caddy 内置的多机构自动回退，不属于“硬闯限流”；脚本不会、也不应该通过重复注册账号等方式触碰 LE 的限制规则。
 
+**Q：博客能打开，管理后台打不开？**
+先试 `https://你的博客域名/admin/` —— 这是内置的应急入口，和独立管理域名是同一个后端、同一套账号。如果它能打开，说明后端正常，问题在管理域名这一层，最常见的是只给博客域名配了 DNS、没给 `admin.你的域名` 配 A / AAAA 记录，或管理域名的证书还在签发 / 被 CA 限流。
+排查顺序：1) `l-ui admin` 看两个入口的 HTTP 状态；2) `getent hosts admin.你的域名`（或 `dig +short admin.你的域名`）确认解析；3) `curl -Iv https://admin.你的域名/` 看证书；4) `journalctl -u caddy -n 80 --no-pager` 看签发报错。补好 DNS 后 Caddy 会自动重试，不需要重装；这期间可以直接用 `/admin/` 登录。
+
 **Q：国内访问博客慢/图片打不开？**
 所有图片视频经本机 VPS 中转（`https://你的域名/media/<id>`），不引用 t.me 或任何被墙域名。只要 VPS 能出海即可正常加载。VPS 本身无法连接 `api.telegram.org` 时，请在安装时或后台不填 TG Token —— 媒体自动存服务器磁盘，不受影响。
 
@@ -333,9 +328,8 @@ install.sh              # 一键部署脚本（支持 apt / dnf 系）
 LICENSE                 # MIT 许可证
 scripts/uninstall.sh    # 卸载（默认保留数据；--purge 连数据一起清空）
 scripts/l-ui.sh         # l-ui 管理命令（安装后可在 SSH 里直接输入 l-ui）
-scripts/update_apply.sh # 在线更新 root 助手（实验性；未在真实服务器测试；存在供应链风险）
 server/
-  app/                  # FastAPI 后端（public / admin_core / admin_posts / admin_update 等）
+  app/                  # FastAPI 后端（public / admin_core / admin_posts 等）
   static/
     shared/             # M3 设计系统 CSS · 内联 SVG 图标库 · 安全 Markdown 渲染器
                         # fonts/（霞鹜文楷子集 + OFL 许可）

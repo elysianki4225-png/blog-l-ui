@@ -11,8 +11,6 @@
 #  环境变量：
 #    MYBLOG_HOME            安装目录（默认 /opt/myblog）
 #    MYBLOG_PORT            后端端口（默认 8080）
-#    说明：在线更新在后台「系统更新」里（实验性，未在真实服务器测试，不建议生产使用；存在供应链投毒风险）；
-#          l-ui 继续负责运维、重装和救援
 #    L_UI_ASSUME_YES=1      跳过所有确认
 #    L_UI_BIN_DIR           --install 时的目标目录（默认 /usr/local/bin，测试用）
 # ============================================================================
@@ -208,12 +206,20 @@ cmd_admin() {
   local blog_host admin_host; read -r blog_host admin_host <<< "$(cfg_hosts)"
   if [ -z "$admin_host" ]; then die "config.json 里没有 admin_host（还没部署？）"; fi
   printf '  管理后台：%shttps://%s/%s\n' "$C_BOLD" "$admin_host" "$C_RESET"
+  [ -n "$blog_host" ] && printf '  应急入口：https://%s/admin/（管理域名异常时可用）\n' "$blog_host"
   local code; code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://$admin_host/" 2>/dev/null; true)
   case "${code:-000}" in
     200|301|302|307) ok "HTTP ${code}，后台可以访问（首次进入会要求设置管理员账号）";;
     000) warn "暂时无法连接（证书未签发 / DNS 未生效 / 防火墙未放行 80·443）";;
     *)   warn "HTTP ${code}（证书可能还在签发，Caddy 会自动重试）";;
   esac
+  if [ -n "$blog_host" ]; then
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://$blog_host/admin/" 2>/dev/null || true)
+    case "${code:-000}" in
+      200) ok "博客域名 /admin/ 应急入口正常";;
+      *)   warn "博客域名 /admin/ 也返回 ${code:-000}；先看 l-ui logs 和 caddy 证书状态";;
+    esac
+  fi
 }
 
 cmd_deploy() {
@@ -388,8 +394,8 @@ ${C_BOLD}l-ui${C_RESET} v${VERSION} —— 我的博客 · VPS 管理台
   l-ui uninstall --keep|--purge   卸载（默认保留数据需显式指定）
   l-ui help             显示本帮助
 
-在线更新：登录管理后台 →「系统更新」（实验性；未在真实服务器测试，不建议生产使用；root 助手会从 GitHub 拉代码并装依赖，存在供应链投毒风险）。
 管理面板里也能改密码：登录后 设置 →「修改我的密码」。
+升级方式：先备份 data/，再执行 sudo MYBLOG_ALLOW_REINSTALL=1 bash /opt/myblog/install.sh（本项目不提供在线热更新；本菜单的「彻底重装」会清空数据）。
 忘记面板密码且进不去时：l-ui password 或 l-ui factory-reset。
 
 提示：SSH 里不论大小写输入 l-ui（L-UI / l-Ui / L-Ui …）都能识别。
