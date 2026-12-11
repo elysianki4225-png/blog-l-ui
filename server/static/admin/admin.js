@@ -1190,21 +1190,23 @@ if (tagSuggest) {
   });
 }
 
-/* ---------- 给 AI 的提示词 ---------- */
+/* ---------- AI 写稿助手：需求 → 提示词 ---------- */
 const AI_KIND_OPTIONS = [
-  { value: '教程', label: '教程 / 怎么做' },
-  { value: '经验分享', label: '经验分享' },
-  { value: '评测对比', label: '评测 / 对比' },
-  { value: '清单合集', label: '清单 / 合集' },
-  { value: '随笔', label: '随笔 / 观点' },
+  { value: '教程', label: '教程 / 怎么做', hint: '步骤清楚，带常见问题和解决办法' },
+  { value: '经验分享', label: '经验分享', hint: '讲自己的经历、判断和踩过的坑' },
+  { value: '评测对比', label: '评测 / 对比', hint: '给维度、给结论，不堆参数' },
+  { value: '清单合集', label: '清单 / 合集', hint: '按用途分组，每条都能直接用' },
+  { value: '随笔', label: '随笔 / 观点', hint: '有个人语气，不写成说明文' },
 ];
-const AI_LENGTH_OPTIONS = [
-  { value: '600', label: '短（约 600 字）' },
-  { value: '1200', label: '中（约 1200 字）' },
-  { value: '2000', label: '长（约 2000 字）' },
+const AI_TONE_OPTIONS = [
+  { value: '真诚自然', label: '真诚自然', hint: '像朋友聊天，少一点套话' },
+  { value: '专业克制', label: '专业克制', hint: '信息密度高，结论明确' },
+  { value: '轻松幽默', label: '轻松幽默', hint: '可以开玩笑，但不油' },
+  { value: '温柔治愈', label: '温柔治愈', hint: '慢一点，照顾读者情绪' },
 ];
+const aiState = { generated: false, text: '', dirty: false };
 
-function bindAiPicker(buttonId, inputId, valueId, title, options) {
+function bindAiPicker(buttonId, inputId, valueId, title, options, onChange) {
   const btn = $('#' + buttonId);
   const input = $('#' + inputId);
   const valueEl = $('#' + valueId);
@@ -1222,72 +1224,273 @@ function bindAiPicker(buttonId, inputId, valueId, title, options) {
       onPick: (picked) => {
         input.value = picked;
         sync();
-        refreshAiPrompt();
+        if (onChange) onChange();
       },
     });
   });
 }
 
+function aiWordsValue() {
+  const el = $('#aiWords');
+  const raw = parseInt(el ? el.value : '', 10);
+  if (!Number.isFinite(raw)) return 1200;
+  return Math.min(10000, Math.max(200, raw));
+}
+
+function updateAiWordPresets() {
+  const value = String(aiWordsValue());
+  document.querySelectorAll('[data-ai-words]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.aiWords === value);
+  });
+}
+
+function aiIdleStatus() {
+  const title = (editorTitle.value || '').trim();
+  return title
+    ? `生成时会带上标题「${title.slice(0, 24)}」`
+    : '标题可以留空，AI 会先给几个选题';
+}
+
+function setAiStatus(text, tone) {
+  const el = $('#aiStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('is-warn', tone === 'warn');
+}
+
+function aiControlsChanged() {
+  updateAiWordPresets();
+  if (aiState.generated) {
+    aiState.dirty = true;
+    setAiStatus('设置有改动，点「生成提示词」更新', 'warn');
+    const copy = $('#aiCopyBtn');
+    if (copy) copy.disabled = true;
+  } else {
+    setAiStatus(aiIdleStatus());
+  }
+}
+
 function buildAiPrompt() {
   const title = (editorTitle.value || '').trim();
+  const requirements = ($('#aiRequirements') && $('#aiRequirements').value.trim()) || '';
   const kind = $('#aiKind') ? $('#aiKind').value : '教程';
-  const length = $('#aiLength') ? $('#aiLength').value : '1200';
+  const tone = $('#aiTone') ? $('#aiTone').value : '真诚自然';
+  const words = aiWordsValue();
   const audience = $('#aiAudience') ? $('#aiAudience').value.trim() : '';
-  const hint = $('#aiHint');
-  if (hint) hint.textContent = title ? `提示词会带上标题「${title.slice(0, 24)}」` : '标题为空时，会让 AI 先给几个选题';
-  return [
-    '你是一名中文博客作者。请写一篇可以直接发布的 Markdown 文章。',
+  const needCss = !!($('#aiNeedCss') && $('#aiNeedCss').checked);
+  const needJs = !!($('#aiNeedJs') && $('#aiNeedJs').checked);
+  const topic = title || (requirements ? '（标题还没定，请根据下面的需求拟一个）' : '（还没想好，请先给我 5 个选题，我挑一个再写）');
+  const lines = [
+    '你是一名中文博客作者。请根据下面的需求，写一篇可以直接发布的 Markdown 文章。',
     '',
-    `主题：${title || '（还没想好，请先给我 5 个选题，我挑一个再写）'}`,
-    `类型：${kind}`,
+    '【写作需求】',
+    `主题/标题：${topic}`,
+    `我的要求：${requirements || '（没有额外要求，请围绕标题写一篇完整文章）'}`,
+    `文章类型：${kind}`,
     `目标读者：${audience || '普通读者'}`,
-    `篇幅：约 ${length} 字`,
+    `语气：${tone}`,
+    `目标篇幅：约 ${words} 字（正文，不含代码块和引用）`,
     '',
-    '要求：',
-    '1. 先给 5 个候选标题，再给一句摘要（80 字内）和 3 到 5 个标签。',
+    '【写作要求】',
+    '1. 先给 3 个候选标题，再给一段 80 字以内的摘要，以及 3–5 个标签。',
     '2. 正文用 Markdown：二级标题分节，步骤用有序列表，代码或命令放在代码块里。',
     '3. 讲清楚怎么做、为什么这么做，以及容易踩的坑；不写空话和套话。',
     '4. 不要编造数据、链接或引用；不确定的地方写「待补充」。',
-    '5. 结尾不要重复全文，用一两句话收住。',
+    '5. 直接输出内容，不要解释你正在做什么，也不要用「当然可以」之类的开场白。',
     '',
-    '输出顺序：标题 / 摘要 / 标签 / 正文。',
-  ].join('\n');
+    '【输出顺序】',
+    '一、文章信息：标题 / 摘要 / 标签',
+    '二、正文：Markdown 正文',
+  ];
+  if (needCss) {
+    lines.push(
+      '',
+      '【自定义 CSS】',
+      '另外给出一段 CSS，放在 ```css 代码块里。选择器统一用 & 开头（例如 & .tip { ... }），只影响本文正文；不要写 body、html、:root 或整站样式。',
+    );
+  }
+  if (needJs) {
+    lines.push(
+      '',
+      '【自定义 JavaScript】',
+      '另外给出一段原生 JavaScript，放在 ```js 代码块里，实现需求里提到的交互。禁止使用 document.cookie、localStorage、sessionStorage、fetch、XMLHttpRequest、eval、new Function、import、window.open；不要依赖外部库。',
+    );
+  }
+  lines.push('', '如果信息不够，请按合理假设补全，不要停下来问我；不要为了凑字数重复。');
+  return lines.join('\n');
 }
 
-function refreshAiPrompt() {
+function resetAiPrompt() {
+  aiState.generated = false;
+  aiState.text = '';
+  aiState.dirty = false;
   const box = $('#aiPrompt');
-  if (box) box.value = buildAiPrompt();
+  const output = $('#aiOutput');
+  const copy = $('#aiCopyBtn');
+  const meta = $('#aiPromptMeta');
+  if (box) box.value = '';
+  if (output) output.hidden = true;
+  if (copy) copy.disabled = true;
+  if (meta) meta.textContent = '';
+  if ($('#aiPrompt')) {
+    updateAiWordPresets();
+    setAiStatus(aiIdleStatus());
+  }
 }
 
-if ($('#aiPrompt')) {
-  refreshAiPrompt();
+function generateAiPrompt() {
+  const box = $('#aiPrompt');
+  const output = $('#aiOutput');
+  const copy = $('#aiCopyBtn');
+  if (!box || !output) return '';
+  const text = buildAiPrompt();
+  box.value = text;
+  output.hidden = false;
+  aiState.generated = true;
+  aiState.text = text;
+  aiState.dirty = false;
+  if (copy) copy.disabled = false;
+  const meta = $('#aiPromptMeta');
+  if (meta) meta.textContent = `${text.length} 字符 · 目标约 ${aiWordsValue()} 字`;
+  updateAiWordPresets();
+  setAiStatus(`已生成，目标约 ${aiWordsValue()} 字`);
+  output.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  return text;
+}
+
+async function copyAiText(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* 某些浏览器需要手动复制，走下面的兜底 */ }
+  const box = $('#aiPrompt');
+  if (!box) return false;
+  const wasReadonly = box.hasAttribute('readonly');
+  const previous = box.value;
+  if (wasReadonly) box.removeAttribute('readonly');
+  box.value = text;
+  box.focus();
+  box.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  if (wasReadonly) box.setAttribute('readonly', 'readonly');
+  if (box.value !== previous) box.value = previous;
+  if (ok && box.setSelectionRange) {
+    try { box.setSelectionRange(0, 0); } catch (e) { /* ignore */ }
+  }
+  return ok;
+}
+
+async function copyAiPrompt() {
+  if (!aiState.generated || !aiState.text) {
+    snack('先点「生成提示词」');
+    return;
+  }
+  if (aiState.dirty) {
+    snack('设置有改动，先重新生成提示词');
+    return;
+  }
+  const ok = await copyAiText(aiState.text);
+  if (ok) {
+    setAiStatus('已复制，去 AI 里粘贴吧');
+    snack('提示词已复制，粘到 AI 里就能用');
+  } else {
+    const box = $('#aiPrompt');
+    if (box) box.focus();
+    setAiStatus('自动复制失败，请手动选中提示词复制', 'warn');
+    snack('复制失败，请手动选中提示词复制');
+  }
+}
+
+async function generateAiPromptAndCopy() {
+  const text = generateAiPrompt();
+  if (!text) return;
+  const ok = await copyAiText(text);
+  if (ok) {
+    setAiStatus('已生成并复制，去 AI 里粘贴吧');
+    snack('提示词已生成并复制，去 AI 里粘贴吧');
+  } else {
+    setAiStatus('已生成，点「复制提示词」按钮', 'warn');
+    snack('提示词已生成，点「复制提示词」按钮');
+  }
+}
+
+if ($('#aiPrompt') && $('#aiGenerateBtn')) {
+  const requirementsEl = $('#aiRequirements');
+  const wordsEl = $('#aiWords');
+  const audienceEl = $('#aiAudience');
+  const needCssEl = $('#aiNeedCss');
+  const needJsEl = $('#aiNeedJs');
+
+  if (requirementsEl) {
+    requirementsEl.addEventListener('input', aiControlsChanged);
+    requirementsEl.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        generateAiPromptAndCopy();
+      }
+    });
+  }
+  if (audienceEl) audienceEl.addEventListener('input', aiControlsChanged);
+  const syncAiAddon = (el) => {
+    const label = el && el.closest ? el.closest('.ai-addon') : null;
+    if (label) label.classList.toggle('is-on', !!el.checked);
+  };
+  [needCssEl, needJsEl].forEach((el) => {
+    if (!el) return;
+    syncAiAddon(el);
+    el.addEventListener('change', () => {
+      syncAiAddon(el);
+      aiControlsChanged();
+    });
+  });
+
+  if (wordsEl) {
+    wordsEl.addEventListener('input', aiControlsChanged);
+    wordsEl.addEventListener('blur', () => {
+      const raw = parseInt(wordsEl.value, 10);
+      const next = String(Number.isFinite(raw) ? Math.min(10000, Math.max(200, raw)) : 1200);
+      if (wordsEl.value !== next) {
+        wordsEl.value = next;
+        aiControlsChanged();
+      }
+    });
+  }
+  document.querySelectorAll('[data-ai-words]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (wordsEl) wordsEl.value = btn.dataset.aiWords;
+      aiControlsChanged();
+    });
+  });
+  document.querySelectorAll('[data-ai-idea]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!requirementsEl) return;
+      const idea = btn.dataset.aiIdea || '';
+      const current = requirementsEl.value.trim();
+      requirementsEl.value = current ? `${current}\n${idea}` : idea;
+      requirementsEl.focus();
+      aiControlsChanged();
+    });
+  });
+
+  bindAiPicker('aiKindBtn', 'aiKind', 'aiKindValue', '选择文章类型', AI_KIND_OPTIONS, aiControlsChanged);
+  bindAiPicker('aiToneBtn', 'aiTone', 'aiToneValue', '选择语气', AI_TONE_OPTIONS, aiControlsChanged);
+  editorTitle.addEventListener('input', aiControlsChanged);
+
+  $('#aiGenerateBtn').addEventListener('click', generateAiPromptAndCopy);
+  $('#aiCopyBtn').addEventListener('click', copyAiPrompt);
   $('#aiHelpBtn').addEventListener('click', () => {
     const panel = $('#aiHelper');
     if (panel) panel.open = true;
-    refreshAiPrompt();
+    if (requirementsEl) requirementsEl.focus();
     $('#aiHelper')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
-  bindAiPicker('aiKindBtn', 'aiKind', 'aiKindValue', '选择文章类型', AI_KIND_OPTIONS);
-  bindAiPicker('aiLengthBtn', 'aiLength', 'aiLengthValue', '选择篇幅', AI_LENGTH_OPTIONS);
-  const audienceEl = $('#aiAudience');
-  if (audienceEl) audienceEl.addEventListener('input', refreshAiPrompt);
-  editorTitle.addEventListener('input', refreshAiPrompt);
-  $('#aiRefreshBtn').addEventListener('click', () => { refreshAiPrompt(); snack('已按当前标题重新生成'); });
-  $('#aiCopyBtn').addEventListener('click', async () => {
-    refreshAiPrompt();
-    const text = $('#aiPrompt').value;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (e) {
-      const box = $('#aiPrompt');
-      box.removeAttribute('readonly');
-      box.select();
-      try { document.execCommand('copy'); } catch (err) { /* ignore */ }
-      box.setAttribute('readonly', 'readonly');
-      box.setSelectionRange(0, 0);
-    }
-    snack('提示词已复制，粘到 AI 里就能用');
-  });
+
+  updateAiWordPresets();
+  setAiStatus(aiIdleStatus());
 }
 
 /* ---------- 图片选择器（封面 / 广告共用） ---------- */
@@ -1413,7 +1616,7 @@ async function openEditor(postId) {
   if (tagInput) tagInput.value = '';
   renderTagChips();
   loadTagSuggestions();
-  refreshAiPrompt();
+  resetAiPrompt();
   renderCover();
   renderPreview();
   setTimeout(() => editorTitle.focus(), 50);

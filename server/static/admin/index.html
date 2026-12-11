@@ -23,7 +23,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261209b">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209b">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261211d">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261211e">
 </head>
 <body class="admin-body">
 
@@ -257,7 +257,7 @@
             <button class="btn btn-text btn-sm" id="insertLinkBtn" type="button" title="把选中的文字变成链接"><span data-icon="link" data-icon-class="sm"></span>链接</button>
             <button class="btn btn-text btn-sm" id="insertBiliBtn" type="button" title="粘贴链接或分享文案，自动提取 B 站视频 ID"><span data-icon="link" data-icon-class="sm"></span>B站链接</button>
             <button class="btn btn-text btn-sm" id="insertYtBtn" type="button" title="粘贴链接或分享文案，自动提取 YouTube 视频 ID"><span data-icon="link" data-icon-class="sm"></span>YouTube链接</button>
-            <button class="btn btn-text btn-sm" id="aiHelpBtn" type="button"><span data-icon="fileText" data-icon-class="sm"></span>AI 起草</button>
+            <button class="btn btn-text btn-sm" id="aiHelpBtn" type="button"><span data-icon="fileText" data-icon-class="sm"></span>AI 写稿</button>
             <div class="spacer"></div>
             <button class="btn btn-tonal" id="saveDraftBtn"><span data-icon="save"></span>保存草稿</button>
             <button class="btn btn-filled" id="publishBtn"><span data-icon="send"></span>发布</button>
@@ -275,35 +275,108 @@
         </div>
 
         <details class="post-custom ai-helper" id="aiHelper">
-          <summary>不会写？让 AI 帮你起草（附提示词）</summary>
-          <div class="post-custom-body">
-            <p class="field-hint">把提示词粘到任意 AI 对话里，让它直接输出 Markdown；拿到后贴回左边的编辑框，发布前自己改一遍。</p>
-            <div class="ai-controls">
-              <div class="ai-field">
-                <span class="ai-field-label" id="aiKindLabelText">文章类型</span>
-                <button class="ai-picker-btn" id="aiKindBtn" type="button" aria-haspopup="dialog" aria-labelledby="aiKindLabelText aiKindValue">
-                  <span class="ai-picker-value" id="aiKindValue">教程 / 怎么做</span>
-                  <span data-icon="chevronDown" data-icon-class="sm"></span>
-                </button>
-                <input type="hidden" id="aiKind" value="教程">
-              </div>
-              <div class="ai-field">
-                <span class="ai-field-label" id="aiLengthLabelText">篇幅</span>
-                <button class="ai-picker-btn" id="aiLengthBtn" type="button" aria-haspopup="dialog" aria-labelledby="aiLengthLabelText aiLengthValue">
-                  <span class="ai-picker-value" id="aiLengthValue">中（约 1200 字）</span>
-                  <span data-icon="chevronDown" data-icon-class="sm"></span>
-                </button>
-                <input type="hidden" id="aiLength" value="1200">
-              </div>
-              <label class="ai-field ai-field-grow">写给谁
-                <input type="text" id="aiAudience" maxlength="60" placeholder="例如：刚买 VPS 的新手" autocomplete="off">
-              </label>
+          <summary>
+            <span class="ai-helper-icon" data-icon="edit" data-icon-class="sm" aria-hidden="true"></span>
+            <span class="ai-helper-title">
+              <b>AI 写稿助手</b>
+              <small>说清需求 → 生成提示词 → 复制给 AI</small>
+            </span>
+            <span class="ai-helper-tag">推荐</span>
+            <span class="ai-helper-chevron" data-icon="chevronDown" data-icon-class="sm" aria-hidden="true"></span>
+          </summary>
+          <div class="post-custom-body ai-body">
+            <div class="ai-intro">
+              <span data-icon="info" data-icon-class="sm" aria-hidden="true"></span>
+              <p>把你想写的内容、字数和风格写清楚；生成后会自动复制。拿到 AI 给的正文后，贴回左边的 Markdown 编辑框。</p>
             </div>
-            <textarea id="aiPrompt" rows="9" readonly spellcheck="false" aria-label="给 AI 的提示词"></textarea>
-            <div class="editor-actions" style="margin-top:0">
-              <button class="btn btn-outlined btn-sm" id="aiCopyBtn" type="button"><span data-icon="copy" data-icon-class="sm"></span>复制提示词</button>
-              <button class="btn btn-text btn-sm" id="aiRefreshBtn" type="button"><span data-icon="refresh" data-icon-class="sm"></span>重新生成</button>
-              <span class="field-hint" id="aiHint">提示词会带上当前标题</span>
+
+            <div class="ai-block">
+              <div class="ai-block-head">
+                <label class="ai-block-title" for="aiRequirements">你想写什么？</label>
+                <span class="ai-block-note">越具体越好，也可以留空</span>
+              </div>
+              <textarea id="aiRequirements" rows="4" maxlength="2000" placeholder="例如：写给刚买 VPS 的新手，讲怎么用一键脚本搭博客。要包含准备工作、常见报错、HTTPS 和备份；语气像朋友聊天，不要教程腔。"></textarea>
+              <div class="ai-idea-row" aria-label="需求示例">
+                <button class="ai-idea-btn" type="button" data-ai-idea="从零开始的教程：按步骤讲清楚，并列出常见报错和解决办法">从零教程</button>
+                <button class="ai-idea-btn" type="button" data-ai-idea="踩坑复盘：先讲我遇到的问题，再讲排查过程，最后给可复用的清单">踩坑复盘</button>
+                <button class="ai-idea-btn" type="button" data-ai-idea="工具对比：列出 3 个方案，从成本、上手难度、稳定性三方面对比，最后给推荐">工具对比</button>
+              </div>
+            </div>
+
+            <div class="ai-block">
+              <div class="ai-block-head">
+                <span class="ai-block-title">这篇文章的设定</span>
+                <span class="ai-block-note">类型、字数、读者都保留</span>
+              </div>
+              <div class="ai-controls">
+                <div class="ai-field">
+                  <span class="ai-field-label" id="aiKindLabelText">文章类型</span>
+                  <button class="ai-picker-btn" id="aiKindBtn" type="button" aria-haspopup="dialog" aria-labelledby="aiKindLabelText aiKindValue">
+                    <span class="ai-picker-value" id="aiKindValue">教程 / 怎么做</span>
+                    <span data-icon="chevronDown" data-icon-class="sm"></span>
+                  </button>
+                  <input type="hidden" id="aiKind" value="教程">
+                </div>
+                <div class="ai-field">
+                  <span class="ai-field-label" id="aiToneLabelText">语气</span>
+                  <button class="ai-picker-btn" id="aiToneBtn" type="button" aria-haspopup="dialog" aria-labelledby="aiToneLabelText aiToneValue">
+                    <span class="ai-picker-value" id="aiToneValue">真诚自然</span>
+                    <span data-icon="chevronDown" data-icon-class="sm"></span>
+                  </button>
+                  <input type="hidden" id="aiTone" value="真诚自然">
+                </div>
+                <div class="ai-field ai-words-field">
+                  <label class="ai-field-label" for="aiWords">大概多少字？</label>
+                  <div class="ai-word-box">
+                    <input id="aiWords" type="number" min="200" max="10000" step="100" value="1200" inputmode="numeric" autocomplete="off">
+                    <span>字左右</span>
+                  </div>
+                  <div class="ai-word-presets" aria-label="常用字数">
+                    <button type="button" class="ai-word-btn" data-ai-words="600">600</button>
+                    <button type="button" class="ai-word-btn" data-ai-words="1000">1000</button>
+                    <button type="button" class="ai-word-btn" data-ai-words="1200">1200</button>
+                    <button type="button" class="ai-word-btn" data-ai-words="1500">1500</button>
+                    <button type="button" class="ai-word-btn" data-ai-words="2500">2500</button>
+                  </div>
+                </div>
+                <label class="ai-field" for="aiAudience">写给谁看？
+                  <input type="text" id="aiAudience" maxlength="60" placeholder="例如：刚买 VPS 的新手" autocomplete="off">
+                </label>
+              </div>
+            </div>
+
+            <div class="ai-block">
+              <div class="ai-block-head">
+                <span class="ai-block-title">要额外带上 CSS / JavaScript 吗？</span>
+                <span class="ai-block-note">点一下选中</span>
+              </div>
+              <div class="ai-addons">
+                <label class="ai-addon">
+                  <input type="checkbox" id="aiNeedCss">
+                  <span class="ai-addon-mark" data-icon="code" data-icon-class="sm" aria-hidden="true"></span>
+                  <span class="ai-addon-copy"><b>自定义 CSS</b><small>让 AI 给一段只作用于本文的样式</small></span>
+                </label>
+                <label class="ai-addon" data-needs-cap="accounts">
+                  <input type="checkbox" id="aiNeedJs">
+                  <span class="ai-addon-mark" data-icon="code" data-icon-class="sm" aria-hidden="true"></span>
+                  <span class="ai-addon-copy"><b>自定义 JavaScript</b><small>需要交互时再选；保存前会过安全校验</small></span>
+                </label>
+              </div>
+              <p class="field-hint ai-addon-hint">选中的模块会写进提示词，并单独放在代码块里；生成后贴到下面「进阶」的 CSS / JS 框。</p>
+            </div>
+
+            <div class="ai-generate-bar">
+              <button class="btn btn-filled" id="aiGenerateBtn" type="button"><span data-icon="edit"></span>生成提示词</button>
+              <button class="btn btn-outlined" id="aiCopyBtn" type="button" disabled><span data-icon="copy"></span>复制提示词</button>
+              <span class="ai-status" id="aiStatus" role="status">先写需求，再生成提示词</span>
+            </div>
+
+            <div class="ai-output" id="aiOutput" hidden>
+              <div class="ai-output-head">
+                <b>给 AI 的提示词</b>
+                <span class="ai-output-meta" id="aiPromptMeta"></span>
+              </div>
+              <textarea id="aiPrompt" rows="11" readonly spellcheck="false" aria-label="给 AI 的提示词"></textarea>
             </div>
           </div>
         </details>
@@ -1637,6 +1710,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261209b"></script>
 <script src="/static/shared/turnstile.js?v=20261209b"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261211d"></script>
+<script src="/static/admin/admin.js?v=20261211e"></script>
 </body>
 </html>
