@@ -221,6 +221,26 @@ def current_admin(request: Request) -> dict:
     return {"id": row["id"], "username": row["username"], "role": role, "caps": sorted(ROLE_CAPS[role])}
 
 
+def user_payload(user: dict) -> dict:
+    """后台会话用户的统一公开字段。
+
+    /login、/passkeys/login/finish、/setup、/me 必须返回同一套权限字段：
+    前端只靠登录响应渲染侧栏，少了 caps 时副管理员会只剩下「内容」菜单，
+    看起来就是登录后点设置没反应。这里顺便把非法角色归一成只读，
+    和 current_admin() 的行为保持一致。
+    """
+    role = (user or {}).get("role")
+    if role not in ROLE_CAPS:
+        role = "viewer"
+    return {
+        "username": (user or {}).get("username", ""),
+        "role": role,
+        "role_label": ROLE_LABELS.get(role, role),
+        "caps": sorted(ROLE_CAPS[role]),
+        "all_caps": list(CAP_LABELS),
+    }
+
+
 def caps_of(user: dict) -> frozenset:
     role = (user or {}).get("role", "")
     return ROLE_CAPS.get(role, frozenset())

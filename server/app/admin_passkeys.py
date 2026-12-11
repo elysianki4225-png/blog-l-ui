@@ -82,7 +82,7 @@ async def login_finish(payload: LoginFinishPayload, request: Request, response: 
         token, _ = common.make_session(conn, row["user_id"], common.ua_of(request), days=days)
         conn.commit()
     _set_session_cookie(response, token, request, remember=payload.remember)
-    return {"ok": True, "username": row["username"], "role": row["role"]}
+    return {"ok": True, **common.user_payload({"username": row["username"], "role": row["role"]})}
 
 
 @router.post("/passkeys/password/begin")

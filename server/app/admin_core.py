@@ -139,7 +139,7 @@ async def setup(payload: SetupPayload, request: Request, response: Response):
         conn.commit()
     common.set_setting("setup_done", "1")
     _set_session_cookie(response, token, request)
-    return {"ok": True}
+    return {"ok": True, **common.user_payload({"username": username, "role": "admin"})}
 
 
 @router.post("/login")
@@ -190,7 +190,7 @@ async def login(payload: LoginPayload, request: Request, response: Response):
     _clear_attempts(ip)
     _audit_login(username, ip, ua, True, "")
     _set_session_cookie(response, token, request, remember=payload.remember)
-    return {"ok": True, "username": row["username"], "role": row["role"]}
+    return {"ok": True, **common.user_payload({"username": row["username"], "role": row["role"]})}
 
 
 def _cookie_secure(request: Request) -> bool:
@@ -247,13 +247,7 @@ async def logout(request: Request, response: Response):
 @router.get("/me")
 async def me(request: Request):
     user = common.current_admin(request)
-    return {
-        "username": user["username"],
-        "role": user["role"],
-        "role_label": common.ROLE_LABELS.get(user["role"], user["role"]),
-        "caps": user["caps"],
-        "all_caps": list(common.CAP_LABELS),
-    }
+    return common.user_payload(user)
 
 
 # ---------- 仪表盘 ----------

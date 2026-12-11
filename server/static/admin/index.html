@@ -21,9 +21,9 @@
 })();
 </script>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/static/shared/m3.css?v=20261209a">
-<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209a">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261209a">
+<link rel="stylesheet" href="/static/shared/m3.css?v=20261209b">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209b">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261209b">
 </head>
 <body class="admin-body">
 
@@ -128,6 +128,7 @@
     <button class="nav-item" data-cap="ip" data-nav="ip"><span data-icon="shield"></span>访问与 IP</button>
     <button class="nav-item" data-cap="accounts" data-nav="accounts"><span data-icon="users"></span>账号与权限</button>
     <div class="nav-spacer"></div>
+    <button class="nav-item nav-egg" data-nav="sandwich"><span data-icon="sandwich"></span>三明治<span class="nav-egg-tag">彩蛋</span></button>
     <div class="nav-user">
       <span class="avatar" id="navAvatar">管</span>
       <span class="meta"><b id="navUsername">admin</b><span id="navRole">管理员</span></span>
@@ -1422,6 +1423,154 @@
         </div>
       </section>
 
+      <!-- ========== 三明治（彩蛋） ========== -->
+      <section class="admin-page sandwich-page" data-page="sandwich" aria-label="三明治">
+        <div class="card sandwich-card">
+          <div class="sandwich-copy">
+            <span class="sandwich-eyebrow">后厨特供 · EASTER EGG</span>
+            <h1>三明治</h1>
+            <p>管理员也要吃饭。两片刚烤好的面包，夹上生菜、番茄、芝士和火腿，再配一点阳光。</p>
+            <div class="sandwich-actions">
+              <button class="btn btn-filled" id="sandwichBiteBtn" type="button"><span data-icon="sandwich" data-icon-class="sm"></span>咬一口</button>
+              <span class="sandwich-note" id="sandwichBiteCount" aria-live="polite">还没动过</span>
+            </div>
+            <p class="sandwich-quip" id="sandwichQuip">据说，写完一篇草稿再吃，味道更好。</p>
+          </div>
+          <div class="sandwich-stage" id="sandwichStage">
+            <span class="sandwich-crumb c1" aria-hidden="true"></span>
+            <span class="sandwich-crumb c2" aria-hidden="true"></span>
+            <span class="sandwich-crumb c3" aria-hidden="true"></span>
+            <span class="sandwich-crumb c4" aria-hidden="true"></span>
+            <span class="sandwich-crumb c5" aria-hidden="true"></span>
+            <svg class="sandwich-art" viewBox="0 0 640 460" role="img" aria-labelledby="sandwichSvgTitle sandwichSvgDesc" xmlns="http://www.w3.org/2000/svg">
+              <title id="sandwichSvgTitle">一份三明治</title>
+              <desc id="sandwichSvgDesc">两片烤面包夹着生菜、番茄、芝士和火腿，放在盘子里，冒着热气。</desc>
+              <defs>
+                <linearGradient id="swPlate" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#f6f8fb"/><stop offset="1" stop-color="#d9e1ec"/>
+                </linearGradient>
+                <linearGradient id="swBreadTop" x1=".1" y1="0" x2=".9" y2="1">
+                  <stop offset="0" stop-color="#f7cf88"/><stop offset=".55" stop-color="#eab764"/><stop offset="1" stop-color="#d99a43"/>
+                </linearGradient>
+                <linearGradient id="swBreadBottom" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#f0c27a"/><stop offset="1" stop-color="#d4933f"/>
+                </linearGradient>
+                <linearGradient id="swCheese" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#ffd95e"/><stop offset="1" stop-color="#f0b429"/>
+                </linearGradient>
+                <linearGradient id="swTomato" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#f26a52"/><stop offset="1" stop-color="#cf3f32"/>
+                </linearGradient>
+                <linearGradient id="swHam" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#f39a94"/><stop offset="1" stop-color="#d96f72"/>
+                </linearGradient>
+                <linearGradient id="swLettuce" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#a7d96c"/><stop offset="1" stop-color="#5fa63d"/>
+                </linearGradient>
+                <filter id="swSoft" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="7"/>
+                </filter>
+              </defs>
+
+              <!-- 热气 -->
+              <g class="sandwich-steam" fill="none" stroke="#b9c6d8" stroke-linecap="round" opacity=".55">
+                <path class="s1" d="M242 118c-16-19 12-28-2-48"/>
+                <path class="s2" d="M320 106c-18-22 14-32-1-55"/>
+                <path class="s3" d="M398 118c-16-19 12-28-2-48"/>
+              </g>
+
+              <!-- 盘子 -->
+              <ellipse cx="320" cy="404" rx="190" ry="28" fill="#0b1220" opacity=".12" filter="url(#swSoft)"/>
+              <ellipse cx="320" cy="400" rx="192" ry="34" fill="url(#swPlate)"/>
+              <ellipse cx="320" cy="396" rx="164" ry="24" fill="#ffffff" opacity=".72"/>
+              <path d="M148 401c38 16 306 16 344 0" fill="none" stroke="#c3cedd" stroke-width="2" opacity=".8"/>
+
+              <!-- 盘边香草 -->
+              <g fill="#6aa84f" opacity=".85">
+                <path d="M116 386c-12-8-17-20-13-34 13 8 19 21 13 34z"/>
+                <path d="M132 392c-4-14 1-26 13-34 5 14-1 27-13 34z"/>
+                <path d="M520 383c11-9 16-21 12-35-12 8-18 21-12 35z"/>
+                <path d="M504 391c3-14-2-26-14-33-4 14 2 26 14 33z"/>
+              </g>
+
+              <!-- 下层面包 -->
+              <path d="M177 338c0-8 5-12 14-12h258c9 0 14 4 14 12v14c0 18-15 29-37 30H214c-22-1-37-12-37-30z" fill="url(#swBreadBottom)" stroke="#bf7e31" stroke-width="2.5"/>
+              <path d="M190 342h260" stroke="#f6d59c" stroke-width="4" stroke-linecap="round" opacity=".75"/>
+              <g fill="#c27f32" opacity=".35">
+                <circle cx="218" cy="356" r="2.5"/><circle cx="252" cy="367" r="2"/><circle cx="326" cy="361" r="2.3"/><circle cx="384" cy="368" r="2"/><circle cx="422" cy="353" r="2.5"/>
+              </g>
+
+              <!-- 火腿 -->
+              <path d="M166 320c24-13 48-5 72-13 24-8 44 4 68-1 24-5 44 6 68-1 24-7 46 5 70-1 11-3 18 2 22 8l4 20c-20 8-38-1-58 4-26 6-44-6-68 0-28 7-48-3-74 3-26 6-50-3-76 2-14 3-24-3-28-9z" fill="url(#swHam)" stroke="#c65c60" stroke-width="2"/>
+              <path d="M188 318c20-7 38 0 56-5M292 315c22-4 40 4 60-1M398 318c18-5 34 1 50-4" fill="none" stroke="#ffd2ca" stroke-width="3" stroke-linecap="round" opacity=".65"/>
+
+              <!-- 番茄 -->
+              <g stroke="#b9352c" stroke-width="2">
+                <circle cx="207" cy="311" r="30" fill="url(#swTomato)"/>
+                <circle cx="207" cy="311" r="21" fill="#f4775f" stroke="none"/>
+                <g fill="#ffd9a8" stroke="none">
+                  <ellipse cx="198" cy="302" rx="3" ry="5" transform="rotate(-28 198 302)"/>
+                  <ellipse cx="216" cy="305" rx="3" ry="5" transform="rotate(18 216 305)"/>
+                  <ellipse cx="192" cy="318" rx="3" ry="5" transform="rotate(28 192 318)"/>
+                  <ellipse cx="211" cy="322" rx="3" ry="5" transform="rotate(-8 211 322)"/>
+                  <ellipse cx="224" cy="316" rx="3" ry="5" transform="rotate(-32 224 316)"/>
+                </g>
+                <circle cx="433" cy="311" r="30" fill="url(#swTomato)"/>
+                <circle cx="433" cy="311" r="21" fill="#f4775f" stroke="none"/>
+                <g fill="#ffd9a8" stroke="none">
+                  <ellipse cx="424" cy="302" rx="3" ry="5" transform="rotate(-28 424 302)"/>
+                  <ellipse cx="442" cy="305" rx="3" ry="5" transform="rotate(18 442 305)"/>
+                  <ellipse cx="418" cy="318" rx="3" ry="5" transform="rotate(28 418 318)"/>
+                  <ellipse cx="437" cy="322" rx="3" ry="5" transform="rotate(-8 437 322)"/>
+                  <ellipse cx="450" cy="316" rx="3" ry="5" transform="rotate(-32 450 316)"/>
+                </g>
+              </g>
+
+              <!-- 芝士 -->
+              <path d="M171 294c99-10 199-10 298 0l9 16c-4 6-9 8-15 4l-10 13-14-12-14 18-16-17-16 16-16-17-16 18-16-18-16 16-17-17-16 17-17-17-16 15-16-16-17 13-12-12c-5 4-10 2-13-4z" fill="url(#swCheese)" stroke="#dda11f" stroke-width="2.5"/>
+              <path d="M192 303c72-5 184-5 256 0" fill="none" stroke="#fff1a8" stroke-width="4" stroke-linecap="round" opacity=".8"/>
+
+              <!-- 生菜 -->
+              <path d="M158 282c11-11 22-11 34 0 11 10 23 10 34 0 11-11 22-11 34 0 11 10 23 10 34 0 11-11 22-11 34 0 11 10 23 10 34 0 11-11 22-11 34 0 11 10 23 10 34 0 11-11 22-8 32 2l8 13c-12 7-23 7-34 0-11-8-22-8-34 0-11 7-22 7-34 0-11-8-22-8-34 0-11 7-22 7-34 0-11-8-22-8-34 0-11 7-22 7-34 0-11-8-22-8-34 0-11 7-22 7-34 0-12-8-23-8-34 0z" fill="url(#swLettuce)" stroke="#4d8f33" stroke-width="2"/>
+              <path d="M180 285c20-5 30 7 50 1M270 286c20-5 30 7 50 1M360 286c20-5 30 7 50 1" fill="none" stroke="#d7f0a5" stroke-width="3" stroke-linecap="round" opacity=".7"/>
+
+              <!-- 上层面包 -->
+              <path d="M150 278c0-82 68-133 170-133s170 51 170 133c0 8-5 13-14 13H164c-9 0-14-5-14-13z" fill="url(#swBreadTop)" stroke="#bf7e31" stroke-width="2.5"/>
+              <path d="M158 272c38 13 96 20 162 20s124-7 162-20c-2 10-6 16-14 18H172c-8-2-12-8-14-18z" fill="#f8dfae"/>
+              <path d="M178 230c11-43 64-69 142-69 39 0 74 8 101 23" fill="none" stroke="#ffe3ad" stroke-width="6" stroke-linecap="round" opacity=".55"/>
+              <!-- 芝麻 -->
+              <g fill="#fff5d6" stroke="#dfae65" stroke-width="1">
+                <ellipse cx="238" cy="182" rx="7" ry="3.4" transform="rotate(-24 238 182)"/>
+                <ellipse cx="302" cy="158" rx="7" ry="3.4" transform="rotate(9 302 158)"/>
+                <ellipse cx="370" cy="173" rx="7" ry="3.4" transform="rotate(-13 370 173)"/>
+                <ellipse cx="420" cy="213" rx="7" ry="3.4" transform="rotate(-31 420 213)"/>
+                <ellipse cx="214" cy="224" rx="7" ry="3.4" transform="rotate(-8 214 224)"/>
+                <ellipse cx="330" cy="211" rx="7" ry="3.4" transform="rotate(27 330 211)"/>
+                <ellipse cx="278" cy="224" rx="7" ry="3.4" transform="rotate(-38 278 224)"/>
+                <ellipse cx="386" cy="239" rx="7" ry="3.4" transform="rotate(14 386 239)"/>
+              </g>
+              <!-- 小表情 -->
+              <g class="sandwich-face" fill="#7b4a1f">
+                <ellipse class="eye" cx="296" cy="235" rx="4.5" ry="5.5"/>
+                <ellipse class="eye" cx="344" cy="235" rx="4.5" ry="5.5"/>
+                <path d="M301 254c10 8 28 8 38 0" fill="none" stroke="#7b4a1f" stroke-width="3.5" stroke-linecap="round"/>
+                <ellipse cx="278" cy="250" rx="8" ry="4" fill="#e98772" opacity=".55"/>
+                <ellipse cx="362" cy="250" rx="8" ry="4" fill="#e98772" opacity=".55"/>
+              </g>
+              <!-- 牙签小旗 -->
+              <g class="sandwich-flag">
+                <path d="M424 150l30-52" stroke="#8a5a2b" stroke-width="4" stroke-linecap="round"/>
+                <path d="M452 98l30 6-25 17z" fill="#6750a4"/>
+                <text x="457" y="113" fill="#fff" font-size="10" font-weight="700" font-family="system-ui, sans-serif">L-U</text>
+              </g>
+              <g fill="#fff" opacity=".7">
+                <circle cx="212" cy="150" r="3"/><circle cx="476" cy="188" r="2.5"/><circle cx="490" cy="164" r="1.8"/>
+              </g>
+            </svg>
+          </div>
+        </div>
+      </section>
+
     </main>
   </div>
 </div>
@@ -1473,13 +1622,13 @@
   </div>
 </div>
 
-<script src="/static/shared/icons.js?v=20261209a"></script>
-<script src="/static/shared/theme.js?v=20261209a"></script>
-<script src="/static/shared/md.js?v=20261209a"></script>
-<script src="/static/shared/geo-names.js?v=20261209a"></script>
-<script src="/static/shared/avatar-frame.js?v=20261209a"></script>
-<script src="/static/shared/turnstile.js?v=20261209a"></script>
-<script src="/static/shared/video-link.js?v=20261209a"></script>
-<script src="/static/admin/admin.js?v=20261209a"></script>
+<script src="/static/shared/icons.js?v=20261209b"></script>
+<script src="/static/shared/theme.js?v=20261209b"></script>
+<script src="/static/shared/md.js?v=20261209b"></script>
+<script src="/static/shared/geo-names.js?v=20261209b"></script>
+<script src="/static/shared/avatar-frame.js?v=20261209b"></script>
+<script src="/static/shared/turnstile.js?v=20261209b"></script>
+<script src="/static/shared/video-link.js?v=20261209b"></script>
+<script src="/static/admin/admin.js?v=20261209b"></script>
 </body>
 </html>

@@ -2113,3 +2113,205 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
   .video-link-dialog .dialog-actions .btn { width: 100%; justify-content: center; }
   .video-link-alt { width: 100%; justify-content: flex-start; }
 }
+
+/* ============================================================
+   彩蛋 · 三明治（纯内联 SVG，不依赖任何外链）
+   ============================================================ */
+.nav-egg { margin-top: 2px; }
+.nav-egg .icon { color: #c9862e; }
+.nav-egg-tag {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #e8a23c 18%, transparent);
+  color: color-mix(in srgb, #b06d16 80%, var(--md-on-surface));
+  font-size: 9px;
+  line-height: 1.6;
+  font-weight: 700;
+  letter-spacing: .5px;
+}
+.sandwich-card {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(240px, .86fr) minmax(320px, 1.14fr);
+  align-items: center;
+  gap: clamp(18px, 4vw, 46px);
+  padding: clamp(22px, 4vw, 46px);
+  overflow: hidden;
+  border-radius: 28px;
+  background:
+    radial-gradient(120% 110% at 88% 8%, color-mix(in srgb, #ffd58a 32%, transparent), transparent 58%),
+    radial-gradient(90% 100% at 8% 100%, color-mix(in srgb, #b8e08a 22%, transparent), transparent 62%),
+    var(--md-surface-container-low);
+}
+.sandwich-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: .35;
+  background-image: radial-gradient(color-mix(in srgb, var(--md-on-surface) 13%, transparent) .8px, transparent .8px);
+  background-size: 18px 18px;
+  mask-image: linear-gradient(115deg, #000, transparent 62%);
+}
+.sandwich-copy { position: relative; z-index: 1; min-width: 0; }
+.sandwich-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border: 1px solid color-mix(in srgb, #d99a43 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, #ffe3ad 28%, transparent);
+  color: color-mix(in srgb, #98601a 82%, var(--md-on-surface));
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+}
+.sandwich-eyebrow::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e0a33c;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #e0a33c 22%, transparent);
+}
+.sandwich-copy h1 {
+  margin: 14px 0 12px;
+  font-size: clamp(40px, 6vw, 66px);
+  line-height: .98;
+  letter-spacing: -.055em;
+  font-weight: 800;
+  color: var(--md-on-surface);
+}
+.sandwich-copy > p {
+  max-width: 40ch;
+  color: var(--md-on-surface-variant);
+  font-size: 14px;
+  line-height: 1.85;
+}
+.sandwich-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+}
+.sandwich-note {
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.sandwich-quip {
+  margin-top: 20px;
+  padding-left: 12px;
+  border-left: 3px solid color-mix(in srgb, #e0a33c 65%, transparent);
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  line-height: 1.8;
+  min-height: 2.2em;
+}
+.sandwich-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 300px;
+  min-width: 0;
+}
+.sandwich-stage::before {
+  content: "";
+  position: absolute;
+  width: min(96%, 470px);
+  aspect-ratio: 1.18;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, color-mix(in srgb, #ffd98a 46%, transparent), transparent 68%);
+  filter: blur(4px);
+  pointer-events: none;
+}
+.sandwich-art {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  overflow: visible;
+  filter: drop-shadow(0 24px 22px rgba(78, 48, 8, .18));
+}
+.sandwich-stage.chomp .sandwich-art { animation: sandwich-chomp .58s var(--ease) both; }
+@keyframes sandwich-chomp {
+  0%, 100% { transform: translateY(0) rotate(0) scale(1); }
+  22% { transform: translateY(3px) rotate(-1.4deg) scale(1.025); }
+  46% { transform: translateY(-4px) rotate(1deg) scale(.99); }
+  70% { transform: translateY(1px) rotate(-.5deg) scale(1.008); }
+}
+.sandwich-steam path {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: sandwich-steam 4.2s ease-in-out infinite;
+}
+.sandwich-steam .s2 { animation-delay: .9s; }
+.sandwich-steam .s3 { animation-delay: 1.8s; }
+@keyframes sandwich-steam {
+  0%, 100% { opacity: .12; transform: translateY(5px) scaleY(.92); }
+  45% { opacity: .62; transform: translateY(-4px) scaleY(1.06); }
+}
+.sandwich-face .eye { transform-box: fill-box; transform-origin: center; animation: sandwich-blink 7s infinite; }
+.sandwich-face .eye:nth-of-type(2) { animation-delay: .08s; }
+@keyframes sandwich-blink {
+  0%, 94%, 100% { transform: scaleY(1); }
+  95.5%, 97% { transform: scaleY(.12); }
+}
+.sandwich-flag { transform-box: fill-box; transform-origin: 10% 90%; animation: sandwich-flag-wave 5s ease-in-out infinite; }
+@keyframes sandwich-flag-wave {
+  0%, 100% { transform: rotate(0); }
+  50% { transform: rotate(2.6deg); }
+}
+.sandwich-crumb {
+  position: absolute;
+  z-index: 2;
+  top: 46%;
+  left: 53%;
+  width: 7px;
+  height: 5px;
+  border-radius: 60% 40% 55% 45%;
+  background: #d99a43;
+  opacity: 0;
+  pointer-events: none;
+}
+.sandwich-stage.chomp .c1 { --cx: -88px; --cy: -52px; --cr: -120deg; animation: sandwich-crumb .6s ease-out; }
+.sandwich-stage.chomp .c2 { --cx: 82px; --cy: -44px; --cr: 95deg; animation: sandwich-crumb .58s .04s ease-out; }
+.sandwich-stage.chomp .c3 { --cx: -54px; --cy: 38px; --cr: 180deg; animation: sandwich-crumb .54s .08s ease-out; }
+.sandwich-stage.chomp .c4 { --cx: 64px; --cy: 44px; --cr: -150deg; animation: sandwich-crumb .62s .06s ease-out; }
+.sandwich-stage.chomp .c5 { --cx: 8px; --cy: -76px; --cr: 70deg; animation: sandwich-crumb .5s .02s ease-out; }
+@keyframes sandwich-crumb {
+  0% { opacity: 0; transform: translate(0, 0) rotate(0) scale(.7); }
+  18% { opacity: .95; }
+  100% { opacity: 0; transform: translate(var(--cx), var(--cy)) rotate(var(--cr)) scale(1); }
+}
+
+@media (max-width: 900px) {
+  .sandwich-card { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 26px 22px 30px; text-align: center; }
+  .sandwich-copy > p { margin-inline: auto; }
+  .sandwich-actions { justify-content: center; }
+  .sandwich-quip { text-align: left; max-width: 46ch; margin-inline: auto; }
+  .sandwich-stage { min-height: 0; }
+  .sandwich-art { max-width: 500px; }
+}
+@media (max-width: 640px) {
+  .sandwich-card { padding: 20px 15px 24px; border-radius: 22px; }
+  .sandwich-eyebrow { font-size: 9px; letter-spacing: .9px; }
+  .sandwich-copy h1 { margin-top: 12px; font-size: 40px; }
+  .sandwich-copy > p { font-size: 13px; }
+  .sandwich-actions { margin-top: 18px; gap: 10px; }
+  .sandwich-art { max-width: 100%; }
+  .sandwich-quip { margin-top: 15px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sandwich-stage.chomp .sandwich-art,
+  .sandwich-steam path,
+  .sandwich-face .eye,
+  .sandwich-flag,
+  .sandwich-stage.chomp .sandwich-crumb { animation: none !important; }
+}

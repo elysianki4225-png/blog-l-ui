@@ -312,13 +312,50 @@ function showView(name) {
   Object.entries(views).forEach(([k, el]) => { el.hidden = k !== name; });
   if (name !== 'loading') bootSessionDone = true;
 }
-function enterLogin(msg) { showView('login'); if (msg) snack(msg); }
-function enterSetup() { showView('setup'); }
+// 登录响应缺 caps 时的兜底必须按角色完整映射。旧实现只给非 admin 一个 content，
+// 副管理员重新登录后侧栏的设置 / 站点 / 存储都会消失，看起来就是「点了没反应」。
+const ROLE_DEFAULT_CAPS = {
+  admin: ['content', 'ip', 'settings', 'storage', 'site', 'network', 'backup', 'accounts'],
+  manager: ['content', 'ip', 'settings', 'storage', 'site', 'network', 'backup'],
+  editor: ['content'],
+  viewer: [],
+};
+function capsForUser(user) {
+  if (user && Array.isArray(user.caps)) return user.caps;
+  return ROLE_DEFAULT_CAPS[user && user.role] || ROLE_DEFAULT_CAPS.viewer;
+}
+// 退出 / 会话过期 / 重新登录时，把上一次会话可能留下的遮罩、抽屉、上传浮层清掉；
+// 否则透明遮罩会盖在登录页或新面板上，表现就是「按钮点不动」。
+function resetTransientUI() {
+  closeDialog(null);
+  const dbox = $('#dialogBox');
+  if (dbox) dbox.innerHTML = '';
+  const picker = $('#coverPicker');
+  if (picker) picker.hidden = true;
+  const migrate = $('#migrateScrim');
+  if (migrate) migrate.hidden = true;
+  const upload = $('#uploadProgress');
+  if (upload) upload.hidden = true;
+  closeMobileNav();
+  navResetSwipeStyles();
+  navClickGuardUntil = 0;
+}
+function enterLogin(msg) {
+  resetTransientUI();
+  const err = $('#loginError');
+  if (err) err.textContent = '';
+  const pass = $('#loginPass');
+  if (pass) pass.value = '';
+  showView('login');
+  if (msg) snack(msg);
+}
+function enterSetup() { resetTransientUI(); showView('setup'); }
 function enterApp(user) {
+  resetTransientUI();
   showView('app');
   $('#navUsername').textContent = user.username;
   $('#navAvatar').textContent = (user.username || '管').trim().charAt(0).toUpperCase();
-  myCaps = new Set(user.caps || (user.role === 'admin' ? ['content', 'ip', 'settings', 'storage', 'site', 'network', 'backup', 'accounts'] : ['content']));
+  myCaps = new Set(capsForUser(user));
   $('#navRole').textContent = user.role_label || ROLE_LABELS[user.role] || '管理员';
   applyRoleUI();
   activatePage('dashboard');   // 概览数据由 activatePage 统一加载，避免重复请求
@@ -337,7 +374,7 @@ function enterApp(user) {
 /* ---------- 导航 ---------- */
 const pageTitles = {
   dashboard: '概览', posts: '文章管理', editor: '写文章', media: '媒体库',
-  ip: '访问与 IP', accounts: '账号与权限', settings: '设置',
+  ip: '访问与 IP', accounts: '账号与权限', settings: '设置', sandwich: '三明治',
 };
 const paneTitles = {
   appearance: '外观与资料', site: '站点与访问', ads: '广告与备案',
@@ -351,6 +388,7 @@ const pageSubtitles = {
   ip: '访客日志、封禁记录与地区分布',
   accounts: '管理员账号、角色与登录设备',
   settings: '站点、安全、存储与网络配置',
+  sandwich: '后厨特供，吃完再干活',
 };
 const paneSubtitles = {
   appearance: '头像、站点名称与主题外观',
@@ -364,7 +402,7 @@ const paneSubtitles = {
 const NAV_PAGE = {
   dashboard: 'dashboard', posts: 'posts', media: 'media', ip: 'ip', accounts: 'accounts',
   appearance: 'settings', site: 'settings', ads: 'settings',
-  security: 'settings', storage: 'settings', network: 'settings',
+  security: 'settings', storage: 'settings', network: 'settings', sandwich: 'sandwich',
 };
 const NAV_PANE = {
   appearance: 'appearance', site: 'site', ads: 'ads',
@@ -414,6 +452,43 @@ $$('.nav-item[data-nav]').forEach(btn => btn.addEventListener('click', async () 
   if (!(await editorCanLeave())) return;
   activatePage(btn.dataset.nav);
 }));
+
+/* ---------- 彩蛋：三明治 ---------- */
+const SANDWICH_QUIPS = [
+  '咔嚓。面包边很脆。',
+  '生菜是今天早上洗的，放心。',
+  '番茄有一点点酸，刚好解腻。',
+  '芝士拉丝了，可惜你看不到。',
+  '最后一口。吃完记得保存草稿。',
+];
+let sandwichBites = 0;
+let sandwichTimer = null;
+$('#sandwichBiteBtn')?.addEventListener('click', () => {
+  const stage = $('#sandwichStage');
+  const btn = $('#sandwichBiteBtn');
+  const count = $('#sandwichBiteCount');
+  const quip = $('#sandwichQuip');
+  if (!stage || !btn || btn.disabled) return;
+  sandwichBites += 1;
+  stage.classList.remove('chomp');
+  void stage.offsetWidth; // 重新触发同一段动画
+  stage.classList.add('chomp');
+  clearTimeout(sandwichTimer);
+  sandwichTimer = setTimeout(() => stage.classList.remove('chomp'), 620);
+  if (count) count.textContent = `已咬 ${sandwichBites} 口`;
+  if (quip) quip.textContent = SANDWICH_QUIPS[Math.min(sandwichBites, SANDWICH_QUIPS.length) - 1];
+  if (sandwichBites >= SANDWICH_QUIPS.length) {
+    if (count) count.textContent = '吃完了';
+    if (quip) quip.textContent = '后厨再做一个……马上就好。';
+    btn.disabled = true;
+    sandwichTimer = setTimeout(() => {
+      sandwichBites = 0;
+      if (count) count.textContent = '还没动过';
+      if (quip) quip.textContent = '据说，写完一篇草稿再吃，味道更好。';
+      btn.disabled = false;
+    }, 1500);
+  }
+});
 $('#gotoSettingsBtn')?.addEventListener('click', () => activatePage('storage'));
 $('#quickMaintenanceBtn')?.addEventListener('click', async () => {
   const next = !maintenanceOn;
@@ -731,9 +806,10 @@ $('#setupForm').addEventListener('submit', async (e) => {
   if (pass !== pass2) { errEl.textContent = '两次输入的密码不一致'; return; }
   if (pass.length < 8) { errEl.textContent = '密码至少需要 8 位'; return; }
   try {
-    await api('/api/admin/setup', { method: 'POST', body: { username, password: pass } });
+    const created = await api('/api/admin/setup', { method: 'POST', body: { username, password: pass } });
     snack('初始化完成，欢迎使用我的博客');
-    enterApp({ username, role: 'admin' });
+    // 后端新版会回传完整的 caps / role_label；旧版只回 {ok:true}，这时按管理员兜底。
+    enterApp(created && created.username ? created : { username, role: 'admin' });
   } catch (err) {
     errEl.textContent = err.message;
   }
