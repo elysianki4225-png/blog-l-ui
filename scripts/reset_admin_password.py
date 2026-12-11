@@ -8,7 +8,6 @@
 """
 import getpass
 import os
-import re
 import sys
 from pathlib import Path
 

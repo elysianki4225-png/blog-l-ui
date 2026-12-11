@@ -95,7 +95,7 @@ def _origin_ok(scope) -> bool:
     return False
 
 
-def _safe_header_list(raw: str | None) -> bytes:
+def _safe_header_list(raw: Optional[str]) -> bytes:
     """把预检里的 header 名单收敛成字母、数字、逗号、连字符，防止头注入。"""
     text = (raw or "content-type, authorization").lower()
     text = "".join(ch for ch in text if ch.isalnum() or ch in ", -_")[:300]

@@ -33,10 +33,15 @@ rm -f /usr/local/bin/myblog-update-apply
 systemctl stop myblog 2>/dev/null || true
 systemctl disable myblog 2>/dev/null || true
 rm -f /etc/systemd/system/myblog.service
+# 站点配置 root 助手（path + oneshot）：只装服务不删单元，重装 / 卸载后会一直
+# 监听一个已经不存在的请求文件，journal 里反复报错。
+systemctl stop myblog-site.path myblog-site.service 2>/dev/null || true
+systemctl disable myblog-site.path myblog-site.service 2>/dev/null || true
+rm -f /etc/systemd/system/myblog-site.path /etc/systemd/system/myblog-site.service
+rm -f /usr/local/bin/myblog-site-apply
 systemctl daemon-reload
 
 if [ "$KEEP_DATA" = "1" ]; then
-  mkdir -p "$INSTALL_DIR.keep" 2>/dev/null || true
   echo "[*] 已停止并删除服务。数据保留在 $INSTALL_DIR/data 与 $INSTALL_DIR/config.json"
 else
   rm -rf "$INSTALL_DIR"

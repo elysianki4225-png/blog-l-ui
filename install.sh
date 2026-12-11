@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
 #  我的博客 · 一键部署脚本
-#  支持: Debian 11 / Debian 13(兼容 12) · Ubuntu 22.04 / 26.04(兼容 24.04) · Rocky Linux 8 / 9
+#  支持: Debian 11 / 12 / 13 · Ubuntu 22.04 / 24.04 / 26.04 · Rocky Linux 8 / 9
 #  能力: 自动探测公网 IP · 自动 nip.io 子域名（或自定义域名）· 全自动 HTTPS（Let's Encrypt）
 #        · 博客前台 + 管理后台（首次进入设置管理员账号密码）
 #        · Telegram Bot 媒体落盘（VPS 中转图片/视频，绝不暴露 t.me 链接）
@@ -252,7 +252,7 @@ case "$OS_ID" in
   *)
     if [[ "$OS_LIKE" == *debian* || "$OS_LIKE" == *ubuntu* ]]; then PKG_FAMILY="apt"; PYTHON_PREF="python3"
     elif [[ "$OS_LIKE" == *rhel* ]]; then PKG_FAMILY="dnf"; PYTHON_PREF="python3"
-    else die "不支持的系统: $OS_ID ($OS_VER)。支持 Debian 11/13、Ubuntu 22.04/26.04、Rocky Linux 8/9"; fi;;
+    else die "不支持的系统: $OS_ID ($OS_VER)。支持 Debian 11/12/13、Ubuntu 22.04/24.04/26.04、Rocky Linux 8/9"; fi;;
 esac
 ok "检测到系统: ${PRETTY_NAME:-$OS_ID $OS_VER}（包管理器: $PKG_FAMILY）"
 
@@ -267,7 +267,7 @@ print_banner() {
   cat <<'EOF'
 ┌──────────────────────────────────────────────┐
 │          我的博客 · 一键部署安装程序          │
-│   Debian 11/13 · Ubuntu 22.04/26.04 · Rocky  │
+│   Debian 11-13 · Ubuntu 22-26 · Rocky 8/9    │
 └──────────────────────────────────────────────┘
 EOF
 }
@@ -875,6 +875,16 @@ fetch_app() {
   if [ -f "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/server/requirements.txt" ]; then
     SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     log "使用脚本旁的本地代码: $SCRIPT_DIR"
+    # 从已安装目录里的 install.sh 重跑时（README 的升级方式），源目录就是目标目录。
+    # 再 tar 覆盖自己会把正在读取的文件截断，轻则报 “file changed as we read it”，
+    # 重则留下半截代码；这种情况直接保留现有代码，只重装依赖和服务。
+    local src_real="" dst_real=""
+    src_real=$(cd "$SCRIPT_DIR" 2>/dev/null && pwd -P) || src_real=""
+    dst_real=$(cd "$INSTALL_DIR" 2>/dev/null && pwd -P) || dst_real=""
+    if [ -n "$src_real" ] && [ "$src_real" = "$dst_real" ]; then
+      log "安装目录就是脚本目录，保留现有代码（跳过自我复制）"
+      return 0
+    fi
     run "mkdir -p '$INSTALL_DIR'"
     if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] tar 复制 %s → %s\n' "$SCRIPT_DIR" "$INSTALL_DIR"; return 0; fi
     ( cd "$SCRIPT_DIR" && tar --exclude='./.git' --exclude='./data' --exclude='./venv' -cf - . ) | tar -xf - -C "$INSTALL_DIR"
@@ -1111,6 +1121,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+Environment=MYBLOG_DIR=$INSTALL_DIR
 ExecStart=/usr/local/bin/myblog-site-apply
 Nice=10
 EOF
@@ -1288,7 +1299,7 @@ $( [ "${CERT_STATE:-}" = "failed" ] && printf '\n  ⚠️  HTTPS 证书尚未签
     systemctl status myblog        # 查看后端状态
     journalctl -u myblog -f        # 实时日志
     systemctl reload caddy         # 重载 HTTPS 配置
-    /opt/myblog/data/              # 数据目录（SQLite、缓存）
+    $INSTALL_DIR/data/             # 数据目录（SQLite、缓存）
 
   国内访问说明：图片/视频由本机 VPS 中转，不会暴露 t.me 链接；
   如需绑定 Telegram Bot 存储，请在管理后台「设置」中填入 Bot Token 与存储会话。

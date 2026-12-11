@@ -116,6 +116,9 @@ def set_settings(values: dict[str, str]) -> None:
 
 
 def get_settings_dict(keys: list[str]) -> dict:
+    # 空列表会生成 ``IN ()`` —— SQLite 直接报语法错误；调用方偶尔会传空集合。
+    if not keys:
+        return {}
     with db.connect() as conn:
         rows = conn.execute(
             f"SELECT key, value FROM settings WHERE key IN ({','.join('?' * len(keys))})", keys

@@ -11,7 +11,9 @@
 # ============================================================
 set -uo pipefail
 
-INSTALL_DIR="${MYBLOG_DIR:-/opt/myblog}"
+# install.sh 使用 MYBLOG_HOME；旧版 systemd 单元 / 手动执行可能只带 MYBLOG_DIR。
+# 两个都认，避免自定义安装目录时助手去操作 /opt/myblog 或找不到 venv。
+INSTALL_DIR="${MYBLOG_DIR:-${MYBLOG_HOME:-/opt/myblog}}"
 PY="$INSTALL_DIR/venv/bin/python"
 LOG="${MYBLOG_APPLY_LOG:-/var/log/myblog-site-apply.log}"
 CADDY_BIN="$(command -v caddy || echo /usr/local/bin/caddy)"

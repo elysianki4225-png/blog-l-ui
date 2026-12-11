@@ -82,13 +82,24 @@ def _audit_login(username: str, ip: str, ua: str, ok: bool, reason: str = "") ->
 
 
 def _recent_failures(username: str, ip: str) -> int:
+    """统计同一「IP + 账号」最近的失败次数。
+
+    只统计「上一次成功登录之后」的失败：否则用户前面输错几次、随后成功登录，
+    15 分钟内再手滑一次就会被锁定，明明密码是对的却进不去。
+    """
+    name = _normalize_login_name(username)
+    ip = (ip or "")[:64]
     with db.connect() as conn:
         row = conn.execute(
-            "SELECT COUNT(*) AS c FROM admin_login_log "
-            "WHERE ok = 0 AND username = ? COLLATE NOCASE AND ip = ? "
-            "AND reason NOT IN ('账号锁定中', 'IP 尝试过于频繁') "
-            "AND replace(ts, 'T', ' ') >= datetime('now', ?)",
-            (_normalize_login_name(username), (ip or "")[:64], f"-{LOGIN_FAIL_WINDOW_MIN} minutes"),
+            "SELECT COUNT(*) AS c FROM admin_login_log f "
+            "WHERE f.ok = 0 AND f.username = ? COLLATE NOCASE AND f.ip = ? "
+            "AND f.reason NOT IN ('账号锁定中', 'IP 尝试过于频繁') "
+            "AND replace(f.ts, 'T', ' ') >= datetime('now', ?) "
+            "AND f.id > COALESCE(("
+            "  SELECT MAX(s.id) FROM admin_login_log s "
+            "  WHERE s.ok = 1 AND s.username = ? COLLATE NOCASE AND s.ip = ?"
+            "), 0)",
+            (name, ip, f"-{LOGIN_FAIL_WINDOW_MIN} minutes", name, ip),
         ).fetchone()
     return int(row["c"] if row else 0)
 
