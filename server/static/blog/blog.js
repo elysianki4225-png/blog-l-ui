@@ -270,7 +270,7 @@ function postCardHTML(p) {
   return `
   <a class="post-card" href="#/post/${encodeURIComponent(p.slug)}" aria-label="${esc(p.title)}">
     ${p.cover_media_id ? `<img class="post-cover" src="${mediaURL(p.cover_media_id)}" alt="" loading="lazy">` : ''}
-    <h2>${esc(p.title)}</h2>
+    <h2>${p.pinned ? `<span class="pin-badge">${icon('flag', 'sm')}置顶</span>` : ''}${esc(p.title)}</h2>
     <p class="excerpt">${esc(p.excerpt || '')}</p>
     <div class="meta">
       <span>${icon('calendar', 'sm')}${esc(fmtDate(p.published_at))}</span>

@@ -61,6 +61,8 @@ class PostPayload(BaseModel):
     tags: Optional[List[str]] = None
     post_css: str = Field(default="", max_length=MAX_POST_CSS)
     post_js: str = Field(default="", max_length=MAX_POST_JS)
+    # 不传 = 保持原状；显式 true / false 才改置顶状态（旧客户端不受影响）。
+    pinned: Optional[bool] = None
 
 
 def _clean_post_css(css: str) -> str:
@@ -93,6 +95,11 @@ def _clean_post_js(js: str, user: dict) -> str:
     if "</" in js:
         raise HTTPException(status_code=400, detail="自定义 JS 里不能出现「</」")
     return js
+
+
+def _pin_stamp() -> str:
+    """微秒级置顶时间：同一秒内连续置顶多篇时也能稳定排序。"""
+    return security.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%f")
 
 
 def _clean_cover(media_id):
@@ -157,6 +164,7 @@ def _row_to_post(r) -> dict:
         "excerpt": r["excerpt"], "status": r["status"],
         "view_count": r["view_count"], "cover_media_id": r["cover_media_id"],
         "created_at": r["created_at"], "updated_at": r["updated_at"], "published_at": r["published_at"],
+        "pinned": bool(r["pinned_at"]), "pinned_at": r["pinned_at"],
     }
 
 
@@ -306,7 +314,8 @@ async def list_posts(request: Request, q: str = "", status: str = "all", tag: st
         item = _row_to_post(r)
         item["tags"] = tag_map.get(r["id"], [])
         items.append(item)
-    # 搜索相关性：按更新时间稳定返回即可
+    # 与前台一致：置顶优先，其余按发布时间倒序；搜索时也保持这个顺序，
+    # 方便管理员在结果里直接看到哪篇是置顶文章。
     return {"items": items, "total": total, "page": page, "pages": (total + per_page - 1) // per_page}
 
 
@@ -348,10 +357,11 @@ async def create_post(payload: PostPayload, request: Request):
         post_css = _clean_post_css(payload.post_css)
         post_js = _clean_post_js(payload.post_js, user)
         cover_id = _clean_cover(payload.cover_media_id)
+        pinned_at = _pin_stamp() if payload.pinned and status == "published" else None
         cur = conn.execute(
-            "INSERT INTO posts(title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, created_at, updated_at, published_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (title, slug, payload.content_md, excerpt, status, cover_id, post_css, post_js, now, now, published_at),
+            "INSERT INTO posts(title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, created_at, updated_at, published_at, pinned_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title, slug, payload.content_md, excerpt, status, cover_id, post_css, post_js, now, now, published_at, pinned_at),
         )
         post_id = cur.lastrowid
         db.set_post_tags(conn, post_id, tags)
@@ -394,11 +404,20 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
                 raise HTTPException(status_code=403, detail="只有管理员可以修改文章的自定义 JS")
             post_js = existing_js
         cover_id = _clean_cover(payload.cover_media_id)
+        # 转为草稿时顺手取消置顶：否则重新发布后它会突然又跑到首页最前面。
+        if new_status != "published":
+            pinned_at = None
+        elif payload.pinned is None:
+            pinned_at = row["pinned_at"]
+        elif payload.pinned:
+            pinned_at = row["pinned_at"] or _pin_stamp()
+        else:
+            pinned_at = None
         conn.execute(
             "UPDATE posts SET title=?, slug=?, content_md=?, excerpt=?, status=?, cover_media_id=?, "
-            "post_css=?, post_js=?, updated_at=?, published_at=? WHERE id=?",
+            "post_css=?, post_js=?, updated_at=?, published_at=?, pinned_at=? WHERE id=?",
             (title, slug, payload.content_md, excerpt, new_status, cover_id,
-             post_css, post_js, now, published_at, post_id),
+             post_css, post_js, now, published_at, pinned_at, post_id),
         )
         if tags is not None:
             db.set_post_tags(conn, post_id, tags)
@@ -421,10 +440,30 @@ async def toggle_post(post_id: int, request: Request):
             conn.execute("UPDATE posts SET status='published', published_at=COALESCE(published_at, ?), updated_at=? WHERE id=?",
                          (now, now, post_id))
         else:
-            conn.execute("UPDATE posts SET status='draft', updated_at=? WHERE id=?", (now, post_id))
+            # 取消发布时一并取消置顶，避免重新发布后意外回到首页最前面。
+            conn.execute("UPDATE posts SET status='draft', pinned_at=NULL, updated_at=? WHERE id=?",
+                         (now, post_id))
         conn.commit()
     warning = await _maybe_auto_backup(request, row["title"]) if new_status == "published" else None
     return {"ok": True, "status": new_status, "warning": warning}
+
+
+@router.post("/posts/{post_id}/pin")
+async def toggle_pin(post_id: int, request: Request):
+    """置顶 / 取消置顶。只有已发布文章可以置顶到博客首页。"""
+    common.require_cap(request, "content")
+    with db.connect() as conn:
+        row = conn.execute("SELECT status, pinned_at FROM posts WHERE id = ?", (post_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="文章不存在")
+        pinned = not bool(row["pinned_at"])
+        if pinned and row["status"] != "published":
+            raise HTTPException(status_code=400, detail="只有已发布的文章可以置顶，先发布再试")
+        # 微秒级时间戳：同一秒内连续置顶多篇时也能稳定按「最近置顶」排序。
+        pinned_at = _pin_stamp() if pinned else None
+        conn.execute("UPDATE posts SET pinned_at=? WHERE id=?", (pinned_at, post_id))
+        conn.commit()
+    return {"ok": True, "pinned": pinned}
 
 
 @router.delete("/posts/{post_id}")

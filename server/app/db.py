@@ -89,7 +89,8 @@ CREATE TABLE IF NOT EXISTS posts (
   view_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  published_at TEXT
+  published_at TEXT,
+  pinned_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_posts_status_pub ON posts(status, published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_updated ON posts(updated_at DESC);
@@ -219,6 +220,9 @@ def _migrate_post_custom(conn) -> None:
         conn.execute("ALTER TABLE posts ADD COLUMN post_css TEXT NOT NULL DEFAULT ''")
     if "post_js" not in cols:
         conn.execute("ALTER TABLE posts ADD COLUMN post_js TEXT NOT NULL DEFAULT ''")
+    if "pinned_at" not in cols:
+        # 置顶时间；NULL 表示未置顶。用时间而不是布尔值，多个置顶可以按置顶顺序排。
+        conn.execute("ALTER TABLE posts ADD COLUMN pinned_at TEXT")
 
 
 ADMIN_USERS_TABLE_SQL = """
@@ -482,8 +486,11 @@ def fts_search(conn, query: str, only_published: bool, status: Optional[str],
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     # 列表只需要摘要字段：正文可能几十 KB，一页拉 20 篇就是上 MB 的无谓内存与 IO
     select = ("SELECT p.id, p.title, p.slug, p.excerpt, p.status, p.cover_media_id, p.view_count, "
-              "p.created_at, p.updated_at, p.published_at, length(p.content_md) AS content_len ")
-    order = " ORDER BY COALESCE(p.published_at, p.created_at) DESC LIMIT ? OFFSET ?"
+              "p.created_at, p.updated_at, p.published_at, p.pinned_at, length(p.content_md) AS content_len ")
+    # 置顶文章始终排在前面；多个置顶按置顶时间倒序（最近置顶的在前），其余按发布时间倒序。
+    # p.id 作为最后的稳定排序，避免同一秒内多次操作时顺序闪烁。
+    order = (" ORDER BY (p.pinned_at IS NOT NULL) DESC, p.pinned_at DESC, "
+             "COALESCE(p.published_at, p.created_at) DESC, p.id DESC LIMIT ? OFFSET ?")
     try:
         total = conn.execute(f"SELECT COUNT(*) {base_from}{where_sql}", params).fetchone()[0]
         rows = conn.execute(f"{select}{base_from}{where_sql}{order}", params + [limit, offset]).fetchall()

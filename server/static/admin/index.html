@@ -23,7 +23,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261209b">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209b">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261211f">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261211h">
 </head>
 <body class="admin-body">
 
@@ -203,7 +203,7 @@
         </div>
         <div class="table-wrap table-cards-wrap">
           <table class="data table-cards">
-            <thead><tr><th>标题</th><th>状态</th><th>阅读</th><th>更新时间</th><th style="width:170px">操作</th></tr></thead>
+            <thead><tr><th>标题</th><th>状态</th><th>阅读</th><th>更新时间</th><th style="width:200px">操作</th></tr></thead>
             <tbody id="postsTbody"></tbody>
           </table>
         </div>
@@ -258,6 +258,10 @@
             <button class="btn btn-text btn-sm" id="insertBiliBtn" type="button" title="粘贴链接或分享文案，自动提取 B 站视频 ID"><span data-icon="link" data-icon-class="sm"></span>B站链接</button>
             <button class="btn btn-text btn-sm" id="insertYtBtn" type="button" title="粘贴链接或分享文案，自动提取 YouTube 视频 ID"><span data-icon="link" data-icon-class="sm"></span>YouTube链接</button>
             <button class="btn btn-text btn-sm" id="aiHelpBtn" type="button"><span data-icon="fileText" data-icon-class="sm"></span>AI 写稿</button>
+            <label class="pin-toggle" for="editorPinned" title="置顶后显示在博客首页最前面；草稿发布后才会生效">
+              <input type="checkbox" id="editorPinned">
+              <span data-icon="flag" data-icon-class="sm"></span>置顶文章
+            </label>
             <div class="spacer"></div>
             <button class="btn btn-tonal" id="saveDraftBtn"><span data-icon="save"></span>保存草稿</button>
             <button class="btn btn-filled" id="publishBtn"><span data-icon="send"></span>发布</button>
@@ -1514,6 +1518,7 @@
             <div class="sandwich-actions">
               <button class="btn btn-filled" id="sandwichBiteBtn" type="button"><span data-icon="sandwich" data-icon-class="sm"></span>咬一口</button>
               <span class="sandwich-note" id="sandwichBiteCount" aria-live="polite">还没动过</span>
+              <a class="btn btn-text btn-sm" href="https://zh.wikipedia.org/wiki/%E4%B8%89%E6%98%8E%E6%B2%BB" target="_blank" rel="noopener noreferrer"><span data-icon="externalLink" data-icon-class="sm"></span>维基百科：三明治是什么</a>
             </div>
             <p class="sandwich-quip" id="sandwichQuip">据说，写完一篇草稿再吃，味道更好。</p>
           </div>
@@ -1710,6 +1715,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261209b"></script>
 <script src="/static/shared/turnstile.js?v=20261209b"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261211f"></script>
+<script src="/static/admin/admin.js?v=20261211h"></script>
 </body>
 </html>

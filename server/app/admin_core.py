@@ -809,7 +809,7 @@ def build_backup_payload() -> bytes:
     with db.connect() as conn:
         posts = [dict(r) for r in conn.execute(
             "SELECT id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
-            "view_count, created_at, updated_at, published_at FROM posts"
+            "view_count, created_at, updated_at, published_at, pinned_at FROM posts"
         ).fetchall()]
         tag_map = {}
         for r in conn.execute("SELECT post_id, tag FROM post_tags ORDER BY tag").fetchall():
@@ -936,20 +936,24 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
             conn.execute("DELETE FROM counters")
             conn.execute("DELETE FROM stats_daily")
             for p in posts:
+                post_status = "published" if val(p, "status") == "published" else "draft"
+                pinned_at = val(p, "pinned_at") if post_status == "published" else None
+                if pinned_at is not None:
+                    pinned_at = str(pinned_at).strip()[:40] or None
                 conn.execute(
                     "INSERT INTO posts(id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
-                    "view_count, created_at, updated_at, published_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "view_count, created_at, updated_at, published_at, pinned_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         val(p, "id"), str(val(p, "title", "无标题"))[:200], str(val(p, "slug", "post"))[:200],
                         str(val(p, "content_md", "")), str(val(p, "excerpt", ""))[:500],
-                        "published" if val(p, "status") == "published" else "draft",
+                        post_status,
                         val(p, "cover_media_id"),
                         str(val(p, "post_css", ""))[:8000],
                         str(val(p, "post_js", ""))[:20000] if allow_post_js else "",
                         int(val(p, "view_count", 0) or 0),
                         str(val(p, "created_at", security.iso_now())), str(val(p, "updated_at", security.iso_now())),
-                        val(p, "published_at"),
+                        val(p, "published_at"), pinned_at,
                     ),
                 )
                 raw_tags = p.get("tags") if isinstance(p.get("tags"), list) else []
