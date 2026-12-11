@@ -59,12 +59,18 @@
     try { localStorage.setItem(KEY, m); } catch (e) { /* 忽略 */ }
   }
 
-  /* 博客前台默认「秋叶信笺」，后台保留原来的深海蔚蓝 */
+  function isAdminPage() {
+    return !!(document.body && document.body.classList && document.body.classList.contains('admin-body'));
+  }
+
+  /* 博客前台默认「秋叶信笺」；管理后台固定 Material 3 baseline 紫色 */
   function defaultPalette() {
+    if (isAdminPage()) return 'purple';
     return (document.body && document.body.classList.contains('blog-body')) ? 'autumn' : 'ocean';
   }
 
   function readPalette() {
+    if (isAdminPage()) return 'purple';
     var saved = null;
     try { saved = localStorage.getItem(PALETTE_KEY); } catch (e) { saved = null; }
     for (var i = 0; i < PALETTES.length; i += 1) if (PALETTES[i].id === saved) return saved;
@@ -83,10 +89,11 @@
     return typeof window.icon === 'function' ? window.icon(name) : '';
   }
 
-  /* 博客前台用暖纸底色，管理后台沿用原来的白 / 深灰 */
+  /* 博客前台用暖纸底色，管理后台用 M3 紫色 surface */
   function pageBg(resolved) {
     var isBlog = !!(document.body && document.body.classList && document.body.classList.contains('blog-body'));
     if (isBlog) return resolved === 'dark' ? DARK_BG : LIGHT_BG;
+    if (isAdminPage()) return resolved === 'dark' ? '#141218' : '#FEF7FF';
     return resolved === 'dark' ? '#202124' : '#FFFFFF';
   }
 

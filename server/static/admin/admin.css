@@ -1724,3 +1724,313 @@ table.data tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--md-pr
   #profileGenderCustomField .gender-quote p { font-size: 14px; letter-spacing: 1.2px; }
   #profileGenderCustomField .gender-quote small { font-size: 10px; }
 }
+
+/* ============================================================
+   管理后台 · 原生 Material 3（仅 .admin-body）
+   共享 m3.css 的玻璃拟态继续服务博客前台；后台改用实色
+   surface / surface-container、1px outline 和 M3 圆角与层级，
+   不再使用高光、装饰渐变或径向光斑。配色为 M3 baseline 紫色。
+   ============================================================ */
+
+body.admin-body {
+  /* Material 3 baseline purple（light） */
+  --md-primary: #6750A4;
+  --md-on-primary: #FFFFFF;
+  --md-primary-container: #EADDFF;
+  --md-on-primary-container: #21005D;
+  --md-secondary: #625B71;
+  --md-on-secondary: #FFFFFF;
+  --md-secondary-container: #E8DEF8;
+  --md-on-secondary-container: #1D192B;
+  --md-tertiary: #7D5260;
+  --md-on-tertiary: #FFFFFF;
+  --md-tertiary-container: #FFD8E4;
+  --md-on-tertiary-container: #31111D;
+  --md-surface: #FEF7FF;
+  --md-surface-bright: #FEF7FF;
+  --md-surface-dim: #DED8E1;
+  --md-surface-container-lowest: #FFFFFF;
+  --md-surface-container-low: #F7F2FA;
+  --md-surface-container: #F3EDF7;
+  --md-surface-container-high: #ECE6F0;
+  --md-surface-container-highest: #E6E0E9;
+  --md-on-surface: #1D1B20;
+  --md-on-surface-variant: #49454F;
+  --md-outline: #79747E;
+  --md-outline-variant: #CAC4D0;
+  --md-error: #B3261E;
+  --md-on-error: #FFFFFF;
+  --md-error-container: #F9DEDC;
+  --md-on-error-container: #410E0B;
+  --md-success: #386A20;
+  --md-success-container: #C8E6C9;
+  --md-on-success-container: #0B2004;
+  --md-inverse-surface: #322F35;
+  --md-inverse-on-surface: #F5EFF7;
+  --md-inverse-primary: #D0BCFF;
+  --md-scrim: rgba(0, 0, 0, .32);
+  --md-shadow: none;
+  --md-shadow-lg: 0 8px 24px rgba(0, 0, 0, .16);
+
+  /* 把后台对共享玻璃变量的引用落到实色 surface 上 */
+  --glass-faux: var(--md-surface-container-low);
+  --glass-faux-hover: var(--md-surface-container);
+  --glass-border: var(--md-outline-variant);
+  --glass-highlight: transparent;
+  --glass-sheen: transparent;
+  --glass-shadow: none;
+  --glass-card-top: var(--md-surface-container-low);
+  --glass-card-bottom: var(--md-surface-container-low);
+
+  background-color: var(--md-surface);
+  background-image: none;
+  color: var(--md-on-surface);
+}
+
+html[data-theme="dark"] body.admin-body {
+  /* Material 3 baseline purple（dark） */
+  --md-primary: #D0BCFF;
+  --md-on-primary: #381E72;
+  --md-primary-container: #4F378B;
+  --md-on-primary-container: #EADDFF;
+  --md-secondary: #CCC2DC;
+  --md-on-secondary: #332D41;
+  --md-secondary-container: #4A4458;
+  --md-on-secondary-container: #E8DEF8;
+  --md-tertiary: #EFB8C8;
+  --md-on-tertiary: #492532;
+  --md-tertiary-container: #633B48;
+  --md-on-tertiary-container: #FFD8E4;
+  --md-surface: #141218;
+  --md-surface-bright: #3B383E;
+  --md-surface-dim: #141218;
+  --md-surface-container-lowest: #0F0D13;
+  --md-surface-container-low: #1D1B20;
+  --md-surface-container: #211F26;
+  --md-surface-container-high: #2B2930;
+  --md-surface-container-highest: #36343B;
+  --md-on-surface: #E6E0E9;
+  --md-on-surface-variant: #CAC4D0;
+  --md-outline: #938F99;
+  --md-outline-variant: #49454F;
+  --md-error: #F2B8B5;
+  --md-on-error: #601410;
+  --md-error-container: #8C1D18;
+  --md-on-error-container: #F9DEDC;
+  --md-success: #9CD67D;
+  --md-success-container: #1F3B12;
+  --md-on-success-container: #B8F397;
+  --md-inverse-surface: #E6E0E9;
+  --md-inverse-on-surface: #322F35;
+  --md-inverse-primary: #6750A4;
+  --md-scrim: rgba(0, 0, 0, .56);
+  --md-shadow-lg: 0 8px 28px rgba(0, 0, 0, .48);
+}
+
+/* —— 页面底色与遮罩：纯 M3 surface / scrim —— */
+body.admin-body .center-view {
+  background: var(--md-surface);
+  background-image: none;
+}
+body.admin-body .dialog-scrim,
+body.admin-body .migrate-scrim,
+body.admin-body .picker-scrim {
+  background: var(--md-scrim);
+}
+
+/* —— 卡片 / 表格：实色容器 + 1px outline，无玻璃高光 —— */
+body.admin-body .card,
+body.admin-body .panel,
+body.admin-body .stat-card,
+body.admin-body .media-item,
+body.admin-body .table-wrap {
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 16px;
+  box-shadow: none;
+}
+body.admin-body .auth-card,
+body.admin-body .boot-card { border-radius: 24px; }
+body.admin-body .stat-card { padding: 18px 20px; }
+
+/* —— 顶栏 / 侧栏：M3 surface，不再用玻璃与浮起阴影 —— */
+body.admin-body .top-bar,
+body.admin-body .admin-top {
+  background: var(--md-surface);
+  border-bottom: 1px solid var(--md-outline-variant);
+  box-shadow: none;
+}
+body.admin-body .sidenav {
+  background: var(--md-surface-container-low);
+  border-right: 1px solid var(--md-outline-variant);
+  box-shadow: none;
+}
+body.admin-body .sidenav.open { box-shadow: 0 8px 24px rgba(0, 0, 0, .16); }
+@media (max-width: 1080px) {
+  body.admin-body .sidenav {
+    border-right: 0;
+    border-radius: 0 16px 16px 0;
+  }
+}
+body.admin-body .nav-user,
+body.admin-body .search-inline {
+  background: var(--md-surface-container);
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+body.admin-body .nav-user { border-color: var(--md-outline-variant); }
+body.admin-body .search-inline:focus-within {
+  border-color: var(--md-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 14%, transparent);
+}
+
+/* —— 对话框 / 浮层：M3 elevated surface —— */
+body.admin-body .dialog,
+body.admin-body .migrate-card,
+body.admin-body .picker-card {
+  background: var(--md-surface-container-high);
+  border: 0;
+  border-radius: 24px;
+  box-shadow: var(--md-shadow-lg);
+}
+body.admin-body .theme-toast {
+  background: var(--md-inverse-surface);
+  color: var(--md-inverse-on-surface);
+  border: 0;
+  box-shadow: var(--md-shadow-lg);
+}
+
+/* —— 导航：selected 用 secondary-container 药丸，不加渐变/左侧色条 —— */
+body.admin-body .nav-item { border-radius: var(--r-full); }
+body.admin-body .nav-item:hover {
+  background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
+  color: var(--md-on-surface);
+  padding-left: 16px;
+}
+body.admin-body .nav-item.active {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  box-shadow: none;
+}
+body.admin-body .nav-item.active::before,
+body.admin-body .nav-item.active::after,
+body.admin-body .nav-label::after { display: none; }
+body.admin-body .sidenav-brand .logo,
+body.admin-body .auth-logo {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  box-shadow: none;
+}
+body.admin-body .nav-user .avatar { box-shadow: none; }
+
+/* —— 概览：去掉光斑、斜切高光、浮起和倾斜 —— */
+body.admin-body .stat-card::before,
+body.admin-body .stat-card::after { display: none; }
+body.admin-body .stat-card .si {
+  border-radius: 12px;
+  box-shadow: none;
+  transform: none;
+}
+body.admin-body .stat-card:hover {
+  transform: none;
+  border-color: var(--md-outline-variant);
+  box-shadow: none;
+}
+body.admin-body .stat-card:hover .si { transform: none; }
+
+/* —— 面板标题：M3 的直接了当，不要渐变色标 —— */
+body.admin-body .panel h2 { padding-left: 0; }
+body.admin-body .panel h2::before { display: none; }
+
+/* —— 图表 / 进度：单一 primary 色，去掉双色渐变与 shimmer —— */
+body.admin-body .chart-bar,
+body.admin-body .chart-bar:hover {
+  background: var(--md-primary);
+  box-shadow: none;
+}
+body.admin-body .progress-bar {
+  background: var(--md-primary);
+}
+body.admin-body .progress-bar::after { display: none; }
+body.admin-body .geo-rank-bar span,
+body.admin-body .upload-progress-bar {
+  background: var(--md-primary);
+}
+
+/* —— 按钮 / 芯片：M3 状态色，不用投影抬升 —— */
+body.admin-body .btn-filled:hover,
+body.admin-body .btn-tonal:hover,
+body.admin-body .icon-btn.tonal:hover { box-shadow: none; }
+body.admin-body .filter-chip.active {
+  background: var(--md-secondary-container);
+  border-color: transparent;
+  color: var(--md-on-secondary-container);
+  box-shadow: none;
+}
+body.admin-body .seg-btn.active {
+  box-shadow: inset 0 0 0 1px var(--md-outline-variant);
+}
+
+/* —— 输入框：M3 filled field 的圆角与底线 —— */
+body.admin-body .field-box {
+  border-radius: 8px 8px 4px 4px;
+  border-bottom-width: 1px;
+}
+body.admin-body .field-box:focus-within {
+  border-bottom-width: 2px;
+  box-shadow: none;
+}
+
+/* —— 表格：去掉斑马纹和左侧强调条，只保留 hover 状态 —— */
+body.admin-body table.data th {
+  background: var(--md-surface-container);
+  border-bottom-color: var(--md-outline-variant);
+}
+body.admin-body table.data tbody tr:nth-child(even) { background: transparent; }
+body.admin-body table.data tbody tr:hover {
+  background: color-mix(in srgb, var(--md-primary) 5%, transparent);
+}
+body.admin-body table.data tbody tr:hover td:first-child { box-shadow: none; }
+body.admin-body .table-cards tr,
+body.admin-body #ipTabVisits tbody tr {
+  background: var(--md-surface-container-low);
+  background-image: none;
+}
+
+/* —— 设置里的嵌套卡片 / 媒体库 / 空状态 —— */
+body.admin-body .domain-card,
+body.admin-body .origin-cert-box,
+body.admin-body .cf-bind-row,
+body.admin-body .xray-panel,
+body.admin-body .post-custom,
+body.admin-body .site-caddy,
+body.admin-body .site-check,
+body.admin-body .storage-pref-item {
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 16px;
+  box-shadow: none;
+}
+body.admin-body .media-item {
+  border-radius: 16px;
+  transition: border-color var(--dur-fast), background var(--dur-fast);
+}
+body.admin-body .media-item:hover {
+  transform: none;
+  border-color: var(--md-primary);
+  box-shadow: none;
+}
+body.admin-body .media-item:hover .media-thumb-img { transform: none; }
+body.admin-body .empty-state .icon {
+  background: var(--md-surface-container);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: none;
+  opacity: 1;
+}
+
+/* —— 个人资料里的小笺：去掉彩虹线与渐变底，保留内容本身 —— */
+body.admin-body #profileGenderCustomField .gender-quote {
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant);
+}
+body.admin-body #profileGenderCustomField .gender-quote::after { display: none; }

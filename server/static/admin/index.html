@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#202124" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FEF7FF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
 <title>我的博客 · 管理后台</title>
 <script>
 /* 首帧前先定主题（避免亮暗闪烁）：light / dark / system */
@@ -15,16 +15,17 @@
     var dark = m === 'dark' || (m === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
     document.documentElement.setAttribute('data-theme-mode', m);
-    document.documentElement.setAttribute('data-palette', localStorage.getItem('myblog-palette') || 'ocean');
+    // 管理后台固定使用 Material 3 baseline 紫色，不受博客前台配色影响
+    document.documentElement.setAttribute('data-palette', 'purple');
   } catch (e) { /* ignore */ }
 })();
 </script>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/static/shared/m3.css?v=20261211a">
-<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261211a">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261211a">
+<link rel="stylesheet" href="/static/shared/m3.css?v=20261211b">
+<link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261211b">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261211b">
 </head>
-<body>
+<body class="admin-body">
 
 <!-- ========== 加载中（进度条 + 可展开排查日志；失败时就地变为错误卡片） ========== -->
 <div id="viewLoading" class="center-view">
@@ -1472,12 +1473,12 @@
   </div>
 </div>
 
-<script src="/static/shared/icons.js?v=20261211a"></script>
-<script src="/static/shared/theme.js?v=20261211a"></script>
-<script src="/static/shared/md.js?v=20261211a"></script>
-<script src="/static/shared/geo-names.js?v=20261211a"></script>
-<script src="/static/shared/avatar-frame.js?v=20261211a"></script>
-<script src="/static/shared/turnstile.js?v=20261211a"></script>
-<script src="/static/admin/admin.js?v=20261211a"></script>
+<script src="/static/shared/icons.js?v=20261211b"></script>
+<script src="/static/shared/theme.js?v=20261211b"></script>
+<script src="/static/shared/md.js?v=20261211b"></script>
+<script src="/static/shared/geo-names.js?v=20261211b"></script>
+<script src="/static/shared/avatar-frame.js?v=20261211b"></script>
+<script src="/static/shared/turnstile.js?v=20261211b"></script>
+<script src="/static/admin/admin.js?v=20261211b"></script>
 </body>
 </html>
