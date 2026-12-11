@@ -23,7 +23,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261209b">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209b">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261212a">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261212d">
 </head>
 <body class="admin-body">
 
@@ -117,8 +117,10 @@
     <button class="nav-item active" data-nav="dashboard"><span data-icon="grid"></span>概览</button>
     <button class="nav-item" data-nav="posts"><span data-icon="fileText"></span>文章</button>
     <button class="nav-item" data-nav="media"><span data-icon="image"></span>媒体库</button>
+    <button class="nav-item" data-cap="content" data-nav="album"><span data-icon="layout"></span>相册</button>
     <div class="nav-label">外观与广告</div>
     <button class="nav-item" data-cap="settings" data-nav="appearance"><span data-icon="user"></span>外观与资料</button>
+    <button class="nav-item" data-cap="settings" data-nav="friends"><span data-icon="link"></span>友链</button>
     <button class="nav-item" data-cap="settings" data-nav="ads"><span data-icon="megaphone"></span>广告与备案</button>
     <div class="nav-label">站点与运维</div>
     <button class="nav-item" data-cap="site" data-nav="site"><span data-icon="globe"></span>站点与访问</button>
@@ -424,6 +426,116 @@
           <button class="btn btn-text btn-sm" id="mediaPrevBtn" type="button"><span data-icon="chevronLeft"></span>上一页</button>
           <span id="mediaPageInfo"></span>
           <button class="btn btn-text btn-sm" id="mediaNextBtn" type="button">下一页<span data-icon="chevronRight"></span></button>
+        </div>
+      </section>
+
+      <!-- ========== 相册 ========== -->
+      <section class="admin-page" data-page="album" aria-label="相册管理">
+        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>相册只保存「哪张媒体属于相册」和照片说明，不复制图片；照片仍然存在媒体库 / Telegram 里。上传会逐张排队，几百上千张也不会一次性把浏览器卡死；列表每页只渲染 48 张。</span></div>
+        <div class="card panel album-groups-panel">
+          <h2><span data-icon="layout" data-icon-class="sm"></span>相册分组 <small id="albumGroupCount">0 个</small></h2>
+          <div class="album-group-form">
+            <div class="field">
+              <label for="albumGroupName">相册名称</label>
+              <div class="field-box"><input id="albumGroupName" type="text" maxlength="80" placeholder="例如：旅行、日常、读书"></div>
+            </div>
+            <div class="field">
+              <label for="albumGroupDesc">相册说明 <span style="opacity:.6">（可选）</span></label>
+              <div class="field-box"><input id="albumGroupDesc" type="text" maxlength="300" placeholder="一句话介绍这个相册"></div>
+            </div>
+            <div class="field album-group-order-field">
+              <label for="albumGroupOrder">排序</label>
+              <div class="field-box"><input id="albumGroupOrder" type="number" min="-9999" max="9999" value="0"></div>
+            </div>
+            <div class="editor-actions">
+              <button class="btn btn-filled" id="albumGroupSaveBtn" type="button"><span data-icon="plus"></span>新建相册</button>
+              <button class="btn btn-text" id="albumGroupCancelBtn" type="button" hidden>取消</button>
+            </div>
+          </div>
+          <div class="album-group-list" id="albumGroupList"></div>
+        </div>
+        <div class="community-grid">
+          <div class="card panel">
+            <h2><span data-icon="upload" data-icon-class="sm"></span>上传照片 <small id="albumUploadTarget">未选择相册</small></h2>
+            <p class="panel-lead">支持一次选择多张图片，也可以把整个文件夹拖进来。上传成功后会加入当前选中的相册。</p>
+            <div class="album-drop" id="albumDrop">
+              <label class="btn btn-filled" for="albumFileInput"><span data-icon="upload"></span>选择照片上传</label>
+              <input type="file" id="albumFileInput" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden>
+              <span class="field-hint">也可以把图片拖到这里 · 单张 ≤ 20MB（大图请改选服务器磁盘存储）</span>
+            </div>
+            <div class="album-progress" id="albumProgress" hidden>
+              <div class="album-progress-track"><div class="album-progress-bar" id="albumProgressBar"></div></div>
+              <span id="albumUploadStatus">准备上传…</span>
+            </div>
+            <div class="field-hint" id="albumUploadHint" style="margin-top:10px"></div>
+          </div>
+          <div class="card panel">
+            <h2><span data-icon="image" data-icon-class="sm"></span>从媒体库添加</h2>
+            <p class="panel-lead">已知媒体 ID 时可以直接加入，不用重新上传。多个 ID 用空格、逗号或换行分开。</p>
+            <div class="field">
+              <label for="albumMediaIds">媒体 ID</label>
+              <div class="field-box"><textarea id="albumMediaIds" rows="4" placeholder="例如：12, 13, 14" spellcheck="false"></textarea></div>
+            </div>
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-tonal" id="albumAddIdsBtn" type="button"><span data-icon="plus"></span>加入相册</button>
+            </div>
+          </div>
+        </div>
+        <div class="toolbar" style="margin-top:18px">
+          <span class="chip primary"><span data-icon="image" data-icon-class="sm"></span><span id="albumAdminCount">共 0 张照片</span></span>
+          <div class="spacer"></div>
+          <button class="icon-btn small" id="albumAdminRefresh" type="button" aria-label="刷新相册"><span data-icon="refresh"></span></button>
+        </div>
+        <div class="album-admin-grid" id="albumAdminGrid"></div>
+        <div class="pagination" id="albumAdminPager" hidden>
+          <button class="btn btn-text btn-sm" id="albumAdminPrev" type="button"><span data-icon="chevronLeft"></span>上一页</button>
+          <span id="albumAdminPageInfo"></span>
+          <button class="btn btn-text btn-sm" id="albumAdminNext" type="button">下一页<span data-icon="chevronRight"></span></button>
+        </div>
+      </section>
+
+      <!-- ========== 友链 ========== -->
+      <section class="admin-page" data-page="friends" aria-label="友链管理">
+        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>友链会显示在博客前台侧边栏；最多 200 条，默认按排序值从小到大显示（数字越小越靠前），关闭「显示」后不会出现在前台。</span></div>
+        <div class="community-grid community-grid-friends">
+          <div class="card panel">
+            <h2><span data-icon="plus" data-icon-class="sm"></span><span id="friendFormTitle">添加友链</span></h2>
+            <div class="field">
+              <label for="friendName">名称 <span class="required">*</span></label>
+              <div class="field-box"><input id="friendName" type="text" maxlength="60" placeholder="例如：山间来信"></div>
+            </div>
+            <div class="field">
+              <label for="friendUrl">链接 <span class="required">*</span></label>
+              <div class="field-box"><input id="friendUrl" type="url" maxlength="500" placeholder="https://example.com" autocomplete="off" spellcheck="false"></div>
+            </div>
+            <div class="field">
+              <label for="friendDesc">一句话简介</label>
+              <div class="field-box"><textarea id="friendDesc" rows="3" maxlength="200" placeholder="一句想让访客看到的话"></textarea></div>
+            </div>
+            <div class="field">
+              <label for="friendAvatar">头像 / 图标地址</label>
+              <div class="field-box"><input id="friendAvatar" type="text" maxlength="500" placeholder="/media/12 或 https://…（可留空）" autocomplete="off" spellcheck="false"></div>
+              <span class="field-hint">留空时显示名称首字；支持站内媒体路径或 http(s) 图片。</span>
+            </div>
+            <div class="friend-form-row">
+              <div class="field">
+                <label for="friendOrder">排序</label>
+                <div class="field-box"><input id="friendOrder" type="number" min="-9999" max="9999" value="0"></div>
+              </div>
+              <div class="setting-row friend-enabled-row">
+                <div class="lbl"><b>显示</b><span>关闭后前台不出现</span></div>
+                <label class="switch"><input type="checkbox" id="friendEnabled" checked><span class="switch-track"></span><span class="switch-thumb"></span></label>
+              </div>
+            </div>
+            <div class="editor-actions" style="margin-top:0">
+              <button class="btn btn-filled" id="friendSaveBtn" type="button"><span data-icon="save"></span>保存友链</button>
+              <button class="btn btn-text" id="friendCancelBtn" type="button" hidden>取消编辑</button>
+            </div>
+          </div>
+          <div class="card panel">
+            <h2><span data-icon="link" data-icon-class="sm"></span>友链列表 <small id="friendCount">0 条</small></h2>
+            <div class="friend-admin-list" id="friendAdminList"></div>
+          </div>
         </div>
       </section>
 
@@ -749,6 +861,54 @@
                 <div class="editor-actions" style="margin-top:0">
                   <button class="btn btn-filled" id="profileSaveBtn" type="button"><span data-icon="save"></span>保存个人信息</button>
                 </div>
+              </div>
+            </div>
+
+            <div class="about-admin-editor">
+              <div class="about-admin-head">
+                <b>关于页 · 更多信息</b>
+                <span class="field-hint">这些内容只显示在博客「关于」页，不改变侧边栏左上角的头像 / 昵称 / 性别 / 简介。</span>
+              </div>
+              <div class="field">
+                <label for="aboutLongBio">关于页长简介</label>
+                <div class="field-box"><textarea id="aboutLongBio" rows="5" maxlength="2000" placeholder="可以写得更长一些：你的经历、正在做的事、这个博客为什么存在…"></textarea></div>
+                <span class="field-hint" id="aboutLongBioCount">0 / 2000</span>
+              </div>
+              <div class="about-admin-grid">
+                <div class="field">
+                  <label for="aboutLocation">所在地</label>
+                  <div class="field-box"><input id="aboutLocation" type="text" maxlength="80" placeholder="例如：杭州 · 中国"></div>
+                </div>
+                <div class="field">
+                  <label for="aboutOccupation">身份 / 职业</label>
+                  <div class="field-box"><input id="aboutOccupation" type="text" maxlength="80" placeholder="例如：独立开发者 / 学生"></div>
+                </div>
+              </div>
+              <div class="field">
+                <label for="aboutHobbies">爱好</label>
+                <div class="field-box"><input id="aboutHobbies" type="text" maxlength="200" placeholder="例如：写代码、拍照片、在雨天散步"></div>
+              </div>
+              <div class="about-admin-grid">
+                <div class="field">
+                  <label for="aboutEmail">公开邮箱</label>
+                  <div class="field-box"><input id="aboutEmail" type="email" maxlength="120" placeholder="hello@example.com（可留空）" autocomplete="off" spellcheck="false"></div>
+                </div>
+                <div class="field">
+                  <label for="aboutWebsite">个人网站</label>
+                  <div class="field-box"><input id="aboutWebsite" type="url" maxlength="500" placeholder="https://example.com（可留空）" autocomplete="off" spellcheck="false"></div>
+                </div>
+              </div>
+              <div class="field">
+                <label for="aboutSocial">社交链接 <span style="opacity:.6">（每行一个：名称|https://…）</span></label>
+                <div class="field-box"><textarea id="aboutSocial" rows="4" maxlength="2000" placeholder="GitHub|https://github.com/yourname&#10;微博|https://weibo.com/u/123456&#10;豆瓣|https://www.douban.com/people/yourname/" spellcheck="false"></textarea></div>
+                <span class="field-hint">只显示 http(s) 链接；名称和链接用竖线分隔，最多 30 条。</span>
+              </div>
+              <div class="field">
+                <label for="aboutQuote">一句话签名</label>
+                <div class="field-box"><input id="aboutQuote" type="text" maxlength="200" placeholder="想放在关于页的一句话"></div>
+              </div>
+              <div class="editor-actions" style="margin-top:0">
+                <button class="btn btn-filled" id="aboutSaveBtn" type="button"><span data-icon="save"></span>保存关于页信息</button>
               </div>
             </div>
 
@@ -1719,6 +1879,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261209b"></script>
 <script src="/static/shared/turnstile.js?v=20261209b"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261212a"></script>
+<script src="/static/admin/admin.js?v=20261212d"></script>
 </body>
 </html>

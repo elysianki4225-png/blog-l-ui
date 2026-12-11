@@ -57,7 +57,8 @@ const readerTags = $('#readerTags');
 const searchInput = $('#searchInput');
 const searchClear = $('#searchClear');
 const pageSub = $('#pageSub');
-const views = [listView, readerView, aboutView];
+const albumView = $('#viewAlbum');
+const views = [listView, readerView, aboutView, albumView];
 
 /* ---------- 工具 ---------- */
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -138,6 +139,340 @@ function animateReaderBody() {
   body.addEventListener('animationend', () => body.classList.remove('reader-body-enter'), { once: true });
 }
 
+/* ---------- 关于页补充信息 ---------- */
+function applyAboutProfile(about) {
+  const box = $('#aboutExtra');
+  if (!box) return;
+  const data = about && typeof about === 'object' ? about : {};
+  const longBio = String(data.bio || '').trim();
+  const quote = String(data.quote || '').trim();
+  const location = String(data.location || '').trim();
+  const occupation = String(data.occupation || '').trim();
+  const hobbies = String(data.hobbies || '').trim();
+  const email = String(data.email || '').trim();
+  const website = String(data.website || '').trim();
+  const hasSafeWebsite = /^https?:[/][/]/i.test(website);
+
+  const longEl = $('#aboutLongBio');
+  if (longEl) {
+    longEl.textContent = longBio;
+    longEl.hidden = !longBio;
+  }
+  const quoteEl = $('#aboutQuote');
+  if (quoteEl) {
+    quoteEl.textContent = quote;
+    quoteEl.hidden = !quote;
+  }
+
+  const facts = $('#aboutFacts');
+  if (facts) {
+    facts.innerHTML = '';
+    const add = (label, value) => {
+      if (!value) return;
+      const row = document.createElement('div');
+      row.className = 'about-fact';
+      const k = document.createElement('span');
+      k.textContent = label;
+      const v = document.createElement('b');
+      v.textContent = value;
+      row.append(k, v);
+      facts.appendChild(row);
+    };
+    add('所在地', location);
+    add('身份', occupation);
+    add('爱好', hobbies);
+    facts.hidden = !facts.childElementCount;
+  }
+
+  const links = $('#aboutLinks');
+  if (links) {
+    links.innerHTML = '';
+    const addLink = (label, href, external) => {
+      const a = document.createElement('a');
+      a.className = 'about-link';
+      a.href = href;
+      a.textContent = label;
+      if (external) {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
+      links.appendChild(a);
+    };
+    if (email) addLink('写邮件', 'mailto:' + email, false);
+    if (hasSafeWebsite) addLink('个人网站', website, true);
+    const social = Array.isArray(data.social) ? data.social : [];
+    social.forEach((item) => {
+      const label = String((item && item.label) || '').trim();
+      const href = String((item && item.url) || '').trim();
+      if (label && /^https?:[/][/]/i.test(href)) addLink(label, href, true);
+    });
+    links.hidden = !links.childElementCount;
+  }
+  box.hidden = !(longBio || quote || (facts && !facts.hidden) || (links && !links.hidden));
+}
+
+/* ---------- 友链 ---------- */
+let friendSignature = '';
+function renderFriends(items) {
+  const box = $('#sideFriends');
+  const list = $('#friendList');
+  if (!box || !list) return;
+  const rows = Array.isArray(items) ? items : [];
+  const sig = JSON.stringify(rows.map((f) => [f.id, f.name, f.url, f.description, f.avatar]));
+  if (sig === friendSignature) return;
+  friendSignature = sig;
+  list.innerHTML = '';
+  if (!rows.length) { box.hidden = true; return; }
+  rows.forEach((f) => {
+    const url = String(f.url || '');
+    if (!/^https?:[/][/]/i.test(url)) return;
+    const a = document.createElement('a');
+    a.className = 'friend-item';
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    const avatar = document.createElement('span');
+    avatar.className = 'friend-avatar';
+    const raw = String(f.avatar || '');
+    const mediaMatch = raw.match(/^[/]media[/](\d+)(?:[?#].*)?$/);
+    const src = mediaMatch ? mediaURL(mediaMatch[1]) : raw;
+    if (src && (/^https?:[/][/]/i.test(src) || src.startsWith('/'))) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      img.width = 36;
+      img.height = 36;
+      img.src = src;
+      img.onerror = () => {
+        img.remove();
+        avatar.textContent = String(f.name || '友').trim().slice(0, 1);
+      };
+      avatar.appendChild(img);
+    } else {
+      avatar.textContent = String(f.name || '友').trim().slice(0, 1);
+    }
+    const info = document.createElement('span');
+    info.className = 'friend-info';
+    const name = document.createElement('b');
+    name.textContent = f.name || '友链';
+    info.appendChild(name);
+    if (f.description) {
+      const desc = document.createElement('small');
+      desc.textContent = f.description;
+      info.appendChild(desc);
+    }
+    a.append(avatar, info);
+    list.appendChild(a);
+  });
+  box.hidden = !list.childElementCount;
+}
+
+/* ---------- 相册 ---------- */
+const albumState = { page: 1, pages: 1, total: 0, items: [], loaded: false, loading: false, req: 0, albumId: null, albums: [], totalAll: 0 };
+let albumPreviewSignature = '';
+
+function albumThumbURL(item) {
+  return item && item.thumb_url ? apiURL(item.thumb_url) : '';
+}
+
+function renderAlbumPreview(album) {
+  const box = $('#sideAlbum');
+  const gridEl = $('#sideAlbumGrid');
+  const nav = $('#navAlbum');
+  if (!box || !gridEl) return;
+  const data = album && typeof album === 'object' ? album : {};
+  const preview = Array.isArray(data.preview) ? data.preview : [];
+  const count = Number(data.count || 0);
+  // 分组存在但还没照片时也保留入口，方便管理员建好相册后立刻能从前台打开。
+  if (nav) nav.hidden = !(count || albumState.albums.length);
+  const sig = JSON.stringify([count, preview.map((p) => [p.id, p.caption])]);
+  if (sig === albumPreviewSignature) return;
+  albumPreviewSignature = sig;
+  gridEl.innerHTML = '';
+  if (!count || !preview.length) { box.hidden = true; return; }
+  preview.slice(0, 6).forEach((item) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'side-album-thumb';
+    btn.title = item.caption || '查看相册';
+    const img = document.createElement('img');
+    img.alt = item.caption || '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.width = 92;
+    img.height = 92;
+    img.src = albumThumbURL(item);
+    img.onerror = () => { img.onerror = null; img.src = mediaURL(item.media_id); };
+    btn.appendChild(img);
+    btn.addEventListener('click', () => {
+      if (location.hash === '#/album') showAlbum();
+      else location.hash = '#/album';
+    });
+    gridEl.appendChild(btn);
+  });
+  box.hidden = false;
+}
+
+function renderAlbumFilters(albums, totalAll) {
+  const box = $('#albumFilters');
+  if (!box) return;
+  const rows = Array.isArray(albums) ? albums : [];
+  albumState.albums = rows;
+  if (totalAll != null && Number.isFinite(Number(totalAll))) albumState.totalAll = Number(totalAll);
+  if (albumState.albumId != null && !rows.some((a) => Number(a.id) === Number(albumState.albumId))) {
+    albumState.albumId = null;
+    albumState.loaded = false;
+  }
+  const descEl = $('#albumGroupDesc');
+  const activeAlbum = rows.find((a) => Number(a.id) === Number(albumState.albumId))
+    || (rows.length === 1 ? rows[0] : null);
+  if (descEl) {
+    const desc = activeAlbum && activeAlbum.description ? String(activeAlbum.description) : '';
+    descEl.textContent = desc;
+    descEl.hidden = !desc;
+  }
+  if (rows.length <= 1) { box.hidden = true; box.innerHTML = ''; return; }
+  box.innerHTML = '';
+  const chip = (id, name, count) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'album-filter' + (String(albumState.albumId ?? '') === String(id ?? '') ? ' active' : '');
+    btn.dataset.albumFilter = id == null ? '' : String(id);
+    btn.setAttribute('aria-pressed', String(albumState.albumId ?? '') === String(id ?? '') ? 'true' : 'false');
+    btn.textContent = name;
+    if (count != null) {
+      const n = document.createElement('span');
+      n.textContent = String(count);
+      btn.appendChild(n);
+    }
+    return btn;
+  };
+  // 同一张照片可以出现在多个分组里，所以「全部」要用真实照片数，不能把各组数量相加。
+  const total = albumState.totalAll || rows.reduce((sum, a) => sum + Number(a.count || 0), 0);
+  box.appendChild(chip(null, '全部', total));
+  rows.forEach((a) => box.appendChild(chip(a.id, a.name || '相册', a.count)));
+  box.hidden = false;
+}
+
+function selectAlbumFilter(id) {
+  const next = id == null || id === '' ? null : Number(id);
+  if (Number(albumState.albumId ?? -1) === Number(next ?? -1)) return;
+  albumState.albumId = next;
+  albumState.loaded = false;
+  albumState.loading = false;
+  albumState.req += 1;
+  renderAlbumFilters(albumState.albums);
+  loadAlbumPage(1, false);
+}
+
+function albumCard(item) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'album-item';
+  btn.dataset.albumId = String(item.id);
+  const img = document.createElement('img');
+  img.alt = item.caption || '相册照片';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.width = 480;
+  img.height = 360;
+  img.src = albumThumbURL(item);
+  img.onerror = () => {
+    img.onerror = null;
+    img.src = mediaURL(item.media_id);
+  };
+  const cap = document.createElement('span');
+  cap.className = 'album-cap';
+  cap.textContent = item.caption || '';
+  cap.hidden = !item.caption;
+  btn.append(img, cap);
+  return btn;
+}
+
+function renderAlbumItems(items, append) {
+  const gridEl = $('#albumGrid');
+  if (!gridEl) return;
+  if (!append) gridEl.innerHTML = '';
+  items.forEach((item) => gridEl.appendChild(albumCard(item)));
+  const sub = $('#albumSub');
+  if (sub) sub.textContent = albumState.total ? `共 ${fmtNum(albumState.total)} 张照片` : '相册还是空的';
+  const more = $('#albumMoreBtn');
+  if (more) more.hidden = albumState.page >= albumState.pages;
+  const status = $('#albumStatus');
+  if (status) {
+    status.textContent = albumState.total ? '' : '还没有照片，管理员可以在后台「相册」里上传。';
+    status.hidden = !!albumState.total;
+  }
+}
+
+async function loadAlbumPage(page, append) {
+  if (albumState.loading) return;
+  const target = Math.max(1, Number(page) || 1);
+  albumState.loading = true;
+  const seq = ++albumState.req;
+  const status = $('#albumStatus');
+  if (status && !append) { status.hidden = false; status.textContent = '正在加载照片…'; }
+  try {
+    const albumParam = albumState.albumId ? `&album_id=${albumState.albumId}` : '';
+    const d = await api(`/api/album?page=${target}&per_page=24${albumParam}`);
+    if (seq !== albumState.req) return;
+    const items = Array.isArray(d.items) ? d.items : [];
+    albumState.page = Number(d.page) || target;
+    albumState.pages = Math.max(1, Number(d.pages) || 1);
+    albumState.total = Number(d.total) || 0;
+    albumState.items = append ? albumState.items.concat(items) : items;
+    albumState.loaded = true;
+    renderAlbumItems(items, append);
+  } catch (e) {
+    if (seq === albumState.req && status) {
+      status.hidden = false;
+      status.textContent = e.message || '相册加载失败，刷新后再试。';
+    }
+  } finally {
+    if (seq === albumState.req) albumState.loading = false;
+  }
+}
+
+function showAlbum() {
+  if (postAbort) { postAbort.abort(); postAbort = null; }
+  applyPostCustom('', '');
+  showView(albumView);
+  setActiveNav('navAlbum');
+  document.title = '相册 · ' + state.siteTitle;
+  state.currentSlug = null;
+  loadStats();
+  if (!albumState.loaded) loadAlbumPage(1, false);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function openAlbumLightbox(item) {
+  const box = $('#albumLightbox');
+  const img = $('#albumLightboxImg');
+  const caption = $('#albumLightboxCaption');
+  if (!box || !img || !item) return;
+  img.src = mediaURL(item.media_id);
+  img.alt = item.caption || '相册照片';
+  if (caption) {
+    caption.textContent = item.caption || '';
+    caption.hidden = !item.caption;
+  }
+  box.hidden = false;
+  document.body.classList.add('album-lightbox-open');
+  const close = $('#albumLightboxClose');
+  if (close) close.focus({ preventScroll: true });
+}
+
+function closeAlbumLightbox() {
+  const box = $('#albumLightbox');
+  const img = $('#albumLightboxImg');
+  if (!box || box.hidden) return;
+  box.hidden = true;
+  if (img) img.removeAttribute('src');
+  document.body.classList.remove('album-lightbox-open');
+}
+
 /* ---------- 站点信息 / 管理员资料 ---------- */
 function applySiteInfo(s) {
   if (!s) return;
@@ -177,6 +512,10 @@ function applySiteInfo(s) {
       img.src = avatar;
     }
   });
+  applyAboutProfile(author.about);
+  if (Array.isArray(s.friends)) renderFriends(s.friends);
+  if (Array.isArray(s.albums)) renderAlbumFilters(s.albums, s.album && s.album.count);
+  if (s.album && typeof s.album === 'object') renderAlbumPreview(s.album);
   applyAnnouncement(s.announcement);
 }
 
@@ -596,6 +935,7 @@ function route() {
   const page = hash.match(/^#\/page\/(\d+)/);
   if (post) openPost(safeDecode(post[1]));
   else if (/^#\/about\/?$/.test(hash)) showAbout();
+  else if (/^#\/album\/?$/.test(hash)) showAlbum();
   else if (tag) {
     showHome();
     setTagState(safeDecode(tag[1]), { scroll: true });
@@ -718,6 +1058,39 @@ $('#navSearch').addEventListener('click', () => {
 $('#navAbout').addEventListener('click', () => {
   setDrawer(false);
   if (location.hash !== '#/about') location.hash = '#/about';
+});
+$('#navAlbum')?.addEventListener('click', () => {
+  setDrawer(false);
+  if (location.hash !== '#/album') location.hash = '#/album';
+  else showAlbum();
+});
+$('#sideAlbumMore')?.addEventListener('click', () => {
+  setDrawer(false);
+  if (location.hash !== '#/album') location.hash = '#/album';
+  else showAlbum();
+});
+
+/* 相册浏览：事件委托 + 每次只渲染一页，照片再多也不会一次性铺满 DOM */
+$('#albumGrid')?.addEventListener('click', (e) => {
+  const card = e.target.closest('.album-item');
+  if (!card) return;
+  const id = Number(card.dataset.albumId);
+  const item = albumState.items.find((it) => Number(it.id) === id);
+  if (item) openAlbumLightbox(item);
+});
+$('#albumFilters')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-album-filter]');
+  if (btn) selectAlbumFilter(btn.dataset.albumFilter);
+});
+$('#albumMoreBtn')?.addEventListener('click', () => {
+  if (albumState.page < albumState.pages) loadAlbumPage(albumState.page + 1, true);
+});
+$('#albumLightboxClose')?.addEventListener('click', closeAlbumLightbox);
+$('#albumLightbox')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) closeAlbumLightbox();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeAlbumLightbox();
 });
 
 /* ---------- 回到顶部 ---------- */
@@ -1290,7 +1663,7 @@ async function loadSiteMeta() {
     if (!meta) return;
     if (meta.icp) applyIcp(meta.icp);
     if (meta.ads) applyAds(meta.ads);
-    if (meta.author || meta.announcement) applySiteInfo(meta);
+    if (meta.author || meta.announcement || meta.friends || meta.album) applySiteInfo(meta);
   } catch (e) { /* 拿不到配置不影响阅读 */ }
 }
 

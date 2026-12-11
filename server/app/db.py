@@ -189,6 +189,36 @@ CREATE TABLE IF NOT EXISTS media_parts (
   PRIMARY KEY (media_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_media_parts_media ON media_parts(media_id);
+CREATE TABLE IF NOT EXISTS friend_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  avatar TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_friend_links_order ON friend_links(enabled, sort_order, id);
+CREATE TABLE IF NOT EXISTS albums (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_albums_order ON albums(sort_order, id);
+CREATE TABLE IF NOT EXISTS album_photos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+  media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+  caption TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE(album_id, media_id)
+);
+CREATE INDEX IF NOT EXISTS idx_album_photos_order ON album_photos(album_id, sort_order, id);
+CREATE INDEX IF NOT EXISTS idx_album_photos_media ON album_photos(media_id);
 """
 
 FTS_TRIGRAM = "CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, excerpt, content_md, tokenize='trigram')"
@@ -356,10 +386,66 @@ def rebuild_fts(conn) -> None:
     )
 
 
+def _migrate_album_groups(conn) -> None:
+    """相册从「一个大相册」升级成「多个相册分组」：老照片自动放进默认相册。"""
+    if conn.execute("SELECT COUNT(*) FROM albums").fetchone()[0] == 0:
+        conn.execute(
+            "INSERT INTO albums(id, name, description, sort_order, created_at) "
+            "VALUES (1, '默认相册', '', 0, datetime('now'))"
+        )
+    target = conn.execute("SELECT id FROM albums ORDER BY sort_order ASC, id ASC LIMIT 1").fetchone()
+    target_id = int(target[0]) if target else 1
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(album_photos)").fetchall()}
+    if not cols or "album_id" in cols:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_album_photos_order "
+            "ON album_photos(album_id, sort_order, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_album_photos_media "
+            "ON album_photos(media_id)"
+        )
+        return
+    # PRAGMA foreign_keys 在事务里会被忽略；先把默认相册的插入提交掉。
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        conn.execute("DROP TABLE IF EXISTS album_photos_new")
+        conn.execute(
+            "CREATE TABLE album_photos_new ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,"
+            " media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,"
+            " caption TEXT NOT NULL DEFAULT '',"
+            " sort_order INTEGER NOT NULL DEFAULT 0,"
+            " created_at TEXT NOT NULL,"
+            " UNIQUE(album_id, media_id))"
+        )
+        conn.execute(
+            "INSERT INTO album_photos_new(album_id, media_id, caption, sort_order, created_at) "
+            "SELECT ?, media_id, caption, sort_order, created_at FROM album_photos",
+            (target_id,),
+        )
+        conn.execute("DROP TABLE album_photos")
+        conn.execute("ALTER TABLE album_photos_new RENAME TO album_photos")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_album_photos_order "
+            "ON album_photos(album_id, sort_order, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_album_photos_media "
+            "ON album_photos(media_id)"
+        )
+        conn.commit()
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
 def init_db() -> None:
     global _fts_mode
     with _lock, connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate_album_groups(conn)
         _migrate_admin_roles(conn)
         _migrate_media_message_ids(conn)
         _migrate_post_custom(conn)

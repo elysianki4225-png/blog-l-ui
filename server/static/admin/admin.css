@@ -2521,3 +2521,164 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
   line-height: 1.5;
   color: var(--md-error, #b3261e);
 }
+
+/* ============================================================
+   友链 / 相册 / 关于页补充信息
+   ============================================================ */
+.community-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.community-grid-friends { grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); }
+.panel-lead { margin: -4px 0 14px; font-size: 12px; line-height: 1.8; color: var(--md-on-surface-variant); }
+.required { color: var(--md-error); }
+
+.about-admin-editor {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px dashed var(--md-outline-variant);
+}
+.about-admin-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-bottom: 14px; }
+.about-admin-head b { font-size: 14px; font-weight: 600; }
+.about-admin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.about-admin-editor .field { margin-bottom: 12px; }
+
+.friend-form-row { display: flex; align-items: flex-start; gap: 14px; }
+.friend-form-row > .field { flex: 0 1 150px; }
+.friend-enabled-row { flex: 1; min-width: 0; border: none; padding: 6px 0 0; }
+
+.friend-admin-list { display: flex; flex-direction: column; gap: 8px; }
+.friend-admin-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--r-md);
+  background: var(--md-surface-container-low);
+}
+.friend-admin-item .friend-admin-avatar {
+  width: 40px; height: 40px; flex: none;
+  display: grid; place-items: center;
+  overflow: hidden;
+  border-radius: var(--r-sm);
+  background: var(--md-surface-container-high);
+  color: var(--md-primary);
+  font-weight: 700;
+}
+.friend-admin-item .friend-admin-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.friend-admin-item .friend-admin-main { flex: 1; min-width: 0; }
+.friend-admin-item .friend-admin-main b { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.friend-admin-item .friend-admin-main a,
+.friend-admin-item .friend-admin-main span { display: block; font-size: 11px; color: var(--md-on-surface-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.friend-admin-item .friend-admin-main a { color: var(--md-primary); text-decoration: none; }
+.friend-admin-item .friend-admin-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.friend-admin-item .chip { height: 24px; font-size: 10px; }
+.friend-admin-empty { padding: 28px 10px; text-align: center; font-size: 12px; color: var(--md-on-surface-variant); }
+
+.album-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  margin-bottom: 4px;
+  border: 1px dashed var(--md-outline-variant);
+  border-radius: var(--r-md);
+  background: var(--md-surface-container-low);
+  transition: border-color var(--dur-fast), background var(--dur-fast);
+}
+.album-drop.dragover { border-color: var(--md-primary); background: color-mix(in srgb, var(--md-primary) 7%, var(--md-surface-container-low)); }
+.album-progress { display: flex; flex-direction: column; gap: 7px; margin-top: 14px; font-size: 12px; color: var(--md-on-surface-variant); }
+.album-progress-track { height: 8px; overflow: hidden; border-radius: 999px; background: var(--md-surface-container-high); }
+.album-progress-bar { width: 0; height: 100%; background: var(--md-primary); transition: width .2s var(--ease); }
+.album-admin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.album-admin-item {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 270px;
+}
+.album-admin-item img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  display: block;
+  background: var(--md-surface-container-high);
+}
+.album-admin-meta { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+.album-admin-meta .sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--md-on-surface-variant); }
+.album-caption-input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--r-sm);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  font-size: 12px;
+  outline: none;
+}
+.album-caption-input:focus { border-color: var(--md-primary); }
+.album-admin-actions { display: flex; justify-content: flex-end; gap: 2px; }
+
+@media (max-width: 900px) {
+  .community-grid, .community-grid-friends { grid-template-columns: 1fr; }
+  .about-admin-grid { grid-template-columns: 1fr; gap: 0; }
+}
+@media (max-width: 560px) {
+  .album-admin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .album-admin-item img { aspect-ratio: 1; }
+  .friend-form-row { flex-direction: column; gap: 0; }
+  .friend-form-row > .field { width: 100%; }
+  .album-drop { padding: 12px; }
+}
+
+/* —— 相册分组 —— */
+.album-groups-panel { margin-bottom: 16px; }
+.album-groups-panel h2 small { font-weight: 400; color: var(--md-on-surface-variant); font-size: 11px; }
+.album-group-form {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed var(--md-outline-variant);
+  border-radius: var(--r-md);
+  background: var(--md-surface-container-low);
+}
+.album-group-form > .field { flex: 1 1 200px; margin: 0; }
+.album-group-form > .album-group-order-field { flex: 0 0 90px; }
+.album-group-form .editor-actions { margin: 0; }
+.album-group-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.album-group-item { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--md-outline-variant); border-radius: var(--r-full); background: var(--md-surface-container-low); overflow: hidden; }
+.album-group-item.active { border-color: var(--md-primary); background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.album-group-pick { border: none; background: transparent; color: inherit; padding: 8px 4px 8px 14px; font-size: 12.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.album-group-pick b { font-weight: 600; }
+.album-group-pick span { font-size: 10.5px; opacity: .7; }
+.album-group-item .icon-btn { width: 30px; height: 30px; }
+.album-group-edit { border: none; background: transparent; color: var(--md-on-surface-variant); cursor: pointer; width: 28px; height: 30px; display: grid; place-items: center; }
+.album-group-edit:hover { color: var(--md-primary); }
+.album-group-empty { font-size: 12px; color: var(--md-on-surface-variant); padding: 10px 0 0; }
+
+.album-order-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--md-on-surface-variant); }
+.album-order-row input {
+  width: 82px;
+  padding: 4px 7px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--r-sm);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  font-size: 11px;
+  outline: none;
+}
+.album-order-row input:focus { border-color: var(--md-primary); }

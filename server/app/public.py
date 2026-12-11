@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from . import ads, common, db, security, thumbs
+from . import ads, common, community, db, security, thumbs
 from .config import PROXY_CACHE_DIR, safe_local_media_path
 from .telegram import TelegramClient, TelegramError
 
@@ -367,11 +367,42 @@ def _safe_frame_css(raw: str) -> str:
     return css if depth == 0 else ""
 
 
+def normalize_social_links(raw: str) -> str:
+    """把「名称|https://…」多行文本清洗成固定格式，非法行直接丢弃。"""
+    lines = []
+    for line in str(raw or "").splitlines()[:30]:
+        line = line.strip()
+        if not line:
+            continue
+        label, sep, url = line.partition("|")
+        if not sep:
+            parts = line.split(None, 1)
+            if len(parts) != 2:
+                continue
+            label, url = parts
+        label = label.strip()[:40]
+        url = url.strip()[:500]
+        if not label or not re.match(r"^https?://[^\s]+$", url, re.I):
+            continue
+        lines.append(f"{label}|{url}")
+    return "\n".join(lines)
+
+
+def _parse_social_links(raw: str) -> list:
+    out = []
+    for line in normalize_social_links(raw).splitlines():
+        label, _, url = line.partition("|")
+        out.append({"label": label, "url": url})
+    return out
+
+
 def get_author_profile() -> dict:
     """管理员资料：管理员在面板里设置；留空时回退到内置占位头像与默认文案。"""
     cfg = common.get_settings_dict([
         "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
+        "about_bio", "about_location", "about_occupation", "about_hobbies",
+        "about_email", "about_website", "about_quote", "about_social",
     ])
     name = (cfg["author_name"] or "").strip()
     bio = (cfg["author_bio"] or "").strip()
@@ -387,6 +418,22 @@ def get_author_profile() -> dict:
     frame_css = _safe_frame_css(cfg["author_frame_css"])
     if frame == "custom" and not frame_css:
         frame = "none"
+    website = (cfg["about_website"] or "").strip()
+    if website and not website.lower().startswith(("http://", "https://")):
+        website = ""
+    email = (cfg["about_email"] or "").strip()
+    if email and not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,120}", email):
+        email = ""
+    about = {
+        "bio": (cfg["about_bio"] or "").strip(),
+        "location": (cfg["about_location"] or "").strip(),
+        "occupation": (cfg["about_occupation"] or "").strip(),
+        "hobbies": (cfg["about_hobbies"] or "").strip(),
+        "email": email,
+        "website": website,
+        "quote": (cfg["about_quote"] or "").strip(),
+        "social": _parse_social_links(cfg["about_social"] or ""),
+    }
     return {
         "name": name or DEFAULT_AUTHOR_NAME,
         "bio": bio or DEFAULT_AUTHOR_BIO,
@@ -394,6 +441,7 @@ def get_author_profile() -> dict:
         "gender": "" if gender == "secret" else gender,
         "gender_label": "" if gender == "secret" else gender_label,
         "frame": {"id": frame, "css": frame_css},
+        "about": about,
     }
 
 
@@ -418,6 +466,9 @@ async def public_stats():
         "site_title": get_site_title(),
         "author": get_author_profile(),
         "announcement": get_announcement(),
+        "friends": community.get_public_friends(),
+        "albums": community.get_public_albums(),
+        "album": community.get_album_summary(),
     }
 
 
@@ -499,6 +550,9 @@ async def site_meta():
         "ads": get_ads(),
         "author": get_author_profile(),
         "announcement": get_announcement(),
+        "friends": community.get_public_friends(),
+        "albums": community.get_public_albums(),
+        "album": community.get_album_summary(),
     }
 
 

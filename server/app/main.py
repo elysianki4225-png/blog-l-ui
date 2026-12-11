@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, common, cors, db, geo, public, security, site_guard, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, common, community, cors, db, geo, public, security, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -592,7 +592,7 @@ class TurnstileMiddleware:
 
     # 文章、搜索、标签、统计、站点元信息都是访客数据；开了入口验证就一起挡住，
     # 否则没验证的脚本仍能直接读标签 / 统计 / 站点资料。
-    GATED_PREFIXES = ("/api/posts", "/api/search", "/api/tags", "/api/stats", "/api/site/meta")
+    GATED_PREFIXES = ("/api/posts", "/api/search", "/api/tags", "/api/stats", "/api/site/meta", "/api/friends", "/api/albums", "/api/album")
     SKIP_HTML_PREFIXES = ("/static", "/api", "/media")
     SKIP_HTML_EXACT = ("/favicon.ico", "/robots.txt", "/healthz")
 
@@ -758,6 +758,7 @@ def create_app() -> FastAPI:
     app.add_middleware(CorsMiddleware)
 
     app.include_router(public.router)
+    app.include_router(community.router)
     app.include_router(turnstile.router)
     app.include_router(admin_core.router, prefix="/api/admin")
     app.include_router(admin_posts.router, prefix="/api/admin")
@@ -1006,6 +1007,10 @@ def render_blog_index() -> HTMLResponse:
         "author": profile,
         "icp": icp,
         "announcement": announcement,
+        # 友链 / 相册摘要也首帧带上，侧栏不用等接口回来才出现
+        "friends": community.get_public_friends(limit=12),
+        "albums": community.get_public_albums(),
+        "album": community.get_album_summary(),
         # 广告也首帧带上：不用等 /api/site/meta 回来才出现，减少“过一会才显示”
         "ads": public.get_ads(),
     }
