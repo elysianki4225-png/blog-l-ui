@@ -21,6 +21,9 @@ from .config import LOCAL_MEDIA_DIR, PROXY_CACHE_DIR, safe_local_media_path
 from .telegram import MAX_BOT_DOWNLOAD, TelegramClient, TelegramError, upload_to_storage
 
 MEDIA_KINDS = {"library", "album"}
+# purpose 不参与 CHECK 约束：留言图片仍存 media 表，复用 Telegram / 本地文件 / 备份管线，
+# 但后台媒体库默认过滤掉，避免几百条留言把媒体库刷爆。
+MEDIA_PURPOSES = {"library", "comment"}
 
 
 def _kind(value: str) -> str:
@@ -30,16 +33,27 @@ def _kind(value: str) -> str:
     return kind
 
 
+def _purpose(value: str) -> str:
+    purpose = str(value or "library").strip().lower()
+    if purpose not in MEDIA_PURPOSES:
+        raise HTTPException(status_code=400, detail="未知的媒体用途")
+    return purpose
+
+
 def _is_album_image(mime: str) -> bool:
     return bool(mime and mime.lower().startswith("image/") and "svg" not in mime.lower())
 
 
-async def store_upload(file: UploadFile, kind: str = "library", image_only: bool = False) -> dict:
+async def store_upload(file: UploadFile, kind: str = "library", image_only: bool = False,
+                       max_bytes: Optional[int] = None, purpose: str = "library") -> dict:
     """保存一个上传文件，返回和旧 /api/admin/media 相同的响应字段。
 
     kind=album 时只允许普通位图；SVG 会作为附件下载，放进相册只会得到裂图。
+    purpose=comment 用于访客留言图片：媒体库列表会隐藏，但继续复用备份 / 迁移管线。
     """
     kind = _kind(kind)
+    purpose = _purpose(purpose)
+    limit = parts_mod.MAX_PARTS_TOTAL if max_bytes is None else max(1, int(max_bytes))
     # 先落临时文件，最大 2GB；必须放在数据盘，避免 /tmp 是 tmpfs 时吃掉内存。
     tmp_fd, tmp_path = tempfile.mkstemp(prefix=".upload-", dir=str(LOCAL_MEDIA_DIR))
     size = 0
@@ -50,11 +64,12 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
                 if not chunk:
                     break
                 size += len(chunk)
-                if size > parts_mod.MAX_PARTS_TOTAL:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"文件超过 {parts_mod.MAX_PARTS_TOTAL // 1024 // 1024 // 1024}GB 上限",
-                    )
+                if size > limit:
+                    if max_bytes is None:
+                        detail = f"文件超过 {parts_mod.MAX_PARTS_TOTAL // 1024 // 1024 // 1024}GB 上限"
+                    else:
+                        detail = f"文件超过 {max(1, limit // 1024 // 1024)}MB 上限"
+                    raise HTTPException(status_code=413, detail=detail)
                 out.write(chunk)
     except BaseException:
         try:
@@ -71,7 +86,7 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
         if not mime or mime == "application/octet-stream":
             mime = mimetypes.guess_type(filename)[0] or mime or "application/octet-stream"
         if image_only and not _is_album_image(mime):
-            raise HTTPException(status_code=400, detail="相册只支持 PNG / JPG / WebP / GIF / AVIF 图片（SVG 不支持）")
+            raise HTTPException(status_code=400, detail="只支持 PNG / JPG / WebP / GIF / AVIF 图片（SVG 不支持）")
         s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
         tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
         pref = (common.get_setting("media_storage", "auto").strip().lower() or "auto")
@@ -134,10 +149,10 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
             with db.connect() as conn:
                 cur = conn.execute(
                     "INSERT INTO media(kind, filename, mime, size, storage, tg_file_id, "
-                    "tg_file_unique_id, tg_message_id, local_path, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "tg_file_unique_id, tg_message_id, local_path, purpose, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (kind, filename, mime, size, storage, tg_file_id, tg_unique,
-                     tg_message_id, local_path, created_at),
+                     tg_message_id, local_path, purpose, created_at),
                 )
                 media_id = cur.lastrowid
                 if sent_parts:

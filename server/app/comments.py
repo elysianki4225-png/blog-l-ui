@@ -1,0 +1,424 @@
+"""博客侧边栏留言板：公开留言 / 图片上传 / 管理员审核、回复与批量管理。
+
+设计约束：
+* 留言列表永远分页，前台侧栏只取 3 条，弹层每次取 10 条，万条留言也不会一次性渲染；
+* 留言图片复用媒体管线（本地 / Telegram 都能存），用 media.purpose='comment' 与媒体库隔离；
+* 后台列表同样是服务端分页 + 搜索，批量操作只处理当前页选中的 ID；
+* Turnstile / 频率限制都可配置，未配置密钥时按项目惯例 fail-open。
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import List, Optional
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field
+
+from . import common, db, media_store, security, turnstile
+from .limits import SlidingWindow
+
+router = APIRouter()
+
+MAX_IMAGES = 7
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_NAME = 40
+MAX_EMAIL = 120
+MAX_CONTENT = 2000
+MAX_REPLY = 1000
+COMMENT_PAGE_SIZE = 6
+
+DEFAULT_RATE_LIMIT = 5
+DEFAULT_RATE_WINDOW_MINUTES = 10
+MAX_RATE_LIMIT = 100
+MAX_RATE_WINDOW_MINUTES = 1440
+
+COMMENT_SETTING_KEYS = [
+    "comments_enabled", "comments_turnstile",
+    "comments_rate_limit", "comments_rate_window_minutes",
+]
+
+# 有界滑动窗口：每个 IP 最多保留 64 个时间点，key 也有上限；不会因为被刷而无限吃内存。
+_comment_hits = SlidingWindow(window=DEFAULT_RATE_WINDOW_MINUTES * 60, max_keys=4096, max_events=64)
+
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,120}$")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _to_int(value, default: int, lo: int, hi: int) -> int:
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, number))
+
+
+def _settings() -> dict:
+    s = common.get_settings_dict(COMMENT_SETTING_KEYS)
+    enabled = (s["comments_enabled"] or "1") == "1"
+    turnstile_on = (s["comments_turnstile"] or "0") == "1"
+    ts = turnstile.config()
+    # 只有全局 Turnstile 真正启用且配置了密钥才要求验证；否则 fail-open，避免把留言板锁死。
+    effective_turnstile = bool(enabled and turnstile_on and ts.get("enabled") and ts.get("site_key"))
+    return {
+        "enabled": enabled,
+        "turnstile_enabled": turnstile_on,
+        "turnstile": effective_turnstile,
+        "site_key": (ts.get("site_key") or "") if effective_turnstile else "",
+        "turnstile_ready": bool(ts.get("enabled")),
+        "rate_limit": _to_int(s["comments_rate_limit"], DEFAULT_RATE_LIMIT, 0, MAX_RATE_LIMIT),
+        "rate_window_minutes": _to_int(
+            s["comments_rate_window_minutes"], DEFAULT_RATE_WINDOW_MINUTES, 1, MAX_RATE_WINDOW_MINUTES
+        ),
+    }
+
+
+def public_config() -> dict:
+    cfg = _settings()
+    return {
+        "enabled": cfg["enabled"],
+        "turnstile": cfg["turnstile"],
+        "site_key": cfg["site_key"],
+        "rate_limit": cfg["rate_limit"],
+        "rate_window_minutes": cfg["rate_window_minutes"],
+        "max_images": MAX_IMAGES,
+    }
+
+
+def _admin_settings() -> dict:
+    cfg = _settings()
+    return {
+        "enabled": cfg["enabled"],
+        "turnstile_enabled": cfg["turnstile_enabled"],
+        "turnstile": cfg["turnstile"],
+        "turnstile_ready": cfg["turnstile_ready"],
+        "rate_limit": cfg["rate_limit"],
+        "rate_window_minutes": cfg["rate_window_minutes"],
+        "max_images": MAX_IMAGES,
+    }
+
+
+def _clean_name(value: str) -> str:
+    name = " ".join(str(value or "").replace("\u3000", " ").split())[:MAX_NAME]
+    if not name:
+        raise HTTPException(status_code=400, detail="请填写名字")
+    return name
+
+
+def _clean_email(value: str) -> str:
+    email = str(value or "").strip()[:MAX_EMAIL]
+    if email and not _EMAIL_RE.fullmatch(email):
+        raise HTTPException(status_code=400, detail="邮箱格式不对（也可以留空）")
+    return email
+
+
+def _clean_content(value: str) -> str:
+    content = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    content = _CTRL_RE.sub("", content).strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="留言内容不能为空")
+    if len(content) > MAX_CONTENT:
+        raise HTTPException(status_code=400, detail=f"留言最多 {MAX_CONTENT} 个字符")
+    return content
+
+
+def _clean_reply(value: str) -> str:
+    reply = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    reply = _CTRL_RE.sub("", reply).strip()
+    if len(reply) > MAX_REPLY:
+        raise HTTPException(status_code=400, detail=f"回复最多 {MAX_REPLY} 个字符")
+    return reply
+
+
+def _safe_images(raw) -> list[int]:
+    try:
+        values = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(values, list):
+        return []
+    out: list[int] = []
+    for value in values[:MAX_IMAGES]:
+        mid = common.safe_row_id(value)
+        if mid and mid not in out:
+            out.append(mid)
+    return out
+
+
+def _valid_image_ids(conn, ids: list[int]) -> set[int]:
+    if not ids:
+        return set()
+    # 这里不能按单条留言的 7 张上限截断：一页 100 条留言最多有 700 个不同 id。
+    unique = list(dict.fromkeys(ids))[:900]
+    placeholders = ",".join("?" * len(unique))
+    rows = conn.execute(
+        f"SELECT id FROM media WHERE id IN ({placeholders}) "
+        "AND mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'",
+        tuple(unique),
+    ).fetchall()
+    return {int(r["id"]) for r in rows}
+
+
+def _public_item(row, valid: set[int]) -> dict:
+    images = [mid for mid in _safe_images(row["images"]) if mid in valid]
+    return {
+        "id": int(row["id"]),
+        "name": row["name"] or "",
+        "content": row["content"] or "",
+        "images": images,
+        "reply": row["reply"] or "",
+        "created_at": row["created_at"],
+        "replied_at": row["replied_at"],
+    }
+
+
+def _public_rows(conn, rows) -> list[dict]:
+    all_ids: list[int] = []
+    for row in rows:
+        all_ids.extend(_safe_images(row["images"]))
+    valid = _valid_image_ids(conn, all_ids)
+    return [_public_item(row, valid) for row in rows]
+
+
+@router.get("/api/comments")
+async def list_comments(page: int = 1, per_page: int = COMMENT_PAGE_SIZE):
+    """公开留言：只返回 visible=1 的留言，不暴露邮箱 / IP。"""
+    cfg = public_config()
+    page = common.clamp_page(page)
+    per_page = min(20, max(1, int(per_page or COMMENT_PAGE_SIZE)))
+    if not cfg["enabled"]:
+        return {"items": [], "total": 0, "page": 1, "pages": 0, "per_page": per_page, "config": cfg}
+    offset = (page - 1) * per_page
+    with db.connect() as conn:
+        total = int(conn.execute("SELECT COUNT(*) FROM comments WHERE visible = 1").fetchone()[0])
+        rows = conn.execute(
+            "SELECT id, name, content, images, reply, created_at, replied_at "
+            "FROM comments WHERE visible = 1 ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (per_page, offset),
+        ).fetchall()
+        items = _public_rows(conn, rows)
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "pages": (total + per_page - 1) // per_page,
+        "per_page": per_page,
+        "config": cfg,
+    }
+
+
+def _delete_media_later(ids: list[int]) -> None:
+    for mid in sorted(set(ids)):
+        try:
+            media_store.delete_media(mid)
+        except Exception:
+            # 清理失败不影响留言删除；媒体库不会再展示 purpose=comment 的孤儿。
+            pass
+
+
+@router.post("/api/comments")
+async def create_comment(
+    request: Request,
+    name: str = Form(default=""),
+    email: str = Form(default=""),
+    content: str = Form(default=""),
+    turnstile_token: str = Form(default=""),
+    images: List[UploadFile] = File(default=[]),
+):
+    cfg = _settings()
+    if not cfg["enabled"]:
+        raise HTTPException(status_code=403, detail="留言板已关闭")
+    clean_name = _clean_name(name)
+    clean_email = _clean_email(email)
+    clean_content = _clean_content(content)
+    real_files = [f for f in (images or []) if f is not None and (f.filename or "").strip()]
+    if len(real_files) > MAX_IMAGES:
+        raise HTTPException(status_code=400, detail=f"一次最多上传 {MAX_IMAGES} 张图片")
+
+    if cfg["turnstile"]:
+        ok, err = await turnstile.verify_token(turnstile_token or "", common.client_ip(request))
+        if not ok:
+            raise HTTPException(status_code=403, detail=err or "人机验证未通过，请重试")
+
+    ip = common.client_ip(request)
+    if cfg["rate_limit"] > 0:
+        window = cfg["rate_window_minutes"] * 60
+        if _comment_hits.hit(ip, window=window) > cfg["rate_limit"]:
+            raise HTTPException(
+                status_code=429,
+                detail=f"留言太频繁，请 {cfg['rate_window_minutes']} 分钟后再试",
+            )
+
+    stored: list[int] = []
+    try:
+        for upload in real_files:
+            result = await media_store.store_upload(
+                upload, kind="library", image_only=True,
+                max_bytes=MAX_IMAGE_BYTES, purpose="comment",
+            )
+            mid = common.safe_row_id(result.get("id"))
+            if not mid:
+                raise HTTPException(status_code=500, detail="图片保存失败，请重试")
+            stored.append(mid)
+        now = security.iso_now()
+        with db.connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO comments(name, email, content, images, reply, visible, ip_mask, ua, created_at) "
+                "VALUES (?, ?, ?, ?, '', 1, ?, ?, ?)",
+                (
+                    clean_name, clean_email, clean_content, json.dumps(stored, ensure_ascii=False),
+                    security.mask_ip(ip), common.ua_of(request), now,
+                ),
+            )
+            comment_id = cur.lastrowid
+            conn.commit()
+    except BaseException:
+        _delete_media_later(stored)
+        raise
+    return {"ok": True, "id": comment_id, "images": stored}
+
+
+# ------------------------------ 管理后台 ------------------------------
+class CommentUpdatePayload(BaseModel):
+    reply: Optional[str] = None
+    visible: Optional[bool] = None
+
+
+class CommentBulkPayload(BaseModel):
+    ids: List[int] = Field(default_factory=list)
+    action: str = Field(default="delete", max_length=16)
+
+
+def _row_to_admin(row, valid: set[int]) -> dict:
+    return {
+        "id": int(row["id"]),
+        "name": row["name"] or "",
+        "email": row["email"] or "",
+        "content": row["content"] or "",
+        "images": [mid for mid in _safe_images(row["images"]) if mid in valid],
+        "reply": row["reply"] or "",
+        "visible": bool(row["visible"]),
+        "ip_mask": row["ip_mask"] or "",
+        "ua": row["ua"] or "",
+        "created_at": row["created_at"],
+        "replied_at": row["replied_at"],
+    }
+
+
+@router.get("/api/admin/comments")
+async def admin_list_comments(
+    request: Request, page: int = 1, per_page: int = 20,
+    q: str = "", status: str = "all",
+):
+    common.require_cap(request, "content")
+    page = common.clamp_page(page)
+    per_page = min(100, max(1, int(per_page or 20)))
+    offset = (page - 1) * per_page
+    needle = str(q or "").strip()[:80]
+    where, params = [], []
+    if needle:
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("(name LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')")
+        like = f"%{escaped}%"
+        params.extend([like, like, like])
+    if status == "visible":
+        where.append("visible = 1")
+    elif status == "hidden":
+        where.append("visible = 0")
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    with db.connect() as conn:
+        total = int(conn.execute(f"SELECT COUNT(*) FROM comments{clause}", tuple(params)).fetchone()[0])
+        rows = conn.execute(
+            f"SELECT * FROM comments{clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            tuple(params + [per_page, offset]),
+        ).fetchall()
+        all_ids: list[int] = []
+        for row in rows:
+            all_ids.extend(_safe_images(row["images"]))
+        valid = _valid_image_ids(conn, all_ids)
+        items = [_row_to_admin(row, valid) for row in rows]
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "pages": (total + per_page - 1) // per_page,
+        "per_page": per_page,
+        "q": needle,
+        "settings": _admin_settings(),
+    }
+
+
+@router.put("/api/admin/comments/{comment_id}")
+async def update_comment(comment_id: int, payload: CommentUpdatePayload, request: Request):
+    common.require_cap(request, "content")
+    comment_id = common.safe_row_id(comment_id)
+    if not comment_id:
+        raise HTTPException(status_code=404, detail="留言不存在")
+    updates, values = [], []
+    if payload.reply is not None:
+        reply = _clean_reply(payload.reply)
+        updates.extend(["reply = ?", "replied_at = ?"])
+        values.extend([reply, security.iso_now() if reply else None])
+    if payload.visible is not None:
+        updates.append("visible = ?")
+        values.append(1 if payload.visible else 0)
+    if not updates:
+        raise HTTPException(status_code=400, detail="没有需要修改的内容")
+    values.append(comment_id)
+    with db.connect() as conn:
+        cur = conn.execute(f"UPDATE comments SET {', '.join(updates)} WHERE id = ?", tuple(values))
+        if not cur.rowcount:
+            raise HTTPException(status_code=404, detail="留言不存在")
+        conn.commit()
+    return {"ok": True}
+
+
+@router.delete("/api/admin/comments/{comment_id}")
+async def delete_comment(comment_id: int, request: Request):
+    common.require_cap(request, "content")
+    comment_id = common.safe_row_id(comment_id)
+    if not comment_id:
+        raise HTTPException(status_code=404, detail="留言不存在")
+    with db.connect() as conn:
+        row = conn.execute("SELECT images FROM comments WHERE id = ?", (comment_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="留言不存在")
+        images = _safe_images(row["images"])
+        conn.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
+        conn.commit()
+    _delete_media_later(images)
+    return {"ok": True}
+
+
+@router.post("/api/admin/comments/bulk")
+async def bulk_comments(payload: CommentBulkPayload, request: Request):
+    common.require_cap(request, "content")
+    ids: list[int] = []
+    for value in (payload.ids or [])[:500]:
+        mid = common.safe_row_id(value)
+        if mid and mid not in ids:
+            ids.append(mid)
+    if not ids:
+        raise HTTPException(status_code=400, detail="请先选择留言")
+    action = (payload.action or "").strip().lower()
+    if action not in ("delete", "show", "hide"):
+        raise HTTPException(status_code=400, detail="不支持的批量操作")
+    placeholders = ",".join("?" * len(ids))
+    images: list[int] = []
+    with db.connect() as conn:
+        if action == "delete":
+            rows = conn.execute(
+                f"SELECT images FROM comments WHERE id IN ({placeholders})", tuple(ids)
+            ).fetchall()
+            for row in rows:
+                images.extend(_safe_images(row["images"]))
+            cur = conn.execute(f"DELETE FROM comments WHERE id IN ({placeholders})", tuple(ids))
+        else:
+            cur = conn.execute(
+                f"UPDATE comments SET visible = ? WHERE id IN ({placeholders})",
+                (1 if action == "show" else 0, *ids),
+            )
+        conn.commit()
+    if action == "delete":
+        _delete_media_later(images)
+    return {"ok": True, "affected": cur.rowcount, "action": action}

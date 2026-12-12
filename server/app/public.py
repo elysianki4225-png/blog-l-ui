@@ -177,7 +177,8 @@ def _thumb_response(path: Path) -> Response:
         path,
         media_type="image/jpeg",
         headers={
-            # 缩略图接口要求管理员登录，绝不能被 CDN / 共享缓存存成公开资源。
+            # 缩略图接口默认要求管理员登录，绝不能被 CDN / 共享缓存存成公开资源。
+            # 留言图片也是公开资源，但仍用 private，避免代理缓存跨用户泄漏。
             "Cache-Control": "private, max-age=604800, immutable",
             "X-Content-Type-Options": "nosniff",
         },
@@ -196,9 +197,10 @@ async def media_proxy(media_id: int, request: Request, thumb: int = 0):
     mime, attachment = _safe_media_mime(row["mime"] or "")
 
     if thumb and not attachment and mime.startswith("image/"):
-        # 缩略图只给后台媒体库/选择器用；要求管理员登录，避免被公开接口
-        # 当成批量图片转码入口。博客正文仍走原图，不受影响。
-        common.require_admin(request)
+        # 缩略图默认只给后台媒体库/选择器用；留言图片是公开列表的一部分，
+        # 允许访客取缩略图，避免一页留言把几十张 8MB 原图全部拉下来。
+        if row["purpose"] != "comment":
+            common.require_admin(request)
         # 新上传的图片在上传时已按媒体 id 生成缩略图（Telegram 存储也能用）；
         # 老数据没有 id 缓存时，本地图片再按路径补生成一次。
         stamp = f"{row['size'] or 0}:{row['created_at'] or ''}:{row['mime'] or ''}"

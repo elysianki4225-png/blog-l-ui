@@ -345,6 +345,17 @@ function resetTransientUI() {
   navResetSwipeStyles();
   navClickGuardUntil = 0;
 }
+// 站点名保存后，刷新时 /status 一到就写回标题和侧栏品牌；
+// 否则后台会一直显示 HTML 里的初始「我的博客」，要等进入设置页才恢复。
+function applySiteBrand(title) {
+  const name = String(title || '').trim();
+  if (!name) return;
+  document.title = `${name} · 管理后台`;
+  const brand = $('.sidenav-brand b');
+  if (brand) brand.textContent = name;
+  const input = $('#siteTitle');
+  if (input && !input.matches(':focus')) input.value = name;
+}
 function enterLogin(msg) {
   resetTransientUI();
   const err = $('#loginError');
@@ -379,7 +390,7 @@ function enterApp(user) {
 /* ---------- 导航 ---------- */
 const pageTitles = {
   dashboard: '概览', posts: '文章管理', editor: '写文章', media: '媒体库',
-  album: '相册', friends: '友链',
+  album: '相册', friends: '友链', comments: '留言管理',
   ip: '访问与 IP', accounts: '账号与权限', settings: '设置', sandwich: '三明治',
 };
 const paneTitles = {
@@ -388,6 +399,7 @@ const paneTitles = {
 };
 const pageSubtitles = {
   dashboard: '今天的站点概况与运行状态',
+  comments: '回复、隐藏、批量整理访客留言',
   posts: '管理文章、草稿、置顶与发布状态（点旗帜图标置顶）',
   editor: '写作、封面、标签与实时预览',
   media: '集中管理图片、视频与音频文件',
@@ -409,7 +421,7 @@ const paneSubtitles = {
 // 左侧菜单 → 页面；带面板的菜单都落在 settings 页里，用 data-pane 切换卡片
 const NAV_PAGE = {
   dashboard: 'dashboard', posts: 'posts', media: 'media', album: 'album', friends: 'friends',
-  ip: 'ip', accounts: 'accounts',
+  comments: 'comments', ip: 'ip', accounts: 'accounts',
   appearance: 'settings', site: 'settings', ads: 'settings',
   security: 'settings', storage: 'settings', network: 'settings', sandwich: 'sandwich',
 };
@@ -449,6 +461,7 @@ function activatePage(name) {
   if (page === 'media') loadMedia(mediaState.page || 1);
   if (page === 'album') loadAlbumGroups();
   if (page === 'friends') loadFriends();
+  if (page === 'comments') loadAdminComments(1);
   if (page === 'ip') { loadVisits(1); loadBlocks(); }
   if (page === 'accounts') loadAccounts();
   if (page === 'settings') {
@@ -3160,6 +3173,340 @@ $('#bulkCreateBtn').addEventListener('click', () => {
   });
 });
 
+
+/* ---------- 留言管理 ---------- */
+const commentsState = {
+  page: 1, pages: 1, perPage: 20, total: 0, q: '', status: 'all',
+  items: [], selected: new Set(), req: 0, loading: false, settings: null,
+};
+let commentSearchTimer = 0;
+
+function commentSettingsEnabledValue(s) {
+  if (s.comments_enabled !== undefined) return s.comments_enabled !== false;
+  return s.enabled !== false;
+}
+function commentSettingsTurnstileValue(s) {
+  if (s.comments_turnstile !== undefined) return !!s.comments_turnstile;
+  return !!s.turnstile_enabled;
+}
+function fillCommentSettings(s) {
+  if (!s) return;
+  if ($('#commentsEnabled')) $('#commentsEnabled').checked = commentSettingsEnabledValue(s);
+  if ($('#commentsTurnstile')) $('#commentsTurnstile').checked = commentSettingsTurnstileValue(s);
+  if ($('#commentsRateLimit')) $('#commentsRateLimit').value = s.comments_rate_limit !== undefined ? s.comments_rate_limit : (s.rate_limit ?? 5);
+  if ($('#commentsRateWindow')) $('#commentsRateWindow').value = s.comments_rate_window_minutes !== undefined ? s.comments_rate_window_minutes : (s.rate_window_minutes ?? 10);
+  const ready = s.turnstile_ready !== undefined
+    ? !!s.turnstile_ready
+    : !!(s.turnstile_enabled && s.turnstile_site_key && s.turnstile_secret_set);
+  const hint = $('#commentsTurnstileHint');
+  if (hint) {
+    hint.textContent = ready
+      ? '已检测到全局 Turnstile；开启后每位访客留言前需完成一次验证'
+      : '全局 Turnstile 未开启或未配置密钥；开启后也会自动放行，不会锁死留言板';
+  }
+}
+
+function commentAdminItemHTML(c) {
+  const selected = commentsState.selected.has(Number(c.id));
+  const images = Array.isArray(c.images) ? c.images.filter((id) => Number(id) > 0) : [];
+  const imageHTML = images.length
+    ? `<div class="comment-admin-images">${images.map((id) => `<a href="/media/${encodeURIComponent(String(id))}" target="_blank" rel="noopener noreferrer" title="打开原图"><img src="/media/${encodeURIComponent(String(id))}?thumb=1" alt="" loading="lazy" decoding="async"></a>`).join('')}</div>`
+    : '';
+  const reply = c.reply
+    ? `<div class="comment-admin-reply"><b>博主回复</b><p>${esc(c.reply)}</p></div>`
+    : '';
+  const email = c.email
+    ? `<span class="comment-admin-email">${esc(c.email)}</span>`
+    : '<span class="comment-admin-email">未留邮箱</span>';
+  const meta = [c.ip_mask ? `IP ${esc(c.ip_mask)}` : '', c.ua ? esc(String(c.ua).slice(0, 46)) : ''].filter(Boolean);
+  return `<article class="comment-admin-item${c.visible ? '' : ' is-hidden'}${selected ? ' selected' : ''}" data-comment-id="${c.id}">
+    <label class="comment-admin-check"><input type="checkbox" data-comment-check="${c.id}" ${selected ? 'checked' : ''} aria-label="选择这条留言"></label>
+    <div class="comment-admin-main">
+      <div class="comment-admin-head">
+        <b>${esc(c.name)}</b>
+        ${email}
+        <span class="comment-admin-badge${c.visible ? '' : ' hidden-badge'}">${c.visible ? '显示中' : '已隐藏'}</span>
+        <time datetime="${esc(c.created_at || '')}">${esc(fmtDateTime(c.created_at))}</time>
+      </div>
+      <p class="comment-admin-content">${esc(c.content)}</p>
+      ${imageHTML}
+      ${meta.length ? `<div class="comment-admin-meta">${meta.map((m) => `<span>${m}</span>`).join('')}</div>` : ''}
+      ${reply}
+      <div class="comment-admin-actions">
+        <button class="btn btn-text btn-sm" type="button" data-comment-act="reply"><span data-icon="message" data-icon-class="sm"></span>${c.reply ? '编辑回复' : '回复'}</button>
+        <button class="btn btn-text btn-sm" type="button" data-comment-act="toggle"><span data-icon="${c.visible ? 'eyeOff' : 'eye'}" data-icon-class="sm"></span>${c.visible ? '隐藏' : '显示'}</button>
+        <button class="btn btn-text btn-sm comment-danger" type="button" data-comment-act="delete"><span data-icon="trash" data-icon-class="sm"></span>删除</button>
+      </div>
+      <div class="comment-admin-reply-editor" data-comment-reply-editor hidden>
+        <textarea maxlength="1000" placeholder="写下回复，保存后访客能在留言下方看到">${esc(c.reply || '')}</textarea>
+        <div class="comment-editor-actions">
+          <button class="btn btn-filled btn-sm" type="button" data-comment-act="reply-save">保存回复</button>
+          <button class="btn btn-text btn-sm" type="button" data-comment-act="reply-cancel">取消</button>
+        </div>
+      </div>
+    </div>
+  </article>`;
+}
+
+function syncCommentSelectionUI() {
+  const list = $('#commentAdminList');
+  const boxes = list ? $$('[data-comment-check]', list) : [];
+  const checked = boxes.filter((box) => box.checked).length;
+  const bulk = $('#commentBulkBar');
+  if (bulk) bulk.hidden = commentsState.selected.size === 0;
+  const count = $('#commentSelectedCount');
+  if (count) count.textContent = fmtNum(commentsState.selected.size);
+  const all = $('#commentSelectAll');
+  if (all) {
+    all.disabled = boxes.length === 0;
+    all.checked = boxes.length > 0 && checked === boxes.length;
+    all.indeterminate = checked > 0 && checked < boxes.length;
+  }
+}
+
+function renderAdminComments() {
+  const list = $('#commentAdminList');
+  if (!list) return;
+  if (!commentsState.items.length) {
+    const msg = commentsState.q ? '没有找到匹配的留言。' : (commentsState.status === 'hidden' ? '没有被隐藏的留言。' : '还没有留言。');
+    list.innerHTML = `<div class="comment-admin-empty">${msg}</div>`;
+  } else {
+    list.innerHTML = commentsState.items.map(commentAdminItemHTML).join('');
+  }
+  // 列表是动态插入的，图标要再水合一次，否则回复 / 隐藏 / 删除只剩文字。
+  if (window.hydrateIcons) hydrateIcons(list);
+  const pager = $('#commentPager');
+  if (pager) pager.hidden = commentsState.pages <= 1;
+  const info = $('#commentPageInfo');
+  if (info) info.textContent = `第 ${commentsState.page} / ${Math.max(1, commentsState.pages)} 页 · 共 ${fmtNum(commentsState.total)} 条`;
+  const prev = $('#commentPrev');
+  const next = $('#commentNext');
+  if (prev) prev.disabled = commentsState.page <= 1;
+  if (next) next.disabled = commentsState.page >= commentsState.pages;
+  syncCommentSelectionUI();
+}
+
+async function loadAdminComments(page) {
+  const seq = ++commentsState.req;
+  commentsState.loading = true;
+  const list = $('#commentAdminList');
+  if (list && !commentsState.items.length) list.innerHTML = '<div class="comment-admin-empty">正在读取留言…</div>';
+  const params = new URLSearchParams({
+    page: String(page || 1), per_page: String(commentsState.perPage),
+    status: commentsState.status, q: commentsState.q,
+  });
+  try {
+    const d = await api(`/api/admin/comments?${params.toString()}`);
+    if (seq !== commentsState.req) return;
+    commentsState.page = Number(d.page) || 1;
+    commentsState.pages = Number(d.pages) || 0;
+    commentsState.total = Number(d.total) || 0;
+    commentsState.items = Array.isArray(d.items) ? d.items : [];
+    commentsState.settings = d.settings || null;
+    if (d.settings) fillCommentSettings(d.settings);
+    // 本页被删空时自动退回上一页，避免停在空页。
+    if (!commentsState.items.length && commentsState.page > 1 && commentsState.total > 0) {
+      commentsState.loading = false;
+      loadAdminComments(commentsState.page - 1);
+      return;
+    }
+    renderAdminComments();
+  } catch (e) {
+    if (seq === commentsState.req && list) list.innerHTML = `<div class="comment-admin-empty">${esc(e.message || '留言加载失败')}</div>`;
+  } finally {
+    if (seq === commentsState.req) commentsState.loading = false;
+  }
+}
+
+function findAdminComment(id) {
+  return commentsState.items.find((c) => Number(c.id) === Number(id));
+}
+
+async function patchAdminComment(id, body, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api(`/api/admin/comments/${encodeURIComponent(String(id))}`, { method: 'PUT', body });
+    return true;
+  } catch (e) {
+    snack(e.message || '操作失败');
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handleCommentAdminAction(btn) {
+  const itemEl = btn.closest('[data-comment-id]');
+  if (!itemEl) return;
+  const id = Number(itemEl.dataset.commentId);
+  const c = findAdminComment(id);
+  if (!c) return;
+  const act = btn.dataset.commentAct;
+  if (act === 'reply') {
+    const editor = $('[data-comment-reply-editor]', itemEl);
+    if (editor) {
+      editor.hidden = !editor.hidden;
+      if (!editor.hidden) {
+        const ta = $('textarea', editor);
+        if (ta) { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); }
+      }
+    }
+    return;
+  }
+  if (act === 'reply-cancel') {
+    const editor = $('[data-comment-reply-editor]', itemEl);
+    if (editor) editor.hidden = true;
+    return;
+  }
+  if (act === 'reply-save') {
+    const editor = $('[data-comment-reply-editor]', itemEl);
+    const ta = editor ? $('textarea', editor) : null;
+    const reply = (ta && ta.value || '').trim();
+    if (reply.length > 1000) { snack('回复不能超过 1000 字'); return; }
+    const ok = await patchAdminComment(id, { reply }, btn);
+    if (ok) {
+      c.reply = reply;
+      c.replied_at = reply ? new Date().toISOString() : null;
+      snack(reply ? '回复已保存' : '回复已清除');
+      renderAdminComments();
+    }
+    return;
+  }
+  if (act === 'toggle') {
+    const visible = !c.visible;
+    const ok = await patchAdminComment(id, { visible }, btn);
+    if (ok) {
+      c.visible = visible;
+      snack(visible ? '留言已显示' : '留言已隐藏');
+      renderAdminComments();
+    }
+    return;
+  }
+  if (act === 'delete') {
+    if (!window.confirm(`确定删除「${c.name}」的这条留言吗？留言图片也会一并删除，且无法恢复。`)) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/admin/comments/${encodeURIComponent(String(id))}`, { method: 'DELETE' });
+      commentsState.selected.delete(id);
+      snack('留言已删除');
+      await loadAdminComments(commentsState.page);
+    } catch (e) {
+      snack(e.message || '删除失败');
+      btn.disabled = false;
+    }
+  }
+}
+
+async function bulkCommentAction(action) {
+  const ids = Array.from(commentsState.selected).filter((id) => Number(id) > 0);
+  if (!ids.length) { snack('请先勾选留言'); return; }
+  const labels = { show: '显示', hide: '隐藏', delete: '删除' };
+  if (action === 'delete' && !window.confirm(`确定删除选中的 ${ids.length} 条留言吗？此操作无法恢复。`)) return;
+  try {
+    const r = await api('/api/admin/comments/bulk', { method: 'POST', body: { ids, action } });
+    snack(`已${labels[action] || '处理'} ${fmtNum(r.affected || ids.length)} 条留言`);
+    commentsState.selected.clear();
+    await loadAdminComments(commentsState.page);
+  } catch (e) { snack(e.message || '批量操作失败'); }
+}
+
+if ($('#commentSearch')) {
+  $('#commentSearch').addEventListener('input', (e) => {
+    clearTimeout(commentSearchTimer);
+    const value = e.target.value.trim();
+    commentSearchTimer = setTimeout(() => {
+      commentsState.q = value;
+      commentsState.page = 1;
+      commentsState.selected.clear();
+      loadAdminComments(1);
+    }, 320);
+  });
+  $('#commentSearch').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      clearTimeout(commentSearchTimer);
+      commentsState.q = e.target.value.trim();
+      commentsState.page = 1;
+      commentsState.selected.clear();
+      loadAdminComments(1);
+    }
+  });
+}
+if ($('#commentSearchClear')) $('#commentSearchClear').addEventListener('click', () => {
+  clearTimeout(commentSearchTimer);
+  if ($('#commentSearch')) $('#commentSearch').value = '';
+  commentsState.q = '';
+  commentsState.page = 1;
+  commentsState.selected.clear();
+  loadAdminComments(1);
+});
+if ($('#commentRefreshBtn')) $('#commentRefreshBtn').addEventListener('click', () => loadAdminComments(commentsState.page));
+$$('[data-comment-status]').forEach((chip) => chip.addEventListener('click', () => {
+  commentsState.status = chip.dataset.commentStatus || 'all';
+  commentsState.page = 1;
+  commentsState.selected.clear();
+  $$('[data-comment-status]').forEach((el) => el.classList.toggle('active', el === chip));
+  loadAdminComments(1);
+}));
+if ($('#commentPrev')) $('#commentPrev').addEventListener('click', () => {
+  if (commentsState.page > 1) { commentsState.selected.clear(); loadAdminComments(commentsState.page - 1); }
+});
+if ($('#commentNext')) $('#commentNext').addEventListener('click', () => {
+  if (commentsState.page < commentsState.pages) { commentsState.selected.clear(); loadAdminComments(commentsState.page + 1); }
+});
+if ($('#commentSelectAll')) $('#commentSelectAll').addEventListener('change', (e) => {
+  const checked = e.target.checked;
+  $$('[data-comment-check]').forEach((box) => {
+    const id = Number(box.dataset.commentCheck);
+    box.checked = checked;
+    if (checked) commentsState.selected.add(id); else commentsState.selected.delete(id);
+    const item = box.closest('.comment-admin-item');
+    if (item) item.classList.toggle('selected', checked);
+  });
+  syncCommentSelectionUI();
+});
+if ($('#commentAdminList')) $('#commentAdminList').addEventListener('click', (e) => {
+  const check = e.target.closest ? e.target.closest('[data-comment-check]') : null;
+  if (check) {
+    const id = Number(check.dataset.commentCheck);
+    if (check.checked) commentsState.selected.add(id); else commentsState.selected.delete(id);
+    const item = check.closest('.comment-admin-item');
+    if (item) item.classList.toggle('selected', check.checked);
+    syncCommentSelectionUI();
+    return;
+  }
+  const btn = e.target.closest ? e.target.closest('[data-comment-act]') : null;
+  if (btn) handleCommentAdminAction(btn);
+});
+$$('[data-comment-bulk]').forEach((btn) => btn.addEventListener('click', () => bulkCommentAction(btn.dataset.commentBulk)));
+if ($('#commentClearSelection')) $('#commentClearSelection').addEventListener('click', () => {
+  commentsState.selected.clear();
+  $$('[data-comment-check]').forEach((box) => { box.checked = false; const item = box.closest('.comment-admin-item'); if (item) item.classList.remove('selected'); });
+  syncCommentSelectionUI();
+});
+if ($('#commentsSettingsSaveBtn')) $('#commentsSettingsSaveBtn').addEventListener('click', async () => {
+  const btn = $('#commentsSettingsSaveBtn');
+  const done = setButtonBusy(btn, '保存中…');
+  const rateLimit = Math.max(0, Math.min(100, Number($('#commentsRateLimit').value) || 0));
+  const rateWindow = Math.max(1, Math.min(1440, Number($('#commentsRateWindow').value) || 10));
+  try {
+    await api('/api/admin/settings', {
+      method: 'PUT',
+      body: {
+        comments_enabled: !!$('#commentsEnabled').checked,
+        comments_turnstile: !!$('#commentsTurnstile').checked,
+        comments_rate_limit: rateLimit,
+        comments_rate_window_minutes: rateWindow,
+      },
+    });
+    $('#commentsRateLimit').value = rateLimit;
+    $('#commentsRateWindow').value = rateWindow;
+    snack('留言设置已保存');
+    loadAdminComments(commentsState.page);
+  } catch (e) { snack(e.message || '保存失败'); }
+  finally { done(); }
+});
+
 /* ---------- 设置 ---------- */
 async function loadSettings() {
   try {
@@ -3174,9 +3521,7 @@ async function loadSettings() {
     $('#autoBlockSwitch').checked = !!s.auto_block;
     const siteTitle = s.site_title || '我的博客';
     $('#siteTitle').value = siteTitle;
-    document.title = `${siteTitle} · 管理后台`;
-    const brandTitle = $('.sidenav-brand b');
-    if (brandTitle) brandTitle.textContent = siteTitle;
+    applySiteBrand(siteTitle);
     if ($('#adsEnabled')) $('#adsEnabled').checked = !!s.ads_enabled;
     if ($('#adsSlotTop')) $('#adsSlotTop').value = s.ads_slot_top || '';
     if ($('#adsSlotPost')) $('#adsSlotPost').value = s.ads_slot_post || '';
@@ -3210,6 +3555,7 @@ async function loadSettings() {
     $('#infoAdminHost').textContent = s.admin_host || '（同上）';
     $('#infoVersion').textContent = 'v' + '1.0.0';
     fillTurnstileSettings(s);
+    fillCommentSettings(s);
     renderBackupMeta(s);
     loadSite();
     loadNet();
@@ -3473,9 +3819,7 @@ $('#siteTitleSaveBtn').addEventListener('click', async () => {
   try {
     await api('/api/admin/settings', { method: 'PUT', body: { site_title: title } });
     $('#siteTitle').value = title;
-    document.title = `${title} · 管理后台`;
-    const brand = $('.sidenav-brand b');
-    if (brand) brand.textContent = title;
+    applySiteBrand(title);
     snack('博客名称已保存');
   } catch (e) {
     snack(e.message);
@@ -5523,6 +5867,7 @@ setTimeout(() => {
     bootLog.info('→ GET /api/admin/status');
     const s = await api('/api/admin/status');
     bootLog.ok(`← /api/admin/status 响应：setup_done=${s.setup_done} version=${s.version || '?'} fts=${s.fts_mode || '?'}`);
+    applySiteBrand(s.site_title);
     // “查看博客首页”：管理域名访问时跳到博客域名（否则就地 /）
     const btn = $('#viewBlogBtn');
     if (btn && s.blog_host) {

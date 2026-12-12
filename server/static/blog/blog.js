@@ -34,6 +34,7 @@ const DEFAULT_AVATAR = '/static/shared/avatar-placeholder.jpg';
 const API_BASE = String(window.MYBLOG_API_BASE || '').replace(/\/+$/, '');
 function apiURL(path) { return API_BASE ? API_BASE + path : path; }
 function mediaURL(id) { return apiURL('/media/' + encodeURIComponent(String(id))); }
+function commentThumbURL(id) { return mediaURL(id) + '?thumb=1'; }
 // 导出到 Cloudflare Pages 时正文里的 /media/… 也要指回后端；站内 API_BASE 为空，原文不变。
 function absoluteMediaInHtml(html) {
   if (!API_BASE) return html;
@@ -1180,6 +1181,424 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeAlbumLightbox();
 });
 
+
+/* ---------- 留言板 ---------- */
+// 80 × 80 = 6400 种组合；都是温和的中文昵称，不像随机字母那么生硬。
+const COMMENT_NAME_A = [
+  '温柔的', '安静的', '晚风里的', '清晨的', '爱做梦的', '爱写信的', '慢吞吞的', '亮晶晶的',
+  '软乎乎的', '毛茸茸的', '懒洋洋的', '迷糊糊的', '不着急的', '会发光的', '藏心事的', '走夜路的',
+  '看星星的', '等日出的', '拾贝壳的', '种花的', '养猫的', '听雨的', '晒太阳的', '踩影子的',
+  '追风的', '数云的', '怕冷的', '贪睡的', '爱笑的', '爱吃的', '会唱歌的', '会画画的',
+  '想飞的', '住海边的', '住山里的', '穿白衬衫的', '戴草帽的', '背帆布包的', '拿相机的', '骑单车的',
+  '坐窗边的', '爱看书的', '爱喝茶的', '爱喝咖啡的', '爱种树的', '爱看海的', '爱看云的', '爱看月亮的',
+  '爱看日落的', '爱逛公园的', '爱捡石头的', '爱吹晚风的', '爱淋小雨的', '爱晒太阳的', '爱听老歌的', '爱写明信片的',
+  '住在巷口的', '住在河边的', '住在树下的', '住在灯塔旁的', '喜欢秋天的', '喜欢冬天的', '喜欢夏天的', '喜欢春天的',
+  '会做布丁的', '会折纸鹤的', '会修钟表的', '会种向日葵的', '会讲故事的', '会拍星星的', '会烤面包的', '会煮奶茶的',
+  '喜欢橘子的', '喜欢柠檬的', '喜欢海盐的', '喜欢木头的', '喜欢旧书的', '喜欢邮票的', '喜欢风铃的', '喜欢纸飞机的'
+];
+const COMMENT_NAME_B = [
+  '云朵', '晚风', '月亮', '星星', '小鹿', '鲸鱼', '海豚', '猫',
+  '柴犬', '兔子', '狐狸', '小熊', '企鹅', '松鼠', '萤火虫', '蝴蝶',
+  '海鸥', '麻雀', '燕子', '白鸽', '小鱼', '海星', '贝壳', '珍珠',
+  '露珠', '雨滴', '雪花', '落叶', '蒲公英', '四叶草', '向日葵', '栀子花',
+  '桂花', '梅花', '樱花', '橘子', '柠檬', '青柠', '柚子', '桃子',
+  '梨', '苹果', '栗子', '坚果', '面包', '饼干', '布丁', '奶糖',
+  '棉花糖', '巧克力', '咖啡', '奶茶', '清茶', '米酒', '邮差', '旅人',
+  '水手', '渔夫', '船长', '园丁', '木匠', '画家', '诗人', '作家',
+  '歌手', '舞者', '裁缝', '钟表匠', '守灯人', '赶路人', '拾荒者', '放牛娃',
+  '小姑娘', '少年', '孩子', '影子', '梦', '信', '风铃', '纸飞机'
+];
+let lastRandomCommentName = '';
+function randomCommentName() {
+  let name = '';
+  // 避免连点两次出现同一个名字；池子够大，最多重试几次即可。
+  for (let i = 0; i < 8; i++) {
+    name = COMMENT_NAME_A[Math.floor(Math.random() * COMMENT_NAME_A.length)] +
+      COMMENT_NAME_B[Math.floor(Math.random() * COMMENT_NAME_B.length)];
+    if (name !== lastRandomCommentName) break;
+  }
+  lastRandomCommentName = name;
+  return name;
+}
+
+const commentBoardState = {
+  page: 1, pages: 1, total: 0, perPage: 10, items: [], loaded: false, loading: false, req: 0,
+  previewLoaded: false, submitting: false, files: [], previewUrls: [],
+  token: '', galleryIds: [], galleryIndex: 0, turnstileBusy: false,
+  config: { enabled: true, turnstile: false, site_key: '', max_images: 7, rate_limit: 5, rate_window_minutes: 10 }
+};
+const commentModal = $('#commentBoard');
+const commentBoardList = $('#commentBoardList');
+const commentImagePreview = $('#commentImagePreview');
+const commentGallery = $('#commentGallery');
+
+function fmtCommentDate(iso) {
+  const d = parseISODate(iso);
+  if (!d || isNaN(d)) return '';
+  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+function commentConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object') return commentBoardState.config;
+  const stateCfg = commentBoardState.config;
+  stateCfg.enabled = cfg.enabled !== false;
+  stateCfg.turnstile = !!cfg.turnstile;
+  stateCfg.site_key = String(cfg.site_key || '');
+  stateCfg.max_images = Math.max(1, Math.min(7, Number(cfg.max_images) || 7));
+  stateCfg.rate_limit = Math.max(0, Number(cfg.rate_limit) || 0);
+  stateCfg.rate_window_minutes = Math.max(1, Number(cfg.rate_window_minutes) || 10);
+  const side = $('#sideMessages');
+  if (side) side.hidden = !stateCfg.enabled;
+  const hint = $('#commentImageHint');
+  if (hint) hint.textContent = `最多 ${stateCfg.max_images} 张，每张不超过 8MB；留言里默认先展示 3 张`;
+  const rate = $('#commentRateHint');
+  if (rate) {
+    rate.textContent = stateCfg.rate_limit > 0
+      ? `同一网络每 ${stateCfg.rate_window_minutes} 分钟最多 ${stateCfg.rate_limit} 条留言。`
+      : '';
+  }
+  if (!stateCfg.enabled) closeCommentBoard();
+  // 配置是异步读回来的：如果弹层已经打开，补渲染一次验证组件。
+  if (stateCfg.enabled && stateCfg.turnstile && commentModal && !commentModal.hidden) {
+    ensureCommentTurnstile();
+  }
+  return stateCfg;
+}
+
+function commentSidebarHTML(items, total) {
+  if (!items.length) return '<p class="side-message-empty">还没有留言。写下第一句，让这里热闹起来。</p>';
+  return items.slice(0, 3).map((c) => {
+    const reply = c.reply ? '<em>回复</em>' : '';
+    return `<div class="side-message-item"><b>${esc(c.name)}</b><span>${esc(String(c.content || '').replace(/\s+/g, ' ').slice(0, 38))}</span>${reply}</div>`;
+  }).join('');
+}
+
+function renderCommentSidebar(items, total) {
+  const list = $('#sideMessageList');
+  const count = $('#sideMessageCount');
+  if (!list) return;
+  list.innerHTML = commentSidebarHTML(items, total);
+  if (count) count.textContent = fmtNum(total);
+}
+
+function commentImagesHTML(c) {
+  const ids = Array.isArray(c.images) ? c.images.map(Number).filter((id) => id > 0) : [];
+  if (!ids.length) return '';
+  const visible = ids.slice(0, 3);
+  return `<div class="comment-images">${visible.map((id, i) => {
+    const more = i === 2 && ids.length > 3 ? `<span class="comment-more" title="还有 ${ids.length - 3} 张图片">+${ids.length - 3}</span>` : '';
+    return `<button class="comment-image" type="button" data-comment-gallery-id="${c.id}" data-gallery-index="${i}" aria-label="查看留言图片 ${i + 1}"><img src="${commentThumbURL(id)}" alt="" loading="lazy" decoding="async">${more}</button>`;
+  }).join('')}</div>`;
+}
+
+function commentItemHTML(c) {
+  const reply = c.reply ? `<div class="comment-reply"><b>博主回复</b><p>${esc(c.reply)}</p></div>` : '';
+  return `<article class="comment-item" data-comment-id="${c.id}">
+    <div class="comment-head"><b>${esc(c.name)}</b><time datetime="${esc(c.created_at || '')}">${esc(fmtCommentDate(c.created_at))}</time></div>
+    <div class="comment-body">${esc(c.content)}</div>
+    ${commentImagesHTML(c)}
+    ${reply}
+  </article>`;
+}
+
+function renderCommentBoard() {
+  const list = commentBoardList;
+  if (!list) return;
+  const count = $('#commentBoardCount');
+  if (count) count.textContent = `${fmtNum(commentBoardState.total)} 条`;
+  if (!commentBoardState.items.length) {
+    list.innerHTML = '<div class="comment-board-empty">还没有公开留言，来坐第一排。</div>';
+  } else {
+    list.innerHTML = commentBoardState.items.map(commentItemHTML).join('');
+  }
+  const more = $('#commentMoreBtn');
+  if (more) more.hidden = commentBoardState.page >= commentBoardState.pages;
+}
+
+async function loadCommentPreview() {
+  if (!$('#sideMessages')) return;
+  try {
+    const d = await api('/api/comments?page=1&per_page=3');
+    if (!d) return;
+    commentConfig(d.config);
+    commentBoardState.previewLoaded = true;
+    renderCommentSidebar(Array.isArray(d.items) ? d.items : [], Number(d.total) || 0);
+  } catch (e) {
+    // Turnstile 入口验证 / 网络失败时不把侧栏变成错误块；验证通过后 boot 会重新加载。
+    const side = $('#sideMessages');
+    if (side) side.hidden = true;
+  }
+}
+
+async function loadCommentBoardPage(page, append) {
+  const seq = ++commentBoardState.req;
+  commentBoardState.loading = true;
+  try {
+    const d = await api(`/api/comments?page=${page}&per_page=${commentBoardState.perPage}`);
+    if (seq !== commentBoardState.req) return;
+    commentConfig(d.config);
+    commentBoardState.page = Number(d.page) || 1;
+    commentBoardState.pages = Number(d.pages) || 0;
+    commentBoardState.total = Number(d.total) || 0;
+    const items = Array.isArray(d.items) ? d.items : [];
+    if (append) {
+      // 两次翻页之间若有新留言插入，offset 分页可能返回重复项；按 id 去重。
+      const seen = new Set(commentBoardState.items.map((c) => c.id));
+      commentBoardState.items = commentBoardState.items.concat(items.filter((c) => !seen.has(c.id)));
+    } else {
+      commentBoardState.items = items;
+    }
+    commentBoardState.loaded = true;
+    renderCommentBoard();
+    renderCommentSidebar(commentBoardState.items, commentBoardState.total);
+  } catch (e) {
+    if (seq === commentBoardState.req) snack(e.message || '留言加载失败');
+  } finally {
+    if (seq === commentBoardState.req) commentBoardState.loading = false;
+  }
+}
+
+function ensureCommentTurnstile(force) {
+  const box = $('#commentTurnstile');
+  if (!box) return;
+  const cfg = commentBoardState.config;
+  if (!cfg.turnstile) {
+    box.hidden = true;
+    box.innerHTML = '';
+    commentBoardState.token = '';
+    commentBoardState.turnstileBusy = false;
+    return;
+  }
+  box.hidden = false;
+  if (!force && (box.innerHTML.trim() || commentBoardState.turnstileBusy)) return;
+  commentBoardState.token = '';
+  commentBoardState.turnstileBusy = true;
+  const hint = $('#commentSubmitHint');
+  if (!window.TurnstileGate || !cfg.site_key) {
+    box.innerHTML = '<p class="comment-rate-hint">人机验证暂时不可用，请刷新页面后再试。</p>';
+    return;
+  }
+  if (hint) hint.textContent = '请先完成人机验证';
+  TurnstileGate.renderWidget(box, cfg.site_key, (token) => {
+    commentBoardState.turnstileBusy = false;
+    commentBoardState.token = token || '';
+    if (hint) hint.textContent = '';
+  }, (msg) => {
+    commentBoardState.turnstileBusy = false;
+    commentBoardState.token = '';
+    if (hint) hint.textContent = msg || '人机验证失败，请重试';
+  }).catch(() => {
+    commentBoardState.turnstileBusy = false;
+    if (hint) hint.textContent = '人机验证组件加载失败，请检查网络后重试';
+  });
+}
+
+function openCommentBoard() {
+  if (!commentBoardState.config.enabled) { snack('留言板已关闭'); return; }
+  if (!commentModal) return;
+  commentModal.hidden = false;
+  document.body.classList.add('comment-modal-open');
+  ensureCommentTurnstile(true);
+  if (!commentBoardState.loaded && commentBoardList) {
+    commentBoardList.innerHTML = '<div class="comment-board-empty">正在加载留言…</div>';
+  }
+  // 每次打开都从第一页取最新留言；列表本身分页，不会因此变慢。
+  loadCommentBoardPage(1, false);
+  const nameInput = $('#commentName');
+  if (nameInput && !nameInput.value) setTimeout(() => nameInput.focus({ preventScroll: true }), 80);
+}
+
+function closeCommentBoard() {
+  if (!commentModal || commentModal.hidden) return;
+  commentModal.hidden = true;
+  document.body.classList.remove('comment-modal-open');
+  commentBoardState.token = '';
+  commentBoardState.turnstileBusy = false;
+  const box = $('#commentTurnstile');
+  if (box) { box.innerHTML = ''; box.hidden = true; }
+  closeCommentGallery();
+}
+
+function renderCommentImagePreview() {
+  if (!commentImagePreview) return;
+  commentBoardState.previewUrls.forEach((url) => { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } });
+  commentBoardState.previewUrls = [];
+  commentImagePreview.innerHTML = commentBoardState.files.map((file, i) => {
+    const url = URL.createObjectURL(file);
+    commentBoardState.previewUrls.push(url);
+    return `<button class="comment-preview-thumb" type="button" data-remove-comment-file="${i}" title="移除这张图片" aria-label="移除图片"><img src="${url}" alt=""><span>×</span></button>`;
+  }).join('');
+}
+
+function addCommentFiles(fileList) {
+  const max = commentBoardState.config.max_images || 7;
+  const incoming = Array.from(fileList || []);
+  for (const file of incoming) {
+    if (commentBoardState.files.length >= max) { snack(`最多上传 ${max} 张图片`); break; }
+    if (!file.type || !file.type.startsWith('image/') || file.type.includes('svg')) { snack('只支持 PNG / JPG / WebP / GIF / AVIF 图片'); continue; }
+    if (file.size > 8 * 1024 * 1024) { snack('单张图片不能超过 8MB'); continue; }
+    commentBoardState.files.push(file);
+  }
+  renderCommentImagePreview();
+}
+
+function clearCommentFiles() {
+  commentBoardState.files = [];
+  renderCommentImagePreview();
+}
+
+function resetCommentForm(clearIdentity) {
+  const content = $('#commentContent');
+  if (content) content.value = '';
+  clearCommentFiles();
+  if (clearIdentity) {
+    const name = $('#commentName'); if (name) name.value = '';
+    const email = $('#commentEmail'); if (email) email.value = '';
+  }
+  commentBoardState.token = '';
+  ensureCommentTurnstile(true);
+}
+
+async function submitComment(ev) {
+  ev.preventDefault();
+  if (commentBoardState.submitting) return;
+  const nameEl = $('#commentName');
+  const emailEl = $('#commentEmail');
+  const contentEl = $('#commentContent');
+  const name = (nameEl && nameEl.value || '').trim();
+  const email = (emailEl && emailEl.value || '').trim();
+  const content = (contentEl && contentEl.value || '').trim();
+  if (!name) { snack('请先填写名字'); if (nameEl) nameEl.focus(); return; }
+  if (!content) { snack('留言内容不能为空'); if (contentEl) contentEl.focus(); return; }
+  if (commentBoardState.config.turnstile && !commentBoardState.token) {
+    snack('请先完成人机验证');
+    return;
+  }
+  const fd = new FormData();
+  fd.append('name', name);
+  fd.append('email', email);
+  fd.append('content', content);
+  fd.append('turnstile_token', commentBoardState.token || '');
+  commentBoardState.files.forEach((file) => fd.append('images', file, file.name));
+  const btn = $('#commentSubmitBtn');
+  const hint = $('#commentSubmitHint');
+  if (btn) btn.disabled = true;
+  commentBoardState.submitting = true;
+  if (hint) hint.textContent = '正在发布…';
+  try {
+    await api('/api/comments', { method: 'POST', body: fd, timeout: 180000 });
+    snack('留言已发布');
+    resetCommentForm(false);
+    commentBoardState.loaded = false;
+    await loadCommentBoardPage(1, false);
+    await loadCommentPreview();
+    if (hint) hint.textContent = '';
+  } catch (e) {
+    if (hint) hint.textContent = e.message || '发布失败，请重试';
+    // Turnstile token 是一次性的；发布失败（尤其是 429 / 验证失败）后要换一张票再试。
+    commentBoardState.token = '';
+    if (commentBoardState.config.turnstile) ensureCommentTurnstile(true);
+  } finally {
+    commentBoardState.submitting = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+function openCommentGallery(ids, index) {
+  if (!commentGallery || !ids.length) return;
+  commentBoardState.galleryIds = ids;
+  commentBoardState.galleryIndex = Math.max(0, Math.min(ids.length - 1, Number(index) || 0));
+  commentGallery.hidden = false;
+  document.body.classList.add('comment-modal-open');
+  renderCommentGallery();
+}
+
+function renderCommentGallery() {
+  const img = $('#commentGalleryImg');
+  const thumbs = $('#commentGalleryThumbs');
+  const ids = commentBoardState.galleryIds;
+  if (img) {
+    img.src = mediaURL(ids[commentBoardState.galleryIndex]);
+    img.onerror = () => { img.alt = '图片加载失败'; };
+    img.alt = '留言图片';
+  }
+  if (thumbs) {
+    thumbs.innerHTML = ids.map((id, i) => `<button class="comment-gallery-thumb${i === commentBoardState.galleryIndex ? ' active' : ''}" type="button" data-gallery-index="${i}" aria-label="查看第 ${i + 1} 张"><img src="${commentThumbURL(id)}" alt="" loading="lazy"></button>`).join('');
+  }
+}
+
+function closeCommentGallery() {
+  if (!commentGallery || commentGallery.hidden) return;
+  commentGallery.hidden = true;
+  const img = $('#commentGalleryImg');
+  if (img) img.removeAttribute('src');
+  if (commentModal && commentModal.hidden) document.body.classList.remove('comment-modal-open');
+}
+
+// 侧栏 / 弹层里所有图片点击统一在这里处理
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest ? e.target.closest('[data-comment-gallery-id]') : null;
+  if (!btn) return;
+  const item = commentBoardState.items.find((c) => String(c.id) === btn.dataset.commentGalleryId);
+  if (!item) return;
+  const ids = Array.isArray(item.images) ? item.images.map(Number).filter((id) => id > 0) : [];
+  if (ids.length) openCommentGallery(ids, btn.dataset.galleryIndex);
+});
+
+if ($('#openCommentBoard')) $('#openCommentBoard').addEventListener('click', openCommentBoard);
+if ($('#openCommentBoardAll')) $('#openCommentBoardAll').addEventListener('click', openCommentBoard);
+if ($('#commentBoardClose')) $('#commentBoardClose').addEventListener('click', closeCommentBoard);
+if (commentModal) commentModal.addEventListener('click', (e) => { if (e.target === commentModal) closeCommentBoard(); });
+if ($('#commentMoreBtn')) $('#commentMoreBtn').addEventListener('click', () => {
+  if (commentBoardState.page < commentBoardState.pages) loadCommentBoardPage(commentBoardState.page + 1, true);
+});
+if ($('#commentForm')) $('#commentForm').addEventListener('submit', submitComment);
+if ($('#commentRandomName')) $('#commentRandomName').addEventListener('click', () => {
+  const name = $('#commentName');
+  if (name) { name.value = randomCommentName(); name.focus({ preventScroll: true }); }
+});
+if ($('#commentImages')) $('#commentImages').addEventListener('change', (e) => {
+  addCommentFiles(e.target.files);
+  e.target.value = '';
+});
+if (commentImagePreview) commentImagePreview.addEventListener('click', (e) => {
+  const btn = e.target.closest ? e.target.closest('[data-remove-comment-file]') : null;
+  if (!btn) return;
+  const idx = Number(btn.dataset.removeCommentFile);
+  if (idx >= 0 && idx < commentBoardState.files.length) {
+    commentBoardState.files.splice(idx, 1);
+    renderCommentImagePreview();
+  }
+});
+// CSP 不允许内联 onerror；用捕获阶段统一把加载失败的留言图片藏掉，避免破图图标。
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!img || img.tagName !== 'IMG') return;
+  const box = img.closest ? img.closest('.comment-image') : null;
+  if (!box) return;
+  // 缩略图生成失败时退回原图一次；原图也失败才把破图藏掉。
+  if (!img.dataset.fullTried && /\?thumb=1$/.test(img.src)) {
+    img.dataset.fullTried = '1';
+    img.src = img.src.replace(/\?thumb=1$/, '');
+  } else {
+    box.hidden = true;
+  }
+}, true);
+if ($('#commentGalleryClose')) $('#commentGalleryClose').addEventListener('click', closeCommentGallery);
+if (commentGallery) commentGallery.addEventListener('click', (e) => {
+  if (e.target === commentGallery) closeCommentGallery();
+  const thumb = e.target.closest ? e.target.closest('[data-gallery-index]') : null;
+  if (thumb) {
+    commentBoardState.galleryIndex = Number(thumb.dataset.galleryIndex) || 0;
+    renderCommentGallery();
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (commentGallery && !commentGallery.hidden) { closeCommentGallery(); return; }
+  if (commentModal && !commentModal.hidden) closeCommentBoard();
+});
+
 /* ---------- 回到顶部 ---------- */
 const toTop = $('#toTop');
 let toTopTick = false;
@@ -1285,6 +1704,7 @@ async function boot() {
   loadStats(true);
   loadTags();
   loadSiteMeta();
+  loadCommentPreview();
   applyBootDeepLink();
   route();
   scheduleStats();
