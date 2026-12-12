@@ -15,11 +15,11 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, comments, common, community, cors, db, geo, public, security, site_guard, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, comments, common, community, cors, db, geo, public, security, site_config, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
 from .image_types import is_display_image_mime
 from .limits import ExpiringSet
@@ -42,6 +42,15 @@ def _host_scope(host: str) -> str:
     if host.startswith("admin") and not blog_host:
         return "admin"
     return "blog"
+
+
+def _is_loopback_host(host: str) -> bool:
+    """只把真正的本机 Host 当作应急入口，避免公网博客域名继续提供后台页面。"""
+    try:
+        name = (urlparse(f"//{host or ''}").hostname or "").lower()
+    except ValueError:
+        return False
+    return name in ("localhost", "127.0.0.1", "::1")
 
 
 BLOCKED_PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -954,9 +963,22 @@ def serve_spa(full_path: str, request: Request):
     scope = _host_scope(host)
     rel = full_path.lstrip("/")
 
-    # /admin 是管理后台的应急入口：即使配置了独立管理域名也直接提供后台页面，
-    # 避免管理域名 DNS / 证书异常时完全进不去。独立管理域名仍是推荐入口。
+    # /admin 是管理后台的应急入口：单域名部署直接提供后台页面；配置了独立管理
+    # 域名时，博客域名上的 /admin 跳转到管理域名，避免后台页面在公网博客域名上
+    # 形成第二个入口。只有本机 Host（SSH 隧道 / 127.0.0.1）保留应急直达，防止
+    # 管理域名 DNS / 证书异常时完全进不去。
     if rel == "admin" or rel.startswith("admin/"):
+        admin_host = (CONFIG.get("admin_host") or "").strip()
+        if admin_host and scope != "admin" and not _is_loopback_host(host):
+            try:
+                admin_base = site_config.public_url(site_config.load(), "admin", host=admin_host)
+            except Exception:
+                admin_base = ""
+            if admin_base:
+                target = admin_base.rstrip("/") + "/" + rel
+                if request.url.query:
+                    target += "?" + request.url.query
+                return RedirectResponse(target, status_code=307)
         scope = "admin"
         rel = rel[len("admin"):].lstrip("/")
 
