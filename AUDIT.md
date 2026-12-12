@@ -1,9 +1,9 @@
 # 全仓代码审计报告
 
 - 审计日期：2026-12-09
-- 基线：`main` @ `91eee18`
+- 基线：`main` @ `5298976`（第二轮复核；第一轮基线 `91eee18`）
 - 审计方式：逐文件静态审阅 + Python / JavaScript 静态检查 + `TestClient` 接口实测 + `jsdom` 前台路由冒烟 + 真实备份导入导出演练
-- 结论：**未发现可远程利用的认证绕过、SQL 注入、路径穿越或存储型 XSS**；共确认 **8 个真实缺陷**，均已在本分支修复并做了回归验证。另有一批低风险 / 设计取舍项列在文末，避免后续重复报告。
+- 结论：**未发现可远程利用的认证绕过、SQL 注入、路径穿越或存储型 XSS**；两轮共确认 **14 个真实缺陷**（第一轮 8 个、第二轮 6 个），均已在本分支修复并做了回归验证。第二轮另有 13 项复核结论为设计取舍 / 已知限制，列在文末，避免后续重复报告。
 
 ---
 
@@ -19,6 +19,12 @@
 | C-06 | 中 | 存储迁移任务在初始化（读绑定 / 读媒体表）异常时永远停在 `running`，之后所有迁移都被 409 拒绝 | `storage_migrate._run` | 已修复 |
 | C-07 | 低 | 相册恢复只按 `image/%` 放行，SVG / TIFF 等非展示格式也能进入相册 | `community.restore_album` | 已修复 |
 | C-08 | 低 | 备份里的 `visible: "0"` / `"false"` 被当成真值，隐藏留言导入后会公开 | `admin_core.restore_from_bundle` | 已修复 |
+| C-09 | 中 | 整站备份的 `settings` 接受任意键，可写入 `geo_lookup` / `server_public_ip` 等内部开关 | `admin_core.restore_from_bundle` | 已修复 |
+| C-10 | 中 | 导入备份时 `posts.post_css` / `post_js` 绕过文章自定义代码清洗 | `admin_core.restore_from_bundle` | 已修复 |
+| C-11 | 低 | 登录时用户名不存在会短路 PBKDF2，可据响应时间枚举管理员账号 | `admin_core.login` / `security` | 已修复 |
+| C-12 | 低 | 健康页在 async 路由里同步扫盘，且同一次请求重复扫描 cache/media/backup 目录 | `admin_health.health` / `build_health` | 已修复 |
+| C-13 | 中 | `/site/test` 可把公网测试指向 localhost / 内网域名，并跟随 302 跳转（SSRF） | `admin_site._check_public` | 已修复 |
+| C-14 | 低 | 客户端 IP 未规范化，`[::ffff:1.2.3.4]` 之类地址可绕过 IPv4 封禁 | `common.client_ip_from_parts` / `security` | 已修复 |
 
 > 级别说明：高 = 会造成用户数据丢失 / 核心功能不可用；中 = 特定配置下的明显故障或滥用入口；低 = 边界数据 / 低概率场景。
 
@@ -301,6 +307,157 @@ mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'
 
 ---
 
+### C-09 整站备份可写入任意设置键（中）
+
+**现象**
+
+上传一份把 `settings` 改成如下内容的备份：
+
+```json
+{"geo_lookup": "0", "server_public_ip": "203.0.113.9", "xray_autostart": "1"}
+```
+
+导入返回 200，三个键都进入 `settings`。其中 `server_public_ip` 会被 `security._setting_ips()` 当成「服务器自己的 IP」，该地址此后不记访客日志、不参与恶意评分，也不会被自动封禁；`geo_lookup=0` 会关闭 IP 归属地识别；`xray_autostart=1` 会让下次启动尝试拉起 Xray。
+
+**根因**
+
+`restore_from_bundle()` 对白名单内的键调用 `_sanitize_setting()`，但对未知键直接：
+
+```python
+else:
+    cleaned = str(value)[:4000]
+```
+
+然后写入 `settings`。这绕过了后台 `put_settings` 的键校验。
+
+**修复**
+
+- 只接受 `SETTINGS_EXPORT_KEYS` 里的键；未知键跳过并返回 `settings_skipped` / `settings_skipped_keys`；
+- 已知键继续走 `_sanitize_setting`，非法值仍跳过；
+- 导入完成后按实际写入的键失效 `site_guard` / `turnstile` / `cors` 缓存。
+
+**验证**
+
+备份里同时带 `geo_lookup=0`、`server_public_ip=1.2.3.4`、`site_title=新标题`、`proxy_cache_mb=abc`：
+
+```text
+result.settings = 1（只写入 site_title）
+result.settings_skipped = 2（两个未知键）
+settings 表中无 geo_lookup / server_public_ip
+```
+
+---
+
+### C-10 备份导入绕过文章自定义 CSS / JS 清洗（中）
+
+**现象**
+
+后台保存文章时，`post_css` / `post_js` 会拒绝 `</`、`@import`、危险的 JS API 和花括号不配平；但把带这些内容的自定义代码写进整站备份再导入，旧代码只做长度截断，不检查任何规则。
+
+实际渲染时前台通过 `styleEl.textContent` 写入 CSS，因此 `</style>` 不会直接变 HTML；但 `@import` 可以从未知来源加载样式，未配平的花括号也可能影响 `#readerBody` 之外的元素，属于绕过既有安全边界。管理员导入时 `post_js` 同样应过 `JS_FORBIDDEN`，不能借备份写入 `document.cookie` / `fetch` 等被后台禁止的 API。
+
+**修复**
+
+新增 `_safe_import_post_css()` / `_safe_import_post_js()`：分别与 `_clean_post_css()` / `_clean_post_js()` 使用同一组硬规则；不合法时丢弃该字段而不是让整包导入失败。非管理员导入时 `post_js` 仍强制为空。
+
+**验证**
+
+导入 `post_css="</style><script>alert(1)</script>@import url(https://evil/x.css)"`、`post_js="document.cookie"` 后：
+
+```text
+posts.post_css = ""
+posts.post_js = ""
+```
+
+---
+
+### C-11 登录响应时间可枚举管理员账号（低）
+
+**现象**
+
+请求 `POST /api/admin/login` 时，不存在的用户名在数据库中查不到记录，旧代码 `if row is None or not security.verify_password(...)` 直接短路，不执行 210,000 次 PBKDF2；真实用户名会执行完整哈希。两者响应时间有明显差异，可用来枚举管理员用户名。
+
+**修复**
+
+- `security` 模块启动时生成一个随机密码的 PBKDF2 占位哈希（不用于任何真实账号）；
+- 用户不存在时也对该占位哈希执行一次 `verify_password`；
+- 之后才根据 `row is None or not password_ok` 返回统一的「用户名或密码错误」。
+
+**验证**
+
+用 monkeypatch 统计 `verify_password` 调用次数：未知用户请求也恰好调用一次，且传入的是 `security.dummy_password_hash()`；真实用户登录仍返回 200。
+
+---
+
+### C-12 健康页同步扫盘阻塞事件循环（低）
+
+**现象**
+
+`GET /api/admin/health` 是 async 路由，却直接调用同步的 `build_health()`。`build_health()` 里的 `_dir_size()` 用 `rglob` 最多遍历 2 万个文件，并在同一次请求里对 cache / media / backup 目录各扫两遍（计算 `data_bytes` 时一遍，返回字段时又一遍）。大媒体库上打开健康页会让整个进程的事件循环停顿。
+
+**修复**
+
+- 路由改为 `await asyncio.to_thread(build_health)`；
+- `build_health()` 每个目录只扫一次，复用 `db_bytes` / `cache_bytes` / `media_bytes` / `backup_bytes`。
+
+**验证**
+
+`build_health()` 正常返回；TestClient 登录后 `GET /api/admin/health` 为 200 且包含 `warnings`。
+
+---
+
+### C-13 `/site/test` 可被用作 SSRF（中）
+
+**现象**
+
+`site_config.validate_host()` 显式允许 `localhost`，并允许任意形如域名的输入。`/api/admin/site/test` 的 `_check_public()` 用 `httpx` 请求 `https://{host}/healthz`，且 `follow_redirects=True`。拥有 `site` 权限的账号可以：
+
+- 把域名填成 `localhost`，让服务器请求本机；
+- 填 `127.0.0.1.nip.io` 这类解析到回环地址的域名；
+- 让一个公网域名 302 到 `169.254.169.254` 等云 metadata 地址。
+
+虽然只读状态码和响应头，仍属于服务端请求伪造，且可用于探测内网服务。
+
+**修复**
+
+- 新增 `_public_host_check()`：对目标域名做 `getaddrinfo`，任一解析结果不是 `is_global` 公网地址就拒绝；`localhost` 直接拒绝；
+- `_check_public()` 在发请求前先做上述检查；
+- `httpx` 改为 `follow_redirects=False`，不再跟随公网域名的跳转。
+
+**验证**
+
+```text
+_public_host_check("localhost") -> False, "localhost 不是公网地址..."
+_public_host_check("127.0.0.1.nip.io") -> False, "...非公网地址 127.0.0.1..."
+_check_public("localhost", ...) -> ok=False，未发出 HTTP 请求
+```
+
+**残余风险**：检查与 `httpx` 实际连接之间仍存在 DNS rebinding 窗口；要彻底消除需把连接固定到已解析 IP，成本较高。当前已挡住常见的回环 / 内网 / metadata 与跳转利用。
+
+---
+
+### C-14 客户端 IP 未规范化，IPv4 封禁可绕过（低）
+
+**现象**
+
+`common.client_ip_from_parts()` 在采用 `cf-connecting-ip` 时返回原始字符串；`security.ip_is_blocked()` 直接 `ipaddress.ip_address(ip)`。如果上游给出 `[::ffff:1.2.3.4]`，`ipaddress` 解析失败，`1.2.3.4/32` 的封禁不生效；IPv4-mapped IPv6 也会因为版本不同而不匹配 IPv4 网段。`_addr()` 虽然处理了 mapped 地址，但没有去掉方括号。
+
+**修复**
+
+- `common` 新增 `_canonical_ip()`：去空白 / zone id / 方括号，IPv4-mapped IPv6 转回 IPv4；
+- peer、XFF、`cf-connecting-ip` 在返回前尽量规范化；非法 XFF 保持原样，避免回退成本机 peer 绕过风控；
+- `security._addr()` 也去掉方括号；`ip_is_blocked()` 改走 `_addr()`。
+
+**验证**
+
+```text
+client_ip_from_parts("172.64.0.1", {"x-forwarded-for":"1.2.3.4",
+                                     "cf-connecting-ip":"[::ffff:5.6.7.8]"}) == "5.6.7.8"
+ip_is_blocked("[::ffff:1.2.3.4]") 对 1.2.3.4/32 返回 True
+```
+
+---
+
 ## 三、测试与检查结果
 
 ### 后端
@@ -324,6 +481,13 @@ mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'
   - Passkey begin 30 次后 429；
   - 存储迁移初始化异常后状态为 failed；
   - 相册恢复拒绝 SVG / TIFF。
+- 第二轮回归（`/tmp/test_round2.py`，全新 `MYBLOG_HOME`）：
+  - 备份只写入白名单设置：`settings=1`、`settings_skipped=2`，`geo_lookup` / `server_public_ip` 未落库；
+  - 恶意 `post_css` 导入后为空；
+  - `[::ffff:5.6.7.8]` → `5.6.7.8`；`ip_is_blocked("[::ffff:1.2.3.4]")` 对 `1.2.3.4/32` 为 True；
+  - `_public_host_check("localhost")` 与 `127.0.0.1.nip.io` 均拒绝，未发出公网请求；
+  - 未知用户名登录也调用一次 `verify_password`（占位哈希），真实用户登录 200；
+  - `GET /api/admin/health` 登录后 200，`build_health()` 正常返回。
 
 ### 前端
 
@@ -392,11 +556,15 @@ mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'
 AUDIT.md
 README.md
 server/app/admin_core.py
+server/app/admin_health.py
 server/app/admin_passkeys.py
 server/app/admin_posts.py
+server/app/admin_site.py
+server/app/common.py
 server/app/community.py
 server/app/main.py
 server/app/passkeys.py
+server/app/security.py
 server/app/storage_migrate.py
 ```
 
@@ -407,3 +575,38 @@ server/app/storage_migrate.py
 3. 设置导入对 `author_avatar` / `favicon_url` 只做字符串清洗，没有校验「媒体库中确实存在且是可展示图片」。指向不存在的站内媒体会显示破图，但不会造成路径穿越或代码执行；属于低风险数据完整性问题。
 4. 整站备份中的媒体 `id` / `local_path` 允许畸形值进入数据库；`safe_local_media_path` 会阻止越界路径，访问时返回 404，不会读系统文件，但可能留下坏媒体记录。
 5. 本轮没有引入完整单元测试框架；上述回归均为脚本化实测，后续若增加 CI，建议把「22MB 备份往返」「只改标题保留正文」「45 张缩略图不限流」「Passkey begin 429」固化成自动测试。
+
+---
+
+## 七、第二轮复核：13 项设计取舍 / 已知限制
+
+以下项目在第二轮通读中逐项检查过，结论是「当前设计可接受」或「需要产品级改造，不能在本轮安全修复里偷偷改变行为」。记录在此，避免后续重复报告：
+
+| ID | 结论 | 说明 |
+| --- | --- | --- |
+| A-01 | 设计取舍 | `cors.same_origin()` 只比较主机名，端口只在两边都写明时比较，也不比较协议。这样反代改写 Host / 端口后仍能识别本站同源；代价是同一主机不同端口/协议会被当作同源。CORS 白名单本身需要管理员显式开启，且 `/api/admin/*` 永远不走 CORS，未按漏洞处理。 |
+| A-02 | 设计取舍 | 自定义头像框 CSS 只检查出现 `avatar-frame-host` 子串，`.avatar-frame-host{}body{...}` 这类写法能通过。该功能只有管理员能写，影响的是管理员自己的前台样式，不是提权；要做严格 CSS 作用域解析需要引入解析器，本轮不改。 |
+| A-03 | 已知限制 | `/media/{id}` 按 ID 公开媒体库文件，未关联文章的图片也能被枚举访问。这是媒体库「上传即可公开引用」的既有产品语义；管理员不应把私密文件上传到媒体库。要加访问控制需要引入媒体归属 / 签名 URL，属于产品改造。 |
+| A-04 | 已知限制 | `/api/admin/storage/export` 是流式 tar.gz，不预先计算 `Content-Length`。导出中途失败时生成器会抛错，HTTP 分块传输不会正常结束，客户端会得到不完整下载；没有「静默成功」的假备份。 |
+| A-05 | 低风险 | `telegram._safe_error()` 用「精确替换代理字符串」打码；httpx 若输出百分号编码后的代理地址，仍可能漏掉密码。Bot Token 本身单独替换，且错误只回显给管理员。 |
+| A-06 | 设计取舍 | `favicon.ico` 在管理员配置外部 `http(s)` 图标时会 302 到外部地址。这是自定义站点图标功能；目标由管理员填写，不构成普通访客可利用的开放重定向。 |
+| A-07 | 设计取舍 | 未登录的 `GET /api/admin/status` 会返回 `setup_done` 和博客/后台域名，用于登录页和首次安装判断；域名不是密钥，管理后台仍要求登录。 |
+| A-08 | 残余风险 | `/site/test` 仍会请求 `127.0.0.1:{app_port}/healthz` 和 Caddy 监听端口（`Host` 为目标域名）。`app_port` 是后台配置，目标路径固定为 `/healthz`，只回显状态码；C-13 已阻断可指向任意内网地址的公网探测。 |
+| A-09 | 设计取舍 | 整站备份包含留言的 `email` 与 `ip_mask` 明文，这是为了让换机恢复后留言数据完整；备份文件本身必须按敏感数据保管，不放进公开仓库。 |
+| A-10 | 角色设计 | `viewer` 可以读取仪表盘、健康页和内容列表，但不能写；这是「只读管理员」的既定权限模型，写接口都额外 `require_cap`。 |
+| A-11 | 已知限制 | 防扒站基于 UA / Referer / Sec-Fetch-Site，UA 可以伪造；它的目标是提高批量镜像成本，不是认证或访问控制。 |
+| A-12 | 低风险 | Turnstile 通行 Cookie 和后台会话 Cookie 的 `Secure` 属性会参考 `Origin` / `X-Forwarded-Proto`，以兼容证书未生效时的 HTTP 访问。浏览器跨站请求不能伪造 `Origin`；能控制这些头的攻击者已经能直接访问 HTTP 源站。 |
+| A-13 | 本地开发保留 | `site_config.validate_host()` 允许 `localhost`，用于本机安装 / 开发；`/site/test` 的公网测试现在会拒绝 localhost（C-13），保存本地域名仍可用。 |
+
+---
+
+## 八、第二轮修改文件
+
+```text
+AUDIT.md
+server/app/admin_core.py
+server/app/admin_health.py
+server/app/admin_site.py
+server/app/common.py
+server/app/security.py
+```

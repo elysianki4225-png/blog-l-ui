@@ -6,6 +6,7 @@ Bot、广告开着但三个广告位都是空的、开了人机验证却没填�
 """
 from __future__ import annotations
 
+import asyncio
 import shutil
 from pathlib import Path
 
@@ -73,7 +74,13 @@ def build_health() -> dict:
                 "used_pct": round((usage.used / usage.total) * 100, 1) if usage.total else 0}
     except OSError:
         disk = {"total": 0, "free": 0, "used_pct": 0}
-    data_bytes = _db_size() + _dir_size(CACHE_DIR) + _dir_size(MEDIA_DIR) + _dir_size(BACKUP_DIR)
+    # 这几个目录可能各有上万文件；只扫一遍并复用结果。原实现在这里扫一次、
+    # 返回时又各扫一次，打开健康页要同步走五遍目录树。
+    db_bytes = _db_size()
+    cache_bytes = _dir_size(CACHE_DIR)
+    media_bytes = _dir_size(MEDIA_DIR)
+    backup_bytes = _dir_size(BACKUP_DIR)
+    data_bytes = db_bytes + cache_bytes + media_bytes + backup_bytes
 
     warnings: list[dict] = []
 
@@ -155,10 +162,10 @@ def build_health() -> dict:
     room_posts = int(disk["free"] / (40 * 1024)) if disk["free"] else 0
     return {
         "disk": disk,
-        "db_bytes": _db_size(),
+        "db_bytes": db_bytes,
         "data_bytes": data_bytes,
-        "cache_bytes": _dir_size(CACHE_DIR),
-        "media_bytes": _dir_size(MEDIA_DIR),
+        "cache_bytes": cache_bytes,
+        "media_bytes": media_bytes,
         "posts": posts,
         "published": published,
         "media_count": media,
@@ -171,4 +178,5 @@ def build_health() -> dict:
 @router.get("/health")
 async def health(request: Request):
     common.require_admin(request)
-    return build_health()
+    # 目录扫描是同步 IO，不能直接放在 async 路由里阻塞事件循环。
+    return await asyncio.to_thread(build_health)

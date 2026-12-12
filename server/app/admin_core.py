@@ -198,7 +198,11 @@ async def login(payload: LoginPayload, request: Request, response: Response):
             "SELECT id, username, password_hash, role, disabled FROM admin_users WHERE username = ?",
             (username,),
         ).fetchone()
-        if row is None or not security.verify_password(payload.password, row["password_hash"]):
+        # 用户名不存在时也跑一次同等成本的 PBKDF2，避免用响应时间判断
+        # 哪个管理员账号存在（原先 `row is None or ...` 会直接短路）。
+        stored_hash = row["password_hash"] if row is not None else security.dummy_password_hash()
+        password_ok = security.verify_password(payload.password, stored_hash)
+        if row is None or not password_ok:
             _record_fail(ip)
             _audit_login(username, ip, ua, False, "用户名或密码错误")
             raise HTTPException(status_code=401, detail="用户名或密码错误")
@@ -989,6 +993,35 @@ IMPORT_PROTECTED = {"setup_done", "tg_bot_token", "tg_chat_id", "turnstile_secre
                     "tg_backup_at", "cf_api_token"}
 
 
+def _safe_import_post_css(raw) -> str:
+    """导入备份时的文章 CSS 清洗：与后台保存使用同一组硬规则。
+
+    备份文件是上传的，不能因为它是 JSON 就绕过 ``_clean_post_css``。
+    这里不抛异常（单篇 CSS 不合法不应该让整包导入失败），直接丢弃该字段。
+    """
+    css = str(raw or "").strip()[:8000]
+    if not css:
+        return ""
+    if "</" in css or "@import" in css.lower():
+        return ""
+    depth, bad = common.css_brace_scan(css)
+    if bad is not None or depth != 0:
+        return ""
+    return css
+
+
+def _safe_import_post_js(raw) -> str:
+    """导入备份时的文章 JS 清洗；非管理员由调用方直接传空。"""
+    js = str(raw or "").strip()[:20000]
+    if not js:
+        return ""
+    from .admin_posts import _clean_post_js
+    try:
+        return _clean_post_js(js, {"role": "admin"})
+    except HTTPException:
+        return ""
+
+
 def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
     """把导出的 JSON 恢复进数据库：先快照，再一个事务替换文章/媒体/封禁/统计，设置只覆盖安全子集。
 
@@ -1054,8 +1087,8 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                         str(val(p, "content_md", "")), str(val(p, "excerpt", ""))[:500],
                         post_status,
                         val(p, "cover_media_id"),
-                        str(val(p, "post_css", ""))[:8000],
-                        str(val(p, "post_js", ""))[:20000] if allow_post_js else "",
+                        _safe_import_post_css(val(p, "post_css", "")),
+                        _safe_import_post_js(val(p, "post_js", "")) if allow_post_js else "",
                         int(val(p, "view_count", 0) or 0),
                         str(val(p, "created_at", security.iso_now())), str(val(p, "updated_at", security.iso_now())),
                         val(p, "published_at"), pinned_at,
@@ -1198,17 +1231,20 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                              (day, int(val(d, "visits", 0) or 0)))
             restored_keys = 0
             restored_names: set[str] = set()
+            skipped_settings: list[str] = []
             for key, value in settings.items():
                 if key in IMPORT_PROTECTED or not isinstance(key, str) or not key:
                     continue
-                # 备份文件是上传的：已知站点设置必须走和后台保存相同的清洗逻辑，
-                # 否则 proxy_cache_mb="abc" 之类会让「设置」页 500，甚至把
-                # author_frame_css 之类的字段塞进未清洗的内容。
+                # 备份文件是上传的：只接受设置导出白名单里的键。以前未知键会
+                # 原样写入 settings，等于让一份备份绕过 put_settings 去改
+                # xray_autostart / server_public_ip / geo_lookup 等内部开关。
+                if key not in SETTINGS_EXPORT_KEYS:
+                    skipped_settings.append(key[:60])
+                    continue
+                # 已知站点设置必须走和后台保存相同的清洗逻辑，否则
+                # proxy_cache_mb="abc" 之类会让「设置」页 500。
                 try:
-                    if key in SETTINGS_EXPORT_KEYS:
-                        cleaned = _sanitize_setting(key, value)
-                    else:
-                        cleaned = str(value)[:4000]
+                    cleaned = _sanitize_setting(key, value)
                 except (ValueError, HTTPException):
                     continue
                 conn.execute(
@@ -1252,6 +1288,8 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
         "comments": restored_comments if "restored_comments" in locals() else 0,
         "blocks": len(blocks),
         "settings": restored_keys,
+        "settings_skipped": len(skipped_settings),
+        "settings_skipped_keys": skipped_settings[:20],
         "friends": restored_friends,
         "albums": restored_albums,
         "album": restored_album,
