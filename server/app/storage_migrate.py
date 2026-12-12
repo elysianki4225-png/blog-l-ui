@@ -410,16 +410,43 @@ async def _export_entries():
     """产出 (tar_name, size, mtime, chunk_iterator)。调用方负责写 header/padding。"""
     with db.connect() as conn:
         posts = [dict(r) for r in conn.execute(
-            "SELECT id, title, slug, content_md, excerpt, status, view_count, created_at, updated_at, published_at FROM posts ORDER BY id"
+            "SELECT id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
+            "pinned_at, view_count, created_at, updated_at, published_at FROM posts ORDER BY id"
         ).fetchall()]
+        tag_map: dict = {}
+        for r in conn.execute("SELECT post_id, tag FROM post_tags ORDER BY tag").fetchall():
+            tag_map.setdefault(r["post_id"], []).append(r["tag"])
+        for post in posts:
+            post["tags"] = tag_map.get(post["id"], [])
         media_rows = [dict(r) for r in conn.execute("SELECT * FROM media ORDER BY id").fetchall()]
+    exported_at = security.iso_now()
     posts_bytes = json.dumps({
         "format": "myblog-export",
-        "version": "1.0.0",
-        "exported_at": security.iso_now(),
+        "version": "1.1.0",
+        "exported_at": exported_at,
         "posts": posts,
     }, ensure_ascii=False, indent=2).encode("utf-8")
     yield ("myblog-export/posts.json", len(posts_bytes), time.time(), _chunk_bytes(posts_bytes))
+
+    # 媒体迁移包也要能当「整站备份」用：backup.json 与后台「导出整站备份」
+    # 同一格式，可在新机器直接通过导入接口恢复标签、设置、评论等完整数据。
+    # 单独保留 posts.json / media-index.json 是为了兼容旧的迁移工具。
+    from . import admin_core
+    try:
+        backup_bytes = admin_core.build_backup_payload()
+    except Exception as e:
+        raise RuntimeError(f"生成整站备份失败，已中止导出：{e}") from e
+    yield ("myblog-export/backup.json", len(backup_bytes), time.time(), _chunk_bytes(backup_bytes))
+
+    manifest = {
+        "format": "myblog-export",
+        "version": "1.1.0",
+        "exported_at": exported_at,
+        "files": ["posts.json", "backup.json", "media-index.json", "media/"],
+        "note": "backup.json 可直接用于后台「导入整站备份」；media/ 是媒体二进制，media-index.json 记录映射。",
+    }
+    manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    yield ("myblog-export/manifest.json", len(manifest_bytes), time.time(), _chunk_bytes(manifest_bytes))
 
     token, chat_id = _tg_binding()
     client = TelegramClient(token) if token else None

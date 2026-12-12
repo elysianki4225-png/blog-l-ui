@@ -559,7 +559,7 @@ async def upload_media(request: Request, file: UploadFile = File(...)):
 @router.delete("/media/{media_id}")
 async def delete_media(media_id: int, request: Request):
     common.require_cap(request, "content")
-    row = media_store.delete_media(media_id)
+    row = await media_store.delete_media(media_id)
     if row is None:
         raise HTTPException(status_code=404, detail="媒体不存在")
     return {"ok": True}

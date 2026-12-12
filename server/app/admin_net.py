@@ -157,7 +157,9 @@ async def xray_status(request: Request):
 
 @router.post("/xray/install")
 async def xray_install(payload: XrayInstallPayload, request: Request):
-    common.require_cap(request, "network")
+    # 安装会下载并运行外部二进制；不能只凭 network 能力交给副管理员，
+    # 必须以「账号管理」权限（实际只有 admin）兜底。
+    common.require_full_admin(request)
     if not payload.agree:
         raise HTTPException(status_code=400, detail="请先阅读并勾选免责声明：" + DISCLAIMER)
     url = (payload.url or "").strip()
@@ -176,7 +178,7 @@ async def xray_install(payload: XrayInstallPayload, request: Request):
 @router.post("/xray/update")
 async def xray_update(payload: XrayConfirmPayload, request: Request):
     """把已安装的 Xray 更新到官方最新版（沿用设置里的下载地址）。"""
-    common.require_cap(request, "network")
+    common.require_full_admin(request)
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="更新前请确认：会短暂停止代理，下载完成后自动恢复")
     try:
@@ -218,7 +220,7 @@ async def xray_restart(request: Request):
 
 @router.post("/xray/uninstall")
 async def xray_uninstall(payload: XrayConfirmPayload, request: Request):
-    common.require_cap(request, "network")
+    common.require_full_admin(request)
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="卸载前请确认：会停止代理并删除 data/xray/ 下的程序与配置")
     # 先把 Telegram 指向本机 Xray 的代理清掉，避免卸载后连不上 TG。
