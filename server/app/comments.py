@@ -267,13 +267,16 @@ async def create_comment(
                 raise HTTPException(status_code=500, detail="图片保存失败，请重试")
             stored.append(mid)
         now = security.iso_now()
+        # 默认脱敏；后台关闭「访客 IP 脱敏」后，新留言按完整 IP 保存，便于
+        # 管理员处理垃圾留言。历史留言已经保存的是脱敏值，无法反向还原。
+        mask_enabled = (common.get_setting("ip_mask_enabled", "1") or "1").strip() != "0"
         with db.connect() as conn:
             cur = conn.execute(
-                "INSERT INTO comments(name, email, content, images, reply, visible, ip_mask, ua, created_at) "
-                "VALUES (?, ?, ?, ?, '', 1, ?, ?, ?)",
+                "INSERT INTO comments(name, email, content, images, reply, visible, ip_mask, ip_raw, ua, created_at) "
+                "VALUES (?, ?, ?, ?, '', 1, ?, ?, ?, ?)",
                 (
                     clean_name, clean_email, clean_content, json.dumps(stored, ensure_ascii=False),
-                    security.mask_ip(ip), common.ua_of(request), now,
+                    security.mask_ip(ip), "" if mask_enabled else ip[:64], common.ua_of(request), now,
                 ),
             )
             comment_id = cur.lastrowid
@@ -295,7 +298,9 @@ class CommentBulkPayload(BaseModel):
     action: str = Field(default="delete", max_length=16)
 
 
-def _row_to_admin(row, valid: set[int]) -> dict:
+def _row_to_admin(row, valid: set[int], mask_enabled: bool = True) -> dict:
+    masked = row["ip_mask"] or ""
+    raw = row["ip_raw"] if "ip_raw" in row.keys() else ""
     return {
         "id": int(row["id"]),
         "name": row["name"] or "",
@@ -304,7 +309,8 @@ def _row_to_admin(row, valid: set[int]) -> dict:
         "images": [mid for mid in _safe_images(row["images"]) if mid in valid],
         "reply": row["reply"] or "",
         "visible": bool(row["visible"]),
-        "ip_mask": row["ip_mask"] or "",
+        "ip_mask": masked,
+        "ip_display": masked if mask_enabled else (raw or masked),
         "ua": row["ua"] or "",
         "created_at": row["created_at"],
         "replied_at": row["replied_at"],
@@ -332,6 +338,7 @@ async def admin_list_comments(
     elif status == "hidden":
         where.append("visible = 0")
     clause = (" WHERE " + " AND ".join(where)) if where else ""
+    mask_enabled = (common.get_setting("ip_mask_enabled", "1") or "1").strip() != "0"
     with db.connect() as conn:
         total = int(conn.execute(f"SELECT COUNT(*) FROM comments{clause}", tuple(params)).fetchone()[0])
         rows = conn.execute(
@@ -342,7 +349,7 @@ async def admin_list_comments(
         for row in rows:
             all_ids.extend(_safe_images(row["images"]))
         valid = _valid_image_ids(conn, all_ids)
-        items = [_row_to_admin(row, valid) for row in rows]
+        items = [_row_to_admin(row, valid, mask_enabled) for row in rows]
     return {
         "items": items,
         "total": total,

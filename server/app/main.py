@@ -353,18 +353,32 @@ class VisitGuardMiddleware:
                 except Exception:
                     pass
                 conn.commit()
-            # 3) 高危且开关开启 → 自动封禁（本机 / 内网永远不自动封）
-            if (not is_self and malicious and score >= 6
-                    and common.get_setting("auto_block", "0") == "1"):
-                cidr = f"{ip}/{'32' if '.' in ip else '128'}"
-                with db.connect() as conn:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO ip_blocks(cidr, reason, created_at, created_by) "
-                        "VALUES (?, ?, ?, 'auto')",
-                        (cidr, f"自动封禁（评分 {score}：{'; '.join(reasons)}）"[:200], now),
-                    )
-                    conn.commit()
-                security.invalidate_blocklist()
+            # 3) 智能自动封禁：按 IP 维度聚合最近 15 分钟的访问，而不是单请求评分。
+            #    进程内先数请求（便宜），达到最少请求数才查库；同一 IP 最多 5 秒判一次。
+            #    开关默认关闭；本机 / 内网永远不参与。
+            if not is_self and security.auto_block_due(ip):
+                if common.get_setting("auto_block", "0") == "1":
+                    verdict = security.assess_ip(ip)
+                    # 可疑 IP 顺手补查机房 / 代理画像；本次判定先用已有缓存，
+                    # 下一次判定就能把机房特征算进去。脚本探测 / 大量 4xx 不一定
+                    # 达到单请求的 malicious 阈值，所以这里用聚合信号触发。
+                    if (malicious or verdict.get("sensitive") or verdict.get("script")
+                            or verdict.get("errors", 0) >= 3):
+                        try:
+                            geo.request_profile(ip)
+                        except Exception:
+                            pass
+                    if verdict.get("block"):
+                        cidr = security.normalize_ip_or_cidr(ip)
+                        if cidr:
+                            with db.connect() as conn:
+                                conn.execute(
+                                    "INSERT OR IGNORE INTO ip_blocks(cidr, reason, created_at, created_by) "
+                                    "VALUES (?, ?, ?, 'auto')",
+                                    (cidr, security.auto_block_reason(verdict), now),
+                                )
+                                conn.commit()
+                            security.invalidate_blocklist()
         except Exception:
             pass  # 日志失败绝不影响博客可用性
 

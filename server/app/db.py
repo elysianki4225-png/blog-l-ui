@@ -137,10 +137,18 @@ CREATE TABLE IF NOT EXISTS visit_log (
 CREATE INDEX IF NOT EXISTS idx_visit_ts ON visit_log(ts);
 CREATE INDEX IF NOT EXISTS idx_visit_mal ON visit_log(malicious, ts);
 CREATE INDEX IF NOT EXISTS idx_visit_day ON visit_log(day);
+-- 智能封禁按 IP + 时间窗口查询访客日志；没有这个索引时每个动态请求都可能全表扫。
+CREATE INDEX IF NOT EXISTS idx_visit_ip_ts ON visit_log(ip_raw, ts);
 CREATE TABLE IF NOT EXISTS visit_geo (
   ip_raw TEXT PRIMARY KEY,
   country_code TEXT NOT NULL DEFAULT '??',
-  resolved_at TEXT NOT NULL
+  is_hosting INTEGER,
+  is_proxy INTEGER,
+  is_mobile INTEGER,
+  asn TEXT NOT NULL DEFAULT '',
+  org TEXT NOT NULL DEFAULT '',
+  resolved_at TEXT NOT NULL,
+  details_at TEXT
 );
 CREATE TABLE IF NOT EXISTS geo_daily (
   day TEXT NOT NULL,
@@ -229,6 +237,7 @@ CREATE TABLE IF NOT EXISTS comments (
   reply TEXT NOT NULL DEFAULT '',
   visible INTEGER NOT NULL DEFAULT 1,
   ip_mask TEXT NOT NULL DEFAULT '',
+  ip_raw TEXT NOT NULL DEFAULT '',
   ua TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   replied_at TEXT
@@ -270,6 +279,34 @@ def _migrate_media_kind(conn) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_kind_id ON media(kind, id DESC)")
     # 媒体库按 purpose='library' 过滤；留言图片再多也不用扫整张 media 表。
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_purpose_id ON media(purpose, id DESC)")
+
+
+def _migrate_comment_ip_raw(conn) -> None:
+    """老库升级：留言额外保存“关闭脱敏时”的完整 IP，开关重新打开后仍能隐藏。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(comments)").fetchall()}
+    if cols and "ip_raw" not in cols:
+        conn.execute("ALTER TABLE comments ADD COLUMN ip_raw TEXT NOT NULL DEFAULT ''")
+
+
+def _migrate_visit_geo_profile(conn) -> None:
+    """老库升级：visit_geo 增加机房 / 代理 / 移动网络画像列。
+
+    这些列只用于「智能自动封禁」判断，可为 NULL（未知）；老库里的 IP 第一次
+    被判定为可疑时再补查，不要求全量重查。
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(visit_geo)").fetchall()}
+    if not cols:
+        return
+    for name, ddl in (
+        ("is_hosting", "ALTER TABLE visit_geo ADD COLUMN is_hosting INTEGER"),
+        ("is_proxy", "ALTER TABLE visit_geo ADD COLUMN is_proxy INTEGER"),
+        ("is_mobile", "ALTER TABLE visit_geo ADD COLUMN is_mobile INTEGER"),
+        ("asn", "ALTER TABLE visit_geo ADD COLUMN asn TEXT NOT NULL DEFAULT ''"),
+        ("org", "ALTER TABLE visit_geo ADD COLUMN org TEXT NOT NULL DEFAULT ''"),
+        ("details_at", "ALTER TABLE visit_geo ADD COLUMN details_at TEXT"),
+    ):
+        if name not in cols:
+            conn.execute(ddl)
 
 
 def _migrate_post_custom(conn) -> None:
@@ -478,6 +515,8 @@ def init_db() -> None:
         _migrate_media_kind(conn)
         _migrate_admin_roles(conn)
         _migrate_media_message_ids(conn)
+        _migrate_comment_ip_raw(conn)
+        _migrate_visit_geo_profile(conn)
         _migrate_post_custom(conn)
         fts_existed = bool(conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='posts_fts'"

@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .config import get_secret_key
+from .limits import ExpiringSet, SlidingWindow
 
 PBKDF2_ITER = 210_000
 _ALGO = "pbkdf2_sha256"
@@ -74,7 +75,11 @@ def today_str() -> str:
 
 # ---------- IP 脱敏 ----------
 def mask_ip(ip: str) -> str:
-    """管理员不可见完整 IP：IPv4 仅显示前两段，IPv6 仅显示前两段hextet。"""
+    """默认展示值：IPv4 仅显示前两段，IPv6 仅显示前两段 hextet。
+
+    后台「访客 IP 脱敏」关闭时，展示层直接使用 ip_raw，不修改这里；
+    visit_log.ip_mask 始终保存脱敏值，便于随时重新隐藏。
+    """
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
@@ -438,6 +443,164 @@ def score_request(path: str, status: int, ua: str) -> tuple[int, list[str]]:
         score += 1
         reasons.append("空 UA")
     return score, reasons
+
+
+# ---------- 智能自动封禁：按 IP 聚合，而不是看单次请求 ----------
+# 旧逻辑「单请求评分 >= 6 就封」很容易被一个扫描请求触发，也挡不住慢速
+# 目录扫描。这里把最近 15 分钟的日志聚合成几个可解释的信号：
+#   * 高频访问（窗口内请求数）
+#   * 敏感路径 / 脚本后缀命中次数
+#   * 路径分散度（目录扫描通常比正常阅读更分散）
+#   * 扫描器 UA、空 UA、4xx 比例
+#   * 机房 / 代理 / 移动网络画像（来自 geo 缓存；没有画像时不影响判定）
+# 只有总分和最少请求数同时达标才封，避免「一个 404 就封」和「正常读者
+# 短时间刷新几页就被封」。
+AUTO_BLOCK_WINDOW_MINUTES = 15
+_AUTO_EVAL_MIN_REQUESTS = 6
+_AUTO_TRAFFIC = SlidingWindow(window=AUTO_BLOCK_WINDOW_MINUTES * 60,
+                              max_keys=2048, max_events=256)
+_AUTO_EVAL_SEEN = ExpiringSet(ttl=5.0, max_keys=4096)
+
+
+def auto_block_due(ip: str) -> bool:
+    """这个 IP 是否值得做一次聚合判定。
+
+    进程内先数请求，只有达到最少请求数才查库；同一 IP 最多 5 秒查一次，
+    被高频扫描时也不会每个请求都做一次 SQL 聚合。
+    """
+    if _AUTO_TRAFFIC.hit(ip) < _AUTO_EVAL_MIN_REQUESTS:
+        return False
+    if _AUTO_EVAL_SEEN.seen(ip):
+        return False
+    _AUTO_EVAL_SEEN.add(ip)
+    return True
+
+
+def assess_ip(ip: str, window_minutes: int = AUTO_BLOCK_WINDOW_MINUTES) -> dict:
+    """聚合最近窗口内的访客日志，返回是否应自动封禁及可解释的分数。"""
+    from . import db
+
+    cutoff = iso_in(minutes=-max(1, int(window_minutes)))
+    with db.connect() as conn:
+        total = int(conn.execute(
+            "SELECT COUNT(*) AS c FROM visit_log WHERE ip_raw = ? AND ts >= ?",
+            (ip, cutoff)).fetchone()["c"] or 0)
+        rows = conn.execute(
+            "SELECT path, ua, score, malicious, reasons FROM visit_log "
+            "WHERE ip_raw = ? AND ts >= ? ORDER BY id DESC LIMIT 500",
+            (ip, cutoff)).fetchall()
+        profile = conn.execute(
+            "SELECT is_hosting, is_proxy, is_mobile FROM visit_geo WHERE ip_raw = ?",
+            (ip,)).fetchone()
+    if total <= 0 or not rows:
+        return {"block": False, "risk": 0, "requests": total, "sensitive": 0,
+                "script": 0, "malicious": 0, "scanner": False, "hosting": False,
+                "proxy": False, "mobile": False, "errors": 0,
+                "window_minutes": window_minutes}
+
+    sensitive = script = malicious = errors = empty_ua = 0
+    scanner = False
+    unique_paths: set[str] = set()
+    for row in rows:
+        path = str(row["path"] or "").lower()
+        reasons = str(row["reasons"] or "")
+        ua = str(row["ua"] or "").lower()
+        unique_paths.add(path)
+        if any(sig in path for sig in _SUSPICIOUS_PATHS):
+            sensitive += 1
+        if path.endswith((".php", ".asp", ".aspx", ".jsp", ".cgi")):
+            script += 1
+        if int(row["malicious"] or 0):
+            malicious += 1
+        if "不存在的路径" in reasons or "异常状态" in reasons:
+            errors += 1
+        if not ua.strip():
+            empty_ua += 1
+        if "扫描器 UA" in reasons or any(sign in ua for sign in SCANNER_UA_SIGNS):
+            scanner = True
+
+    hosting = bool(profile and profile["is_hosting"] == 1)
+    proxy = bool(profile and profile["is_proxy"] == 1)
+    mobile = bool(profile and profile["is_mobile"] == 1)
+
+    risk = 0
+    if total >= 200:
+        risk += 6
+    elif total >= 80:
+        risk += 4
+    elif total >= 30:
+        risk += 2
+    elif total >= 12:
+        risk += 1
+    if sensitive >= 10:
+        risk += 6
+    elif sensitive >= 3:
+        risk += 4
+    elif sensitive >= 1:
+        risk += 2
+    if script >= 10:
+        risk += 3
+    elif script >= 3:
+        risk += 2
+    elif script >= 1:
+        risk += 1
+    if len(unique_paths) >= 40:
+        risk += 3
+    elif len(unique_paths) >= 15:
+        risk += 1
+    if scanner:
+        risk += 4
+    if malicious >= 10:
+        risk += 4
+    elif malicious >= 3:
+        risk += 2
+    if empty_ua >= 5 and empty_ua * 2 >= total:
+        risk += 2
+    if errors >= 10 and errors * 10 >= total * 6:
+        risk += 2
+    if hosting:
+        risk += 3
+    if proxy:
+        risk += 2
+    if mobile and not hosting:
+        risk -= 1
+    risk = max(0, risk)
+
+    # 至少要有一种「攻击性」信号，不能仅因为机房 IP 访问多就封禁。
+    aggressive = bool(sensitive or script or scanner or malicious >= 3 or errors >= 3)
+    # 扫描器 UA + 连续敏感路径是极高置信度组合：等不到 12 次也应封，
+    # 否则快速打完 6~11 个请求就停的扫描器会从窗口里溜掉。
+    high_confidence = ((scanner and sensitive >= 3 and total >= 3)
+                       or (sensitive >= 6 and total >= 6)
+                       or (script >= 6 and errors >= 3 and total >= 6))
+    block = high_confidence or (total >= 12 and risk >= 10 and aggressive)
+    return {
+        "block": block, "risk": risk, "requests": total, "sensitive": sensitive,
+        "script": script, "malicious": malicious, "scanner": scanner,
+        "hosting": hosting, "proxy": proxy, "mobile": mobile, "errors": errors,
+        "window_minutes": max(1, int(window_minutes)),
+    }
+
+
+def auto_block_reason(verdict: dict) -> str:
+    """把判定结果写成后台可见、可解释的封禁原因（不超过 200 字）。"""
+    parts = [f"{verdict['window_minutes']} 分钟 {verdict['requests']} 次请求"]
+    if verdict["sensitive"]:
+        parts.append(f"敏感路径 {verdict['sensitive']} 次")
+    if verdict["script"]:
+        parts.append(f"脚本后缀 {verdict['script']} 次")
+    if verdict["scanner"]:
+        parts.append("扫描器 UA")
+    if verdict["malicious"]:
+        parts.append(f"风险请求 {verdict['malicious']} 次")
+    if verdict.get("errors", 0) >= 3:
+        parts.append(f"4xx {verdict['errors']} 次")
+    if verdict["hosting"]:
+        parts.append("机房/云 IP")
+    if verdict["proxy"]:
+        parts.append("代理特征")
+    parts.append(f"风险分 {verdict['risk']}")
+    return ("智能封禁（" + "；".join(parts) + "）")[:200]
 
 # ---------- 客户端画像：扫描器 / 链接预览 / 普通浏览器 ----------
 # 高精度规则：只有明确自报家门的扫描器才会命中，正常浏览器不会误伤。

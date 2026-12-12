@@ -696,3 +696,86 @@ AUDIT.md
 README.md
 server/app/main.py
 ```
+
+---
+
+## 十一、IP 脱敏开关与智能自动封禁
+
+本轮把「后台永远只看脱敏 IP」和「单请求评分 ≥ 6 就自动封禁」两处硬编码改成可配置、可解释的运行时行为。两项功能都默认保持保守：脱敏默认开启，智能自动封禁默认关闭。
+
+### 11.1 IP 脱敏可关闭
+
+- 新增设置 `ip_mask_enabled`（默认 `1`）。后台「存储、隐私与自动封禁」卡片提供开关，和原有的自动备份 / 自动封禁一起保存。
+- `visit_log.ip_mask` 仍然**始终**保存脱敏值；关闭脱敏只在后台读取接口时返回完整 IP：
+  - `/api/admin/visits` 增加 `ip_display` 与顶层 `ip_masked`，`ip_mask` 保持脱敏值以兼容旧客户端；
+  - 后台访客表按开关显示「IP（脱敏）」或「IP（完整）」，并切换顶部提示 chip；
+  - 封禁 API 仍只按 `visit_log.id` / `ip_raw` 查找，不受展示层影响。
+- 留言新增 `comments.ip_raw` 列：关闭脱敏时新留言同时保存完整 IP，后台按当前开关决定显示完整 / 脱敏；重新开启脱敏后仍能隐藏。历史留言（本轮之前）只保存了脱敏值，无法还原，属于不可逆的既有数据。
+- 设置导出 / 整站备份白名单、开关清洗集合、`SettingsPayload`、GET / PUT 全部同步；整站备份在键为空时写入显式默认 `1`，避免恢复默认备份后把脱敏静默关掉。
+
+### 11.2 智能自动封禁
+
+旧逻辑：`malicious and score >= 6` 的单请求启发式，容易被一个扫描请求触发，也挡不住低频慢速目录扫描。
+
+新逻辑（`security.assess_ip`）：
+
+1. 每个通过 `VisitGuardMiddleware` 记录的非静态请求先进入进程内滑动窗口；
+2. 同一 IP 至少 6 次请求后才做第一次库内聚合，之后最多 5 秒评估一次，避免被高频请求拖成每个请求一条 SQL；
+3. 聚合最近 15 分钟的 `visit_log`，按以下信号累计风险分：
+   - 请求数（12 / 30 / 80 / 200 次分别加分）；
+   - 敏感路径命中（`/.env`、`/.git`、`/wp-login` 等）与脚本后缀探测；
+   - 路径分散度；
+   - 扫描器 UA、空 UA 比例；
+   - 风险请求数、404 / 4xx 比例；
+   - `visit_geo` 中的机房 / 代理 / 移动网络画像：机房 +3、代理 +2，移动网络且非机房 -1。
+4. 常规条件是「窗口内至少 12 次请求、风险分 ≥ 10、且至少有一种明确攻击性信号（敏感路径 / 脚本探测 / 扫描器 UA / 多个风险请求 / 多个 4xx）」；另外「扫描器 UA + 至少 3 次敏感路径」「至少 6 次敏感路径」或「至少 6 次脚本后缀 + 至少 3 次 4xx」是极高置信度组合，达到对应次数即可封禁，避免快速打完 6~11 个请求就停的扫描器溜掉。正常读者短时间刷新、搜索引擎正常抓取、仅有高频但没有攻击信号的访问不会封禁。
+5. 封禁原因写入 `ip_blocks.reason`，包含窗口请求数、敏感路径次数、扫描器 / 机房 / 代理信号和风险分，后台可直接看到「为什么封」。仍然只封 `/32` 或 `/128`，不自动扩大到网段；本机 / 内网永远不参与。
+
+机房 / 家宽画像来自 `geo` 模块：`visit_geo` 新增 `is_hosting`、`is_proxy`、`is_mobile`、`asn`、`org`、`details_at`。优先用 ipapi.co 的国家 / ASN / org 关键词近似判断；失败时回退 ip-api.com 的 `hosting` / `proxy` / `mobile` 布尔字段。可疑 IP 会进入单线程、有上限的补查队列，不阻塞响应；`geo_lookup=0` 时完全不查外网，智能封禁只使用本地日志信号。
+
+### 11.3 默认值与兼容性
+
+- `ip_mask_enabled` 默认 `1`：升级后行为与旧版一致，后台仍显示脱敏 IP。
+- `auto_block` 默认仍是 `0`：不打开开关就不会自动封禁；打开后从旧单请求逻辑切换为智能评估。
+- `visit_log` 增加 `(ip_raw, ts)` 索引；老库启动时自动补 `visit_geo` / `comments` 列，不需要手工迁移。
+- 新增 `ip_mask_enabled` 到设置导出、整站备份、开关清洗与设置页；旧备份没有该键时按「脱敏开启」处理。
+
+### 11.4 已知限制 / 可接受风险
+
+- 机房 / 家宽判断是**启发式**：ipapi.co 没有布尔 `hosting` 字段时依赖 ASN / org 关键词，可能把少数云厂商的转售 IP 判成家宽，或把企业专线判成机房；它只作为辅助加分，不是封禁的唯一依据。`geo_lookup=0` 时该信号缺失，不影响其他信号工作。
+- 自动封禁是 IP 级别，不处理 NAT / 共享出口；同一出口后的其他访客可能被一起封禁。这是避免慢速扫描的必要取舍，管理员仍可在「IP 封禁管理」里立即解封。
+- 关闭脱敏后，完整 IP 会出现在后台页面和留言数据中；这是管理员主动选择的行为，管理后台仍受登录、权限点和同源校验保护。历史留言无法还原完整 IP。
+- 关闭脱敏时新留言的完整 IP 会随留言长期保存（不适用访客日志的 48 小时保留期），直到留言被删除；介意长期保存可保持默认脱敏。
+- 整站备份仍只导出 `comments.ip_mask`，不额外导出 `comments.ip_raw`；恢复后留言按脱敏值显示，避免备份文件成为完整 IP 的泄露渠道。
+- 进程内滑动窗口在服务重启后清空；重启后的前 6 次请求不会触发聚合评估，但下一次达到条件后仍会读取数据库里的最近 15 分钟日志，不会丢失证据。
+
+### 11.5 验证
+
+- `python3 -m compileall -q server/app` 通过。
+- `server/static` 下全部 JS `node --check` 通过。
+- 临时空库 + 老库迁移：`visit_geo` / `comments` 新列自动补齐，`idx_visit_ip_ts` 存在。
+- 直接调用 `security.assess_ip`：
+  - 100 次正常文章访问 → `block=False`；
+  - 12 次敏感路径 + 扫描器 UA + 机房画像 → `block=True`，原因包含敏感路径 / 扫描器 / 机房；
+  - 单次敏感路径 → `block=False`。
+- 直接调用 `admin_sec.list_visits`：脱敏开启时 `ip_display` 为 `198.51.*.*`，关闭后为完整 `198.51.100.12`，`ip_mask` 字段始终脱敏。
+- 直接调用 `admin_core.get_settings` / `put_settings`：`ip_mask_enabled` 默认 `True`，PUT 后落库为 `"0"` / `"1"`。
+- 直接调用 `comments.admin_list_comments`：关闭脱敏时显示 `comments.ip_raw`，重新开启后显示 `ip_mask`。
+- `VisitGuardMiddleware` 模拟 6 次 `/.env` 扫描请求（扫描器 UA）：生成 `created_by='auto'`、CIDR 为 `/32` 的智能封禁记录；100 次正常文章访问不封禁。
+- `git diff --check` 通过。
+
+### 11.6 本轮修改文件
+
+```text
+AUDIT.md
+README.md
+server/app/admin_core.py
+server/app/admin_sec.py
+server/app/comments.py
+server/app/db.py
+server/app/geo.py
+server/app/main.py
+server/app/security.py
+server/static/admin/admin.js
+server/static/admin/index.html
+```

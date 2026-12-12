@@ -2869,7 +2869,7 @@ if (albumDrop) {
 }
 
 /* ---------- 访问与 IP ---------- */
-const visitsState = { page: 1, malicious: 0, pages: 1, req: 0 };
+const visitsState = { page: 1, malicious: 0, pages: 1, req: 0, ipMasked: true };
 let geoLoaded = false;
 $$('.tab[data-ip-tab]').forEach(tab => tab.addEventListener('click', () => {
   $$('.tab[data-ip-tab]').forEach(t => t.classList.toggle('active', t === tab));
@@ -2888,19 +2888,30 @@ async function loadVisits(page) {
     const d = await api(`/api/admin/visits?malicious=${visitsState.malicious}&page=${visitsState.page}&per_page=50`);
     if (seq !== visitsState.req) return;
     visitsState.pages = d.pages;
+    const maskOn = d.ip_masked !== false;
+    visitsState.ipMasked = maskOn;
     const tbody = $('#visitsTbody');
+    if ($('#visitsMaskChip')) $('#visitsMaskChip').hidden = !maskOn;
+    if ($('#visitsFullChip')) $('#visitsFullChip').hidden = maskOn;
+    if ($('#visitsIpHeader')) $('#visitsIpHeader').textContent = maskOn ? 'IP（脱敏）' : 'IP（完整）';
     if (!d.items.length) {
       tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--md-on-surface-variant)">${visitsState.malicious ? '保留期内没有恶意请求记录' : '暂无访问记录'}</td></tr>`;
     } else {
-      tbody.innerHTML = d.items.map(v => `
+      tbody.innerHTML = d.items.map(v => {
+        const ipHint = [geoName(v.cc), v.is_hosting ? '机房/云 IP' : '', v.is_proxy ? '代理特征' : '', v.org || '']
+          .filter(Boolean).join(' · ');
+        const kind = v.is_hosting ? '<span class="chip outline" style="height:22px;font-size:10px;margin-left:4px">机房</span>'
+          : v.is_proxy ? '<span class="chip outline" style="height:22px;font-size:10px;margin-left:4px">代理</span>' : '';
+        return `
         <tr>
           <td class="mono">${esc(String(v.ts).replace('T', ' ').slice(5, 19))}</td>
-          <td class="mono">${esc(v.ip_mask)} <span class="ip-geo" title="${esc(geoName(v.cc))}">${geoFlag(v.cc)} ${esc((v.cc || '').toUpperCase())}</span></td>
+          <td class="mono">${esc(v.ip_display || v.ip_mask)}${kind} <span class="ip-geo" title="${esc(ipHint)}">${geoFlag(v.cc)} ${esc((v.cc || '').toUpperCase())}</span></td>
           <td><span class="chip outline" style="height:26px;font-size:11px">~${esc(v.ip_tag)}</span></td>
           <td class="mono reason-cell" title="${esc(v.path)}${v.reasons ? ' · ' + esc(v.reasons) : ''}">${esc(v.path)}</td>
           <td>${v.malicious ? `<span class="chip error">恶意 ${v.score}</span>` : `<span class="chip">正常 ${v.score}</span>`}</td>
           <td><button class="btn btn-outlined btn-sm" data-ban="${v.id}">${icon('ban', 'sm')}封禁</button></td>
-        </tr>`).join('');
+        </tr>`;
+      }).join('');
     }
     visitsRetentionHours = Number(d.retention_hours) || visitsRetentionHours;
     applyRetentionLabels(visitsRetentionHours);
@@ -2928,9 +2939,12 @@ $('#visitsTbody').addEventListener('click', async (e) => {
 });
 function banDialog() {
   return new Promise((resolve) => {
+    const ipHint = visitsState.ipMasked
+      ? '访客 IP 默认脱敏；封禁由服务器直接按日志内的原始地址执行。'
+      : '完整 IP 已显示在访客日志中；封禁由服务器按该地址执行。';
     const box = openDialog(`
       <h2>封禁该访客</h2>
-      <p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">管理员无法查看访客完整 IP，封禁由服务器直接按日志内的原始地址执行。</p>
+      <p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">${ipHint}</p>
       <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
         <label class="check"><input type="radio" name="banScope" value="ip" checked> 仅封禁该 IP（/32 · /128）</label>
         <label class="check"><input type="radio" name="banScope" value="subnet"> 封禁所在网段（IPv4 /24 · IPv6 /48，用于清理僵尸网段）</label>
@@ -3229,7 +3243,8 @@ function commentAdminItemHTML(c) {
   const email = c.email
     ? `<span class="comment-admin-email">${esc(c.email)}</span>`
     : '<span class="comment-admin-email">未留邮箱</span>';
-  const meta = [c.ip_mask ? `IP ${esc(c.ip_mask)}` : '', c.ua ? esc(String(c.ua).slice(0, 46)) : ''].filter(Boolean);
+  const shownIp = c.ip_display || c.ip_mask || '';
+  const meta = [shownIp ? `IP ${esc(shownIp)}` : '', c.ua ? esc(String(c.ua).slice(0, 46)) : ''].filter(Boolean);
   return `<article class="comment-admin-item${c.visible ? '' : ' is-hidden'}${selected ? ' selected' : ''}" data-comment-id="${c.id}">
     <label class="comment-admin-check"><input type="checkbox" data-comment-check="${c.id}" ${selected ? 'checked' : ''} aria-label="选择这条留言"></label>
     <div class="comment-admin-main">
@@ -3529,6 +3544,7 @@ async function loadSettings() {
     $('#tgToken').placeholder = s.telegram_configured ? '已保存（输入新 Token 可更换）' : '123456:ABC-DEF…';
     $('#proxyCacheMb').value = s.proxy_cache_mb;
     $('#autoBackupSwitch').checked = !!s.auto_backup;
+    if ($('#ipMaskSwitch')) $('#ipMaskSwitch').checked = s.ip_mask_enabled !== false;
     $('#autoBlockSwitch').checked = !!s.auto_block;
     const siteTitle = s.site_title || '我的博客';
     $('#siteTitle').value = siteTitle;
@@ -3816,6 +3832,7 @@ $('#generalSaveBtn').addEventListener('click', async () => {
       body: {
         proxy_cache_mb: Number($('#proxyCacheMb').value || 0),
         auto_backup: $('#autoBackupSwitch').checked,
+        ip_mask_enabled: $('#ipMaskSwitch') ? $('#ipMaskSwitch').checked : true,
         auto_block: $('#autoBlockSwitch').checked,
       },
     });
