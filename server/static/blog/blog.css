@@ -1656,24 +1656,6 @@ body.blog-body .ts-gate-retry:hover {
   animation: blog-view-in 260ms var(--ease) both;
 }
 
-.side-block {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px dashed color-mix(in srgb, var(--md-outline-variant) 62%, transparent);
-}
-.side-block-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-  color: var(--md-on-surface-variant);
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: .8px;
-}
-.side-block-head > span { display: inline-flex; align-items: center; gap: 6px; }
-.side-block-head .icon { width: 14px; height: 14px; }
 .friend-list { display: flex; flex-direction: column; gap: 6px; }
 .friend-item {
   display: flex;
@@ -1837,8 +1819,6 @@ body.blog-body .friends-empty { border-color: var(--paper-line); color: var(--pa
 body.album-lightbox-open { overflow: hidden; }
 
 /* 秋叶信笺：给新板块用同一套纸边与印章感，不做大圆角 */
-body.blog-body .side-block { border-top-color: var(--paper-line); }
-body.blog-body .side-block-head { color: var(--paper-faint); }
 body.blog-body .friend-item { border-radius: 2px; }
 body.blog-body .friend-avatar { border-color: var(--paper-line); border-radius: 2px; background: var(--paper-bg-warm); }
 body.blog-body .friend-info small { color: var(--paper-faint); }

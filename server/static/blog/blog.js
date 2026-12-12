@@ -328,7 +328,8 @@ function albumCard(item) {
   btn.className = 'album-item';
   btn.dataset.albumId = String(item.id);
   const img = document.createElement('img');
-  img.alt = item.caption || '相册照片';
+  // 说明文字由下方 .album-cap 提供；有 caption 时不再让 img.alt 重复一遍。
+  img.alt = item.caption ? '' : '相册照片';
   img.loading = 'lazy';
   img.decoding = 'async';
   img.width = 480;

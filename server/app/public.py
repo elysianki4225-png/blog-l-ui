@@ -481,7 +481,7 @@ async def public_stats():
         "announcement": get_announcement(),
         "friends": community.get_public_friends(),
         "albums": community.get_public_albums(),
-        "album": community.get_album_summary(),
+        "album": community.get_album_summary(preview=0),
     }
 
 
@@ -565,7 +565,7 @@ async def site_meta():
         "announcement": get_announcement(),
         "friends": community.get_public_friends(),
         "albums": community.get_public_albums(),
-        "album": community.get_album_summary(),
+        "album": community.get_album_summary(preview=0),
     }
 
 

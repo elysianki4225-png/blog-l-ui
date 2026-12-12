@@ -284,17 +284,21 @@ def _album_query(admin: bool, page: int, per_page: int, album_id: Optional[int] 
 
 
 def get_album_summary(preview: int = 6) -> dict:
+    preview = max(0, min(12, int(preview or 0)))
     with db.connect() as conn:
         total = conn.execute(
             "SELECT COUNT(*) FROM album_photos a JOIN media m ON m.id = a.media_id"
         ).fetchone()[0]
-        rows = conn.execute(
-            "SELECT a.id, a.album_id, a.media_id, a.caption, a.sort_order, a.created_at, "
-            "m.filename, m.size, m.storage "
-            "FROM album_photos a JOIN media m ON m.id = a.media_id "
-            "ORDER BY a.id DESC LIMIT ?",
-            (max(0, min(12, int(preview or 0))),),
-        ).fetchall()
+        # 前台侧栏已不再展示最近照片；preview=0 时只回计数，省掉一次照片查询。
+        rows = []
+        if preview:
+            rows = conn.execute(
+                "SELECT a.id, a.album_id, a.media_id, a.caption, a.sort_order, a.created_at, "
+                "m.filename, m.size, m.storage "
+                "FROM album_photos a JOIN media m ON m.id = a.media_id "
+                "ORDER BY a.id DESC LIMIT ?",
+                (preview,),
+            ).fetchall()
     return {"count": int(total), "preview": [_album_item(r) for r in rows]}
 
 
