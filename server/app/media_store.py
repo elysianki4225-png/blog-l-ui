@@ -18,6 +18,7 @@ from fastapi import HTTPException, UploadFile
 from . import common, db, security, thumbs
 from . import parts as parts_mod
 from .config import LOCAL_MEDIA_DIR, PROXY_CACHE_DIR, safe_local_media_path
+from .image_types import is_display_image_mime
 from .telegram import MAX_BOT_DOWNLOAD, TelegramClient, TelegramError, upload_to_storage
 
 MEDIA_KINDS = {"library", "album"}
@@ -41,7 +42,7 @@ def _purpose(value: str) -> str:
 
 
 def _is_album_image(mime: str) -> bool:
-    return bool(mime and mime.lower().startswith("image/") and "svg" not in mime.lower())
+    return is_display_image_mime(mime)
 
 
 async def store_upload(file: UploadFile, kind: str = "library", image_only: bool = False,
@@ -85,8 +86,14 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
         mime = (file.content_type or "").strip()
         if not mime or mime == "application/octet-stream":
             mime = mimetypes.guess_type(filename)[0] or mime or "application/octet-stream"
+        # 统一成小写、去掉 charset 等参数：SQLite 的 IN 白名单和 <img> 都按
+        # 规范 MIME 判断，IMAGE/PNG 这种写法会导致图片被当成普通文件。
+        mime = (mime.split(";", 1)[0].strip().lower() or "application/octet-stream")
         if image_only and not _is_album_image(mime):
-            raise HTTPException(status_code=400, detail="只支持 PNG / JPG / WebP / GIF / AVIF 图片（SVG 不支持）")
+            raise HTTPException(
+                status_code=400,
+                detail="只支持浏览器能直接显示的图片：PNG / JPG / WebP / GIF / AVIF / BMP / ICO（SVG、TIFF、HEIC 不支持）",
+            )
         s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
         tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
         pref = (common.get_setting("media_storage", "auto").strip().lower() or "auto")

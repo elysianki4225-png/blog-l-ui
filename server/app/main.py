@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, comments, common, community, cors, db, geo, public, security, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
+from .image_types import is_display_image_mime
 from .limits import ExpiringSet
 
 APP_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -797,12 +798,15 @@ def create_app() -> FastAPI:
         custom = (common.get_setting("favicon_url", "") or "").strip()
         target = ""
         if re.fullmatch(r"/media/\d+", custom):
+            media_id = common.safe_row_id(custom.rsplit("/", 1)[1])
             with db.connect() as conn:
-                exists = conn.execute(
-                    "SELECT 1 FROM media WHERE id = ?",
-                    (int(custom.rsplit("/", 1)[1]),),
-                ).fetchone()
-            if exists:
+                row = conn.execute(
+                    "SELECT mime FROM media WHERE id = ?",
+                    (media_id,),
+                ).fetchone() if media_id else None
+            # 旧设置里可能存着 SVG / TIFF：/media 会按附件下载，重定向过去
+            # 只会让标签页图标变成裂图；这种情况退回内置图标。
+            if row is not None and is_display_image_mime(row["mime"]):
                 target = custom
         elif custom.startswith("/static/") or custom.startswith("http://") or custom.startswith("https://"):
             target = custom

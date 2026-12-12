@@ -574,13 +574,22 @@ def public_url(cfg: SiteConfig, key: str = "blog", host: str = "") -> str:
 
 
 # ---------- Caddyfile ----------
-SEC_HEADERS = (
-    '\theader {\n'
-    '\t\tX-Content-Type-Options "nosniff"\n'
-    '\t\tReferrer-Policy "strict-origin-when-cross-origin"\n'
-    '\t\t-Server\n'
-    '\t}\n'
-)
+def _sec_headers(x_frame_options: str, referrer_policy: str) -> str:
+    # 和 install.sh 的首装 Caddyfile 保持同一组头：博客允许同源嵌套，
+    # 管理后台禁止任何嵌套。之前这里漏了 X-Frame-Options，后台「应用」
+    # 过站点配置后博客就失去了点击劫持防护。
+    return (
+        '\theader {\n'
+        '\t\tX-Content-Type-Options "nosniff"\n'
+        f'\t\tX-Frame-Options "{x_frame_options}"\n'
+        f'\t\tReferrer-Policy "{referrer_policy}"\n'
+        '\t\t-Server\n'
+        '\t}\n'
+    )
+
+
+SEC_HEADERS = _sec_headers("SAMEORIGIN", "strict-origin-when-cross-origin")
+SEC_HEADERS_ADMIN = _sec_headers("DENY", "no-referrer")
 
 ACME_ISSUERS = (
     "\ttls {\n"
@@ -604,7 +613,7 @@ def build_caddyfile(cfg: SiteConfig) -> str:
     # Caddy 在 127.0.0.1 反代，XFF 末段是 CF 边缘时再看 CF-Connecting-IP。
     lines: list[str] = ["# 我的博客 —— 由后台「站点与访问」生成（root 助手应用）", "{", "\tadmin localhost:2019"]
 
-    def site_block(domain: DomainConfig) -> str:
+    def site_block(key: str, domain: DomainConfig) -> str:
         if domain.tls_mode == "off":
             addr = f"http://{domain.host}" + (f":{domain.http_port}" if domain.http_port != 80 else "")
         else:
@@ -620,16 +629,23 @@ def build_caddyfile(cfg: SiteConfig) -> str:
         out.append(f"\treverse_proxy {app}")
         if domain.tls_mode != "off":
             out.append('\theader Strict-Transport-Security "max-age=31536000"')
-        out.append(SEC_HEADERS.rstrip())
+        out.append((SEC_HEADERS if key == "blog" else SEC_HEADERS_ADMIN).rstrip())
         out.append("}")
         return "\n".join(out)
 
     if cfg.le_email:
         lines.append(f"\temail {cfg.le_email}")
     lines.append("}")
-    for _key, _label, domain in domains:
+    for key, _label, domain in domains:
+        # 域名还没填时不要生成 "https:// {" 这种空 host 块：Caddy 会直接
+        # 判定配置无效，预览里也会出现两个一模一样的块。
+        if not domain.host:
+            continue
         lines.append("")
-        lines.append(site_block(domain))
+        lines.append(site_block(key, domain))
+    if not any(domain.host for _key, _label, domain in domains):
+        lines.append("")
+        lines.append("# 请先填写博客域名和后台域名，再点击「应用」")
     lines.append("")
     return "\n".join(lines)
 

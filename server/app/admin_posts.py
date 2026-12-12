@@ -10,6 +10,7 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from . import ads, common, db, media_store, security
+from .image_types import DISPLAY_IMAGE_MIMES_SQL
 from .telegram import TelegramClient
 
 router = APIRouter()
@@ -98,6 +99,10 @@ def _clean_cover(media_id):
     """封面必须是媒体库里的图片；传 None 表示不设封面。"""
     if not media_id:
         return None
+    # Pydantic 的 int 没有上限；直接绑给 SQLite 会 OverflowError 变成 500。
+    media_id = common.safe_row_id(media_id)
+    if not media_id:
+        raise HTTPException(status_code=400, detail="封面图片不存在（可能已被删除），请重新选择")
     with db.connect() as conn:
         row = conn.execute(
             "SELECT id, mime FROM media WHERE id = ?", (media_id,)
@@ -105,7 +110,7 @@ def _clean_cover(media_id):
     if row is None:
         raise HTTPException(status_code=400, detail="封面图片不存在（可能已被删除），请重新选择")
     if not ads.image_mime_ok(row["mime"]):
-        raise HTTPException(status_code=400, detail="封面必须是可显示的图片（SVG 不能作为封面）")
+        raise HTTPException(status_code=400, detail="封面必须是浏览器能显示的图片（PNG / JPG / WebP / GIF / AVIF / BMP / ICO）")
     return media_id
 
 
@@ -513,9 +518,9 @@ async def list_media(request: Request, page: int = 1, per_page: int = 30,
         where.append("filename LIKE ? ESCAPE '\\'")
         params.append(f"%{escaped}%")
     if images:
-        where.append("mime LIKE 'image/%'")
-        # SVG 会被 /media/ 当成附件下载，<img> 显示不了，选择器里直接不展示
-        where.append("mime NOT LIKE 'image/svg%'")
+        # 只列出浏览器能显示的位图：SVG 会被 /media/ 当成附件下载，TIFF / HEIC
+        # 等 <img> 也显示不了，选择器里直接不展示。
+        where.append(f"LOWER(mime) IN {DISPLAY_IMAGE_MIMES_SQL}")
     clause = (" WHERE " + " AND ".join(where)) if where else ""
     with db.connect() as conn:
         total = conn.execute(f"SELECT COUNT(*) AS c FROM media{clause}", tuple(params)).fetchone()["c"]

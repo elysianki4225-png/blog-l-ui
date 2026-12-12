@@ -1115,7 +1115,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && drawerOpen()) { setDrawer(false); $('#navOpen').focus(); }
 });
 if (mobileNavQuery) {
-  const onViewport = () => { if (!isMobileNav()) setDrawer(false); };
+  // 视口切回手机时也要把抽屉关掉：从桌面缩到手机时，若只处理「变成桌面」，
+  // aria-hidden 会停留在 false，读屏软件仍能读到屏幕外的导航。
+  const onViewport = () => setDrawer(false);
   if (mobileNavQuery.addEventListener) mobileNavQuery.addEventListener('change', onViewport);
   else if (mobileNavQuery.addListener) mobileNavQuery.addListener(onViewport);
 }
@@ -1435,7 +1437,12 @@ function addCommentFiles(fileList) {
   const incoming = Array.from(fileList || []);
   for (const file of incoming) {
     if (commentBoardState.files.length >= max) { snack(`最多上传 ${max} 张图片`); break; }
-    if (!file.type || !file.type.startsWith('image/') || file.type.includes('svg')) { snack('只支持 PNG / JPG / WebP / GIF / AVIF 图片'); continue; }
+    // 和 /media 的展示能力保持一致：SVG / TIFF / HEIC 上传成功也只会是裂图，
+    // 在选图阶段就提示并跳过。
+    if (!file.type || !/^image\/(?:png|apng|jpe?g|pjpeg|gif|webp|avif|bmp|x-ms-bmp|x-icon|vnd\.microsoft\.icon|ico)$/i.test(file.type)) {
+      snack('只支持 PNG / JPG / WebP / GIF / AVIF 图片');
+      continue;
+    }
     if (file.size > 8 * 1024 * 1024) { snack('单张图片不能超过 8MB'); continue; }
     commentBoardState.files.push(file);
   }

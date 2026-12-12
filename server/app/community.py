@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import common, db, media_store, security, thumbs
 from .config import safe_local_media_path
+from .image_types import display_image_url_ok, is_display_image_mime
 
 router = APIRouter()
 
@@ -21,7 +22,6 @@ PUBLIC_FRIEND_LIMIT = 60
 ALBUM_BATCH_LIMIT = 200
 ALBUM_MAX = 20000
 ALBUM_PAGE_SIZE = 24
-_IMAGE_MIME = re.compile(r"^image/", re.I)
 
 
 # ---------- 友链 ----------
@@ -41,7 +41,13 @@ def _safe_avatar(url: str) -> bool:
     )
 
 
-def _prepare_friend(data: dict) -> dict:
+def _media_mime_lookup(media_id: int):
+    with db.connect() as conn:
+        row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+    return row["mime"] if row else None
+
+
+def _prepare_friend(data: dict, check_media: bool = True) -> dict:
     name = _clean_text(data.get("name"), 60)
     url = _clean_text(data.get("url"), 500)
     if not name:
@@ -52,6 +58,10 @@ def _prepare_friend(data: dict) -> dict:
     avatar = _clean_text(data.get("avatar"), 500)
     if avatar and not _safe_avatar(avatar):
         raise ValueError("友链头像只支持 /media/…、/static/… 或 http(s) 链接")
+    # 备份恢复时媒体行还没提交，另一个连接看不到；这时只校验路径形态，
+    # 等恢复完成后再由前台 <img> 的 onerror 兜底。
+    if check_media and avatar and not display_image_url_ok(avatar, _media_mime_lookup):
+        raise ValueError("友链头像只支持浏览器能显示的位图（PNG / JPG / WebP / GIF / AVIF / BMP / ICO）")
     try:
         order = int(data.get("sort_order") or 0)
     except (TypeError, ValueError):
@@ -117,7 +127,7 @@ def restore_friends(conn, rows) -> int:
         if not isinstance(raw, dict):
             continue
         try:
-            item = _prepare_friend(raw)
+            item = _prepare_friend(raw, check_media=False)
         except (ValueError, TypeError):
             continue
         try:
@@ -560,17 +570,19 @@ async def add_album_photos(payload: AlbumAddPayload, request: Request):
         placeholders = ",".join("?" * len(raw_ids))
         good = {
             int(r["id"]) for r in conn.execute(
-                f"SELECT id FROM media WHERE id IN ({placeholders}) "
-                "AND mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'",
+                f"SELECT id, mime FROM media WHERE id IN ({placeholders})",
                 tuple(raw_ids),
             ).fetchall()
+            if is_display_image_mime(r["mime"])
         }
         if not good:
-            raise HTTPException(status_code=400, detail="请选择媒体库里的图片（SVG 不支持）")
+            raise HTTPException(status_code=400, detail="请选择浏览器能显示的图片（PNG / JPG / WebP / GIF / AVIF / BMP / ICO）")
+        good_ids = tuple(good)
+        good_placeholders = ",".join("?" * len(good_ids))
         existing = {
             int(r["media_id"]) for r in conn.execute(
-                f"SELECT media_id FROM album_photos WHERE album_id = ? AND media_id IN ({placeholders})",
-                (album_id, *tuple(good)),
+                f"SELECT media_id FROM album_photos WHERE album_id = ? AND media_id IN ({good_placeholders})",
+                (album_id, *good_ids),
             ).fetchall()
         }
         next_order = conn.execute(
@@ -640,7 +652,7 @@ async def _album_thumb_response(photo_id: int, request: Request):
             "FROM album_photos a JOIN media m ON m.id = a.media_id WHERE a.id = ?",
             (photo_id,),
         ).fetchone()
-    if not row or not _IMAGE_MIME.match(str(row["mime"] or "")) or "svg" in str(row["mime"]).lower():
+    if not row or not is_display_image_mime(row["mime"]):
         raise HTTPException(status_code=404, detail="照片不存在")
     stamp = f"{row['size']}:{row['created_at']}:{row['mime']}"
     path = thumbs.for_media(row["media_id"], stamp)

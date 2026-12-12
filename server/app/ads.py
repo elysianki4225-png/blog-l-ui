@@ -10,20 +10,19 @@ import json
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
+from .image_types import is_display_image_mime
+
 MAX_ITEMS = 8
 MAX_TEXT = 120
 MAX_ALT = 100
 MAX_LINK = 500
 DEFAULT_ROTATE = 6
+MAX_MEDIA_ID = 2**63 - 1  # SQLite INTEGER 上界；超出直接当无效 id
 
-# 这些图片类型虽然 mime 是 image/*，但 /media/ 为了防 XSS 会以附件下载，
-# <img> 加载不出来；广告/封面等靠 <img> 展示的地方要排除。
-UNSAFE_IMAGE_MIMES = {"image/svg+xml"}
-
-
+# 靠 <img> 展示的入口统一走浏览器可显示位图白名单：SVG 会被 /media 以附件
+# 下载；TIFF / HEIC 等虽然 mime 是 image/*，浏览器仍显示不出来。
 def image_mime_ok(raw) -> bool:
-    mime = str(raw or "").split(";", 1)[0].strip().lower()
-    return mime.startswith("image/") and mime not in UNSAFE_IMAGE_MIMES
+    return is_display_image_mime(raw)
 
 
 class AdError(ValueError):
@@ -63,13 +62,16 @@ def _clean_one(item: dict, image_ok: Optional[Callable[[int], bool]] = None,
             media_id = int(raw_id) if raw_id not in (None, "") else 0
         except (TypeError, ValueError):
             media_id = 0
+        if not (1 <= media_id <= MAX_MEDIA_ID):
+            # 刚添加、还没选图的空卡片直接跳过；备份里的大整数也按「无效」处理，
+            # 否则后续绑给 SQLite 会 OverflowError 变成 500。
+            media_id = 0
         if not media_id:
-            # 刚添加、还没选图的空卡片直接跳过，不让保存失败
             if not link:
                 return None
             raise AdError("图片广告需要先选一张图片")
         if require_media and image_ok is not None and not image_ok(media_id):
-            raise AdError("选中的图片已失效或格式不支持（SVG 不能作为广告图），重新选一张")
+            raise AdError("选中的图片已失效或浏览器不支持该格式（SVG / TIFF / HEIC 不能作为广告图），重新选一张")
         return {"kind": "image", "media_id": media_id, "link": link, "alt": alt}
 
     text = str(item.get("text") or "").strip()
@@ -119,7 +121,8 @@ def load_stored(raw) -> list:
         }
         if kind == "image":
             try:
-                entry["media_id"] = int(item.get("media_id") or 0) or None
+                media_id = int(item.get("media_id") or 0)
+                entry["media_id"] = media_id if 1 <= media_id <= MAX_MEDIA_ID else None
             except (TypeError, ValueError):
                 entry["media_id"] = None
         else:
@@ -154,7 +157,7 @@ def for_public(raw, image_ok: Callable[[int], bool]) -> list:
                 media_id = int(item.get("media_id") or 0)
             except (TypeError, ValueError):
                 media_id = 0
-            if not media_id or not image_ok(media_id):
+            if not (1 <= media_id <= MAX_MEDIA_ID) or not image_ok(media_id):
                 continue
             out.append({
                 "kind": "image",
