@@ -377,11 +377,14 @@ function albumCard(item) {
     img.onerror = null;
     img.src = mediaURL(item.media_id);
   };
+  const photo = document.createElement('span');
+  photo.className = 'album-photo';
+  photo.appendChild(img);
   const cap = document.createElement('span');
   cap.className = 'album-cap';
   cap.textContent = item.caption || '';
   cap.hidden = !item.caption;
-  btn.append(img, cap);
+  btn.append(photo, cap);
   return btn;
 }
 
