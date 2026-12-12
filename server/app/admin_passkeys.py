@@ -9,11 +9,17 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from . import common, db, passkeys, security
+from .limits import SlidingWindow
 from .passkeys import PasskeyError
 from .common import COOKIE_NAME, MIN_PASSWORD_LEN
 from .admin_core import _set_session_cookie
 
 router = APIRouter()
+
+# 登录页的 passkey begin 是公开接口，每次都会写 challenge；不限制的话，
+# 匿名请求可以把 passkey_challenges 表和 SQLite 写放大当成 DoS 入口。
+_login_begin_hits = SlidingWindow(window=60.0, max_keys=2048, max_events=64)
+_LOGIN_BEGIN_PER_MINUTE = 30
 
 
 class RegisterFinishPayload(BaseModel):
@@ -65,6 +71,8 @@ async def delete_passkey(cred_id: int, request: Request):
 
 @router.post("/passkeys/login/begin")
 async def login_begin(request: Request):
+    if _login_begin_hits.hit(common.client_ip(request)) > _LOGIN_BEGIN_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="操作太频繁，请稍后再试")
     try:
         return passkeys.authentication_options(request, None, "login")
     except PasskeyError as e:

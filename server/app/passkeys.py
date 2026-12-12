@@ -31,6 +31,9 @@ from webauthn.helpers.structs import (
 from . import db, security
 
 CHALLENGE_TTL_MINUTES = 5
+# 未认证的 /passkeys/login/begin 每次都会写一行 challenge。除了路由层的
+# 单 IP 限流，这里再给表一个硬上限，避免分布式来源把 SQLite 写成无限增长。
+MAX_PENDING_CHALLENGES = 5000
 
 
 class PasskeyError(Exception):
@@ -58,6 +61,13 @@ def request_context(request: Request) -> tuple[str, str]:
 def _store_challenge(conn, challenge: bytes, purpose: str, user_id: Optional[int]) -> None:
     now = security.iso_now()
     conn.execute("DELETE FROM passkey_challenges WHERE expires_at < ?", (now,))
+    # 只保留最新的 N 个未过期 challenge；正常登录同时不会有这么多，
+    # 这样即使攻击者换 IP 刷 begin，磁盘占用也有上界。
+    conn.execute(
+        "DELETE FROM passkey_challenges WHERE rowid NOT IN "
+        "(SELECT rowid FROM passkey_challenges ORDER BY rowid DESC LIMIT ?)",
+        (MAX_PENDING_CHALLENGES,),
+    )
     conn.execute(
         "INSERT OR REPLACE INTO passkey_challenges(challenge, purpose, user_id, expires_at) VALUES (?, ?, ?, ?)",
         (bytes_to_base64url(challenge), purpose, user_id, security.iso_in(minutes=CHALLENGE_TTL_MINUTES)),

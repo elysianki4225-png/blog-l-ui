@@ -32,6 +32,12 @@ def _safe_int(value, default: int = 0) -> int:
 _login_attempts = SlidingWindow(window=300.0, max_keys=4096, max_events=64)
 LOGIN_ATTEMPT_LIMIT = 12
 
+# 整站备份的导入上限。导出没有 20MB 限制，旧实现却硬编码 20MB：
+# 一个 22MB 的合法备份（约 11 篇 2MB 正文）下载后会被自己的导入接口拒绝。
+# 默认放到 64MB，仍保留内存保护；更大的站点可以用环境变量调高。
+MAX_BACKUP_IMPORT_MB = max(1, min(512, _safe_int(os.environ.get("MYBLOG_MAX_BACKUP_MB", "64"), 64)))
+MAX_BACKUP_IMPORT_BYTES = MAX_BACKUP_IMPORT_MB * 1024 * 1024
+
 
 def _rate_limited(ip: str) -> bool:
     # 只读取，不记录：真正失败时由 _record_fail 记一次，避免一次请求算两次。
@@ -861,6 +867,10 @@ def build_backup_payload() -> bytes:
         "risk_scan_block", "risk_preview_block",
         "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
         "ads_home", "ads_post", "ads_rotate_seconds",
+        # 留言板的开关 / 限流 / 人机验证也属于站点行为，换机恢复时必须一起回来。
+        # 这些键没有任何密钥，漏掉会让整站备份恢复后留言配置静默回默认值。
+        "comments_enabled", "comments_turnstile",
+        "comments_rate_limit", "comments_rate_window_minutes",
         "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
         "log_retention_hours", "maintenance_enabled", "maintenance_message",
         # 备案号和跨域属于站点行为；整站备份漏掉它们的话，换机恢复后页脚
@@ -869,6 +879,11 @@ def build_backup_payload() -> bytes:
         "cors_enabled", "cors_mode", "cors_origins",
     ]
     settings = common.get_settings_dict(safe_settings)
+    # comments_enabled 的默认值是「开」，而备份里的空字符串在恢复时会被
+    # _sanitize_setting 收敛成 0。把未设置过的值写成显式默认，避免一份
+    # 默认配置的整站备份恢复后把留言板关掉。
+    if not str(settings.get("comments_enabled") or "").strip():
+        settings["comments_enabled"] = "1"
     with db.connect() as conn:
         posts = [dict(r) for r in conn.execute(
             "SELECT id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
@@ -1136,6 +1151,13 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                     if mid and mid in restored_media_ids and mid not in image_ids:
                         image_ids.append(mid)
                 reply = str(val(c, "reply", ""))[:1000]
+                # JSON 备份里 visible 可能是字符串 "0"/"false"；直接用
+                # `1 if value else 0` 会把它们当成真值，导致隐藏留言被公开。
+                raw_visible = val(c, "visible", 1)
+                if isinstance(raw_visible, str):
+                    visible = 1 if raw_visible.strip().lower() in ("1", "true", "yes", "on") else 0
+                else:
+                    visible = 1 if raw_visible else 0
                 conn.execute(
                     "INSERT INTO comments(name, email, content, images, reply, visible, ip_mask, ua, created_at, replied_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1144,7 +1166,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                         str(val(c, "email", ""))[:120],
                         str(val(c, "content", ""))[:2000],
                         json.dumps(image_ids, ensure_ascii=False),
-                        reply, 1 if val(c, "visible", 1) else 0,
+                        reply, visible,
                         str(val(c, "ip_mask", ""))[:64], str(val(c, "ua", ""))[:200],
                         str(val(c, "created_at", security.iso_now())),
                         val(c, "replied_at") if reply else None,
@@ -1254,7 +1276,8 @@ SETTINGS_EXPORT_KEYS = [
     "ads_home", "ads_post", "ads_rotate_seconds",
     "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
     "log_retention_hours", "maintenance_enabled", "maintenance_message",
-    "comments_enabled", "comments_turnstile", "comments_rate_limit", "comments_rate_window_minutes",
+    "comments_enabled", "comments_turnstile",
+    "comments_rate_limit", "comments_rate_window_minutes",
     "cors_enabled", "cors_mode", "cors_origins",
     "xray_download_url", "xray_autostart",
 ]
@@ -1517,11 +1540,11 @@ async def import_backup(request: Request, confirm: int = 0, file: UploadFile = F
     user = common.require_cap(request, "backup")
     if confirm != 1:
         raise HTTPException(status_code=400, detail="请确认导入：这会覆盖当前文章、媒体索引、封禁与统计")
-    raw = await file.read(20 * 1024 * 1024 + 1)
+    raw = await file.read(MAX_BACKUP_IMPORT_BYTES + 1)
     if not raw:
         raise HTTPException(status_code=400, detail="文件是空的，换一个再试")
-    if len(raw) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="备份文件太大（上限 20MB）")
+    if len(raw) > MAX_BACKUP_IMPORT_BYTES:
+        raise HTTPException(status_code=400, detail=f"备份文件太大（上限 {MAX_BACKUP_IMPORT_MB}MB）")
     return restore_from_bundle(raw, allow_post_js=common.has_cap(user, "accounts"))
 
 
@@ -1543,15 +1566,15 @@ async def import_from_telegram(request: Request, confirm: int = 0):
             remote_size = int(info.get("file_size") or 0)
         except (TypeError, ValueError):
             remote_size = 0
-        if remote_size > 20 * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="Telegram 上的备份文件超过 20MB，无法导入")
+        if remote_size > MAX_BACKUP_IMPORT_BYTES:
+            raise HTTPException(status_code=400, detail=f"Telegram 上的备份文件超过 {MAX_BACKUP_IMPORT_MB}MB，无法导入")
         raw = await client.download_file(info["file_path"])
     except TelegramError as e:
         raise HTTPException(status_code=502, detail=f"从 Telegram 下载备份失败：{e}") from e
     except KeyError:
         raise HTTPException(status_code=502, detail="Telegram 返回的文件信息不完整")
-    if len(raw) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Telegram 上的备份文件超过 20MB，无法导入")
+    if len(raw) > MAX_BACKUP_IMPORT_BYTES:
+        raise HTTPException(status_code=400, detail=f"Telegram 上的备份文件超过 {MAX_BACKUP_IMPORT_MB}MB，无法导入")
     return restore_from_bundle(raw, allow_post_js=common.has_cap(user, "accounts"))
 
 

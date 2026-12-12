@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import common, db, media_store, security, thumbs
 from .config import safe_local_media_path
-from .image_types import display_image_url_ok, is_display_image_mime
+from .image_types import DISPLAY_IMAGE_MIMES_SQL, display_image_url_ok, is_display_image_mime
 
 router = APIRouter()
 
@@ -478,8 +478,10 @@ def restore_album(conn, rows) -> int:
             if not row:
                 continue
             album_id = int(row["id"])
+        # 和相册上传/公开接口使用同一份可展示图片白名单；只按
+        # image/% 放行会把 SVG、TIFF 等无法安全展示的格式塞进相册。
         if not conn.execute(
-            "SELECT 1 FROM media WHERE id = ? AND mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'",
+            "SELECT 1 FROM media WHERE id = ? AND LOWER(mime) IN " + DISPLAY_IMAGE_MIMES_SQL,
             (media_id,),
         ).fetchone():
             continue

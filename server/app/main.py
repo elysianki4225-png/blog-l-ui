@@ -605,6 +605,9 @@ class TurnstileMiddleware:
     GATED_PREFIXES = ("/api/posts", "/api/search", "/api/tags", "/api/stats", "/api/site/meta", "/api/friends", "/api/albums", "/api/album", "/api/comments")
     SKIP_HTML_PREFIXES = ("/static", "/api", "/media")
     SKIP_HTML_EXACT = ("/favicon.ico", "/robots.txt", "/healthz")
+    # 相册缩略图是页面上的图片资源，不是公开数据接口。一个相册页有几十张图，
+    # 若把每张 thumb 都算进「接口高频挑战」，未验证访客看半页就会裂图。
+    THUMB_RE = re.compile(r"^/api/album/\d+/thumb$")
 
     def __init__(self, app):
         self.app = app
@@ -687,7 +690,7 @@ class TurnstileMiddleware:
             await send({"type": "http.response.body", "body": body})
             return
 
-        if is_api and cfg["api_guard"]:
+        if is_api and cfg["api_guard"] and not self.THUMB_RE.match(path):
             ip = _client_ip(scope, headers)
             if turnstile.api_rate_exceeded(ip, turnstile.DEFAULT_API_PER_MINUTE):
                 await _send_json(send, 403, turnstile.gate_body(cfg["site_key"]))

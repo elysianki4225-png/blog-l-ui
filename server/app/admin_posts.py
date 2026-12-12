@@ -400,10 +400,23 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
         published_at = row["published_at"]
         if new_status == "published" and not published_at:
             published_at = now
-        excerpt = _normalize_excerpt(payload.excerpt, payload.content_md)
-        post_css = _clean_post_css(payload.post_css)
+        # 这个接口一直是“只传要改的字段”的语义（封面、标签、置顶都按是否出现判断）；
+        # 正文 / 摘要 / 自定义 CSS 也要保持一致。否则只改标题的 PATCH/PUT 会把正文
+        # 和文章自定义样式清空，属于静默数据丢失。
+        sent_fields = getattr(payload, "model_fields_set", None)
+        if sent_fields is None:
+            sent_fields = getattr(payload, "__fields_set__", set())
+        content_md = payload.content_md if "content_md" in sent_fields else (row["content_md"] or "")
+        if "content_md" in sent_fields or "excerpt" in sent_fields:
+            excerpt = _normalize_excerpt(payload.excerpt, content_md)
+        else:
+            excerpt = row["excerpt"] or ""
+        post_css = _clean_post_css(payload.post_css) if "post_css" in sent_fields else (row["post_css"] or "")
         existing_js = row["post_js"] or ""
-        if user.get("role") == "admin":
+        if "post_js" not in sent_fields:
+            # 没有传 post_js = 保持原值；显式传空字符串才表示清空。
+            post_js = existing_js
+        elif user.get("role") == "admin":
             post_js = _clean_post_js(payload.post_js, user)
         else:
             # 编辑员可以正常改标题/正文，但不能改或清掉管理员给文章加的自定义 JS
@@ -411,11 +424,6 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
             if incoming_js and incoming_js != existing_js.strip():
                 raise HTTPException(status_code=403, detail="只有管理员可以修改文章的自定义 JS")
             post_js = existing_js
-        # 不传 cover_media_id = 保持原封面；显式传 null = 清空。update 接口
-        # 以前对“只改标题”的调用也会把封面清掉。
-        sent_fields = getattr(payload, "model_fields_set", None)
-        if sent_fields is None:
-            sent_fields = getattr(payload, "__fields_set__", set())
         cover_id = _clean_cover(payload.cover_media_id) if "cover_media_id" in sent_fields else row["cover_media_id"]
         # 转为草稿时顺手取消置顶：否则重新发布后它会突然又跑到首页最前面。
         if new_status != "published":
@@ -429,12 +437,12 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
         conn.execute(
             "UPDATE posts SET title=?, slug=?, content_md=?, excerpt=?, status=?, cover_media_id=?, "
             "post_css=?, post_js=?, updated_at=?, published_at=?, pinned_at=? WHERE id=?",
-            (title, slug, payload.content_md, excerpt, new_status, cover_id,
+            (title, slug, content_md, excerpt, new_status, cover_id,
              post_css, post_js, now, published_at, pinned_at, post_id),
         )
         if tags is not None:
             db.set_post_tags(conn, post_id, tags)
-        db.fts_sync(conn, post_id, title, excerpt, payload.content_md)
+        db.fts_sync(conn, post_id, title, excerpt, content_md)
         conn.commit()
     warning = await _maybe_auto_backup(request, title) if new_status == "published" else None
     return {"ok": True, "slug": slug, "warning": warning}
