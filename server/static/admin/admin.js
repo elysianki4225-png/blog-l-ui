@@ -24,6 +24,22 @@ const fmtDateTime = (iso) => {
   if (!d || isNaN(d)) return String(iso).replace('T', ' ').slice(0, 16);
   return d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
+/* 服务端时间统一按 UTC 存储；访问与封禁列表按管理员浏览器所在时区展示，
+   悬停时再给出 UTC 原始时间，避免不同时区的管理员看错。 */
+const fmtLocalTime = (iso, opts = {}) => {
+  const d = parseISODate(iso);
+  if (!d || isNaN(d)) return String(iso || '').replace('T', ' ').slice(0, opts.seconds ? 19 : 16);
+  const p = (n) => String(n).padStart(2, '0');
+  const date = opts.year
+    ? `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+    : `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return `${date} ${p(d.getHours())}:${p(d.getMinutes())}${opts.seconds ? ':' + p(d.getSeconds()) : ''}`;
+};
+const utcHint = (iso) => {
+  const d = parseISODate(iso);
+  if (!d || isNaN(d)) return String(iso || '').replace('T', ' ').slice(0, 19);
+  return d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+};
 const fmtDayShort = (isoDay) => { const [, m, d] = String(isoDay).split('-'); return `${Number(m)}/${Number(d)}`; };
 
 /* ---------- 主题（亮 / 暗 / 跟随设备，见 shared/theme.js） ---------- */
@@ -2904,7 +2920,7 @@ async function loadVisits(page) {
           : v.is_proxy ? '<span class="chip outline" style="height:22px;font-size:10px;margin-left:4px">代理</span>' : '';
         return `
         <tr>
-          <td class="mono">${esc(String(v.ts).replace('T', ' ').slice(5, 19))}</td>
+          <td class="mono" title="${esc(utcHint(v.ts))}">${esc(fmtLocalTime(v.ts, { seconds: true }))}</td>
           <td class="mono">${esc(v.ip_display || v.ip_mask)}${kind} <span class="ip-geo" title="${esc(ipHint)}">${geoFlag(v.cc)} ${esc((v.cc || '').toUpperCase())}</span></td>
           <td><span class="chip outline" style="height:26px;font-size:11px">~${esc(v.ip_tag)}</span></td>
           <td class="mono reason-cell" title="${esc(v.path)}${v.reasons ? ' · ' + esc(v.reasons) : ''}">${esc(v.path)}</td>
@@ -2978,7 +2994,7 @@ async function loadBlocks() {
       return;
     }
     tbody.innerHTML = d.items.map(b => `
-      <tr><td class="mono" data-label="IP / CIDR">${esc(b.cidr)}</td><td class="reason-cell" data-label="理由" title="${esc(b.reason)}">${esc(b.reason || '–')}</td><td class="mono" data-label="封禁时间">${esc(String(b.created_at).replace('T', ' ').slice(0, 16))}</td>
+      <tr><td class="mono" data-label="IP / CIDR">${esc(b.cidr)}</td><td class="reason-cell" data-label="理由" title="${esc(b.reason)}">${esc(b.reason || '–')}</td><td class="mono" data-label="封禁时间" title="${esc(utcHint(b.created_at))}">${esc(fmtLocalTime(b.created_at, { year: true }))}</td>
       <td data-label="操作"><button class="btn btn-text btn-sm" data-unban="${b.id}">解封</button></td></tr>`).join('');
   } catch (e) { snack(e.message); }
 }
