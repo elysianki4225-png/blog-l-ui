@@ -779,3 +779,83 @@ server/app/security.py
 server/static/admin/admin.js
 server/static/admin/index.html
 ```
+
+## 十二、国产平台扫描器与链接预览识别加固
+
+### 12.1 背景
+
+第十一章的风控已经能识别 sqlmap / nuclei / nmap 这类英文扫描器，也能用「无 Cookie、无 Accept-Language、`Accept` 为空或 `*/*`」区分微信 / QQ 的一次性链接预览。但仍然存在三个缺口：
+
+1. 国产安全扫描、云厂商巡检和网络空间测绘的 UA 没有进 `SCANNER_UA_SIGNS`，`score_request` 里还有一份更短的 UA 内联清单，容易与常量漂移；
+2. 国产 App 不只微信 / QQ 会预取链接，钉钉、飞书、微博、抖音 / 头条、知乎、支付宝、夸克、百度 App 也会；其中 `DingTalkBot-LinkService/1.0` 和社区实测的 `QQ-URL-Preview/1.0` 属于链接预览，`DingTalkBot-SecurityService/1.0` 属于安全扫描，分开归档；
+3. 扫描器可以故意在微信 / QQ UA 上补 Cookie、Accept-Language，绕过只靠请求头的预览判断，然后去扫 `/.env`、`/wp-login.php`。
+
+本轮只做「高精度识别 + 可解释日志 + 开关可控」，不改变正常读者和搜索引擎的访问。
+
+### 12.2 三类判定
+
+| 档位 | 典型 UA / 特征 | 默认行为 | 日志理由 |
+| --- | --- | --- | --- |
+| 明确扫描器 | `AliyunSecBot/Aliyun`、`AliyunSecBot/Nutch-*`、`Alibaba.Security.Heimdall`、`DingTalkBot-SecurityService/1.0`、`Baidu-YunGuanCe-ScanBot`、`Goby`、`afrog`、`Vulmap`、`pocassist`、`crawlergo`、`xray`、`FOFA`、`Shodan`、`Censys`、`Quake`、`ZoomEye`、`DayDayMap`、`0.zone` | `risk_scan_block=1` 时 403 | `扫描器 UA：<特征>` |
+| 明确国产预览 bot | `QQ-URL-Preview/1.0`、`DingTalkBot-LinkService/1.0` | `risk_preview_block=0` 时只记录；开启后 403 | `链接预览抓取：QQ / 钉钉` |
+| 国产 App 内置浏览器 | 微信 `MicroMessenger`、QQ `MQQBrowser` + `QQ/`、企业微信 `wxwork`、钉钉 `DingTalk`、飞书 `Lark/` / `ChannelName/Feishu`、微博 `Weibo (`、抖音 `aweme_` / `ByteDanceWebView`、头条 `NewsArticle/`、知乎 `ZhihuHybrid`、支付宝 `AlipayClient`、夸克 `Quark/`、百度 App `baiduboxapp` | 无 Cookie、无 Accept-Language，且满足「`Accept` 为空 / `*/*`」或「没有 `Sec-Fetch-*` / `Sec-CH-UA`」才视为预览；`risk_preview_block=0` 时只记录 | `链接预览抓取：微信/QQ` 等 |
+
+搜索引擎不在扫描器清单里：`Baiduspider`、`Sogou web spider`、`360Spider` / `HaosouSpider`、`YisouSpider`、`PetalBot` / `AspiegelBot`、`ToutiaoSpider`、`QuarkBot`、`KuaishouSpider` 等正常抓取不会被 `RiskGuardMiddleware` 拦截，也不会因为 UA 被自动封禁；`site_guard.SEARCH_BOT_TOKENS` 同步补上 `HaosouSpider`、`ToutiaoSpider`、`QuarkBot`、`KuaishouSpider`，防扒站会按搜索引擎放行。`Bytespider` 仍按普通爬虫处理，不加入搜索放行名单。
+
+### 12.3 伪装扫描
+
+新增 `security.detect_inapp_scanner(headers, path)`：
+
+- 先看路径，命中 `_SUSPICIOUS_PATHS`（`/.env`、`/.git`、`/wp-login`、`/phpmyadmin`、`/actuator` 等）、脚本后缀（`.php` / `.asp` / `.aspx` / `.jsp` / `.cgi`）或 `..` / `%2e%2e` 才继续；
+- 再看 UA 是否属于微信 / QQ / 钉钉 / 飞书 / 微博 / 字节 / 知乎 / 支付宝 / 夸克 / 百度 App 家族；
+- 命中后写入 `扫描器 UA：伪装<平台>访问敏感路径`，受 `risk_scan_block` 控制。
+
+这样即使扫描器给微信 UA 补上 Cookie 和 Accept-Language，只要它去扫敏感路径，仍然会被识别；正常读者访问文章页不会命中路径规则。
+
+### 12.4 单一 UA 来源
+
+`security.score_request()` 原来内联了一份更短的扫描器 UA 列表，和 `SCANNER_UA_SIGNS` 不一致。现在改为直接遍历 `SCANNER_UA_SIGNS`，`detect_scanner`、`assess_ip`、`score_request` 三处共用同一份名单，避免以后只加一处导致日志评分和拦截行为不一致。
+
+### 12.5 开关与兼容性
+
+- `risk_scan_block` 默认 `1`：明确扫描器和「伪装 App UA + 敏感路径」默认拦。
+- `risk_preview_block` 默认 `0`：国产 / 通用链接预览默认只记录，不拦；需要时在后台「设置 → 验证与风控 → 拦截国产平台链接预览抓取」打开。
+- 两个开关仍然走原来的 `turnstile` 设置保存链路，导出 / 导入 / 整站备份 / 设置重置都已包含这两个键，不需要数据库迁移。
+- `RiskGuardMiddleware` 继续跳过 `/static`、`/media`、`/favicon`、`/healthz`、`/robots`、`/api/admin`、`/admin*` 和管理域名，后台不会被自己的风控挡住。
+
+### 12.6 验证
+
+- 直接调用 `security.detect_scanner()`：`AliyunSecBot`、`Alibaba.Security.Heimdall`、`DingTalkBot-SecurityService`、`Goby`、`afrog`、`Vulmap`、`Quake`、`ZoomEye` 命中；普通 Chrome、`curl/8` 不命中。
+- 直接调用 `security.detect_preview()`：
+  - 微信 UA + 无 Cookie / 无 Accept-Language + `Accept: */*` → `tencent`；
+  - 微信 UA + `Accept: text/html` 且没有 `Sec-Fetch-*` / `Sec-CH-UA` → `tencent`（覆盖只发 text/html 的预览）；
+  - 同一微信 UA + Cookie、Accept-Language 或 `Sec-Fetch-Mode` → `None`；
+  - `QQ-URL-Preview/1.0`、`DingTalkBot-LinkService/1.0` 即使带 Accept-Language 也命中；`DingTalkBot-SecurityService/1.0` 走扫描器判定，不被预览开关重复拦截；
+  - 钉钉、飞书、微博、抖音 / 头条、知乎、支付宝、夸克、百度 App UA 在无请求头时分别命中对应标签；
+  - 普通 Chrome 不命中。
+- 直接调用 `security.detect_inapp_scanner()`：微信 UA + `/.env` 命中；微信 UA + `/post/hello` 不命中；普通 Chrome + `/.env` 不命中。
+- `TestClient` + 临时空库：
+  - `risk_scan_block=1`、`risk_preview_block=0`：微信 UA 访问 `/.env` → 403，理由含 `扫描器 UA：伪装微信/QQ`；访问 `/post/hello` → 200；
+  - `risk_preview_block=1`：微信 UA 访问 `/post/hello` 且无 Cookie / Accept-Language → 403，理由为 `微信/QQ 链接预览抓取`；补上 Cookie 或 Accept-Language → 200；
+  - 普通 Chrome 访问 `/.env` 和 `/post/hello` 均不被风控 403（仍按正常访问日志评分）；
+  - `Baiduspider`、`Sogou`、`360Spider`、`HaosouSpider`、`YisouSpider`、`ToutiaoSpider`、`QuarkBot`、`KuaishouSpider` 访问 `/` 均不 403。
+- `python3 -m compileall -q server/app`、`server/static` 下全部 JS `node --check`、`git diff --check` 通过。
+
+### 12.7 已知限制
+
+- 微信 / QQ / 微博 / 抖音 / 飞书等平台**没有公开、稳定的独立预览抓取 UA**，只能靠「App 家族 UA + 请求头特征」判断；平台改版后可能漏判，需持续观察访客日志。
+- `QQ-URL-Preview/1.0` 来自社区实测而非腾讯官方文档；`DingTalkBot-LinkService/1.0` 有公开 UA 库记录，但平台也可能随时更换。
+- UA 可以伪造，本文的识别不是认证，也不是访问控制；它的目标是提高批量扫描 / 预览抓取的成本，并让管理员能从日志里看懂「为什么拦」。
+- 没有做 IP 反向解析或云厂商 IP 段校验；搜索爬虫的伪造风险仍由原有防扒站 / 自动封禁策略处理，本轮没有把搜索引擎 UA 加入扫描器名单。
+- 预览开关默认关闭，打开后仍可能把极少数「不带 Cookie 的 App 内置浏览器首次访问」当成预览；拿不准时保持关闭，或只开扫描器拦截。
+
+### 12.8 本轮修改文件
+
+```text
+AUDIT.md
+README.md
+server/app/main.py
+server/app/security.py
+server/app/site_guard.py
+server/static/admin/index.html
+```

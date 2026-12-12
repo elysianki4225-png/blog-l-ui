@@ -1490,11 +1490,11 @@
 
             <h3 class="ts-subhead">风控拦截（与 Turnstile 无关，独立生效）</h3>
             <div class="setting-row">
-              <div class="lbl"><b>拦截扫描器</b><span>sqlmap / nuclei / nmap 这类明确自报家门的扫描器直接 403，并记进「访客日志」</span></div>
+              <div class="lbl"><b>拦截扫描器</b><span>sqlmap / nuclei / nmap、阿里云/钉钉安全扫描、Goby / xray / FOFA 等明确自报家门的扫描器直接 403；伪装微信/QQ/钉钉 UA 扫敏感路径也会拦，并记进「访客日志」</span></div>
               <label class="switch"><input type="checkbox" id="riskScanBlock"><span class="switch-track"></span><span class="switch-thumb"></span></label>
             </div>
             <div class="setting-row">
-              <div class="lbl"><b>拦截微信 / QQ 链接预览抓取</b><span>只拦「没有 Cookie、没有 Accept-Language」的一次性预览抓取，正常微信/QQ 浏览器不受影响；拿不准就先关着</span></div>
+              <div class="lbl"><b>拦截国产平台链接预览抓取</b><span>覆盖微信 / QQ / 企业微信 / 钉钉 / 飞书 / 微博 / 抖音头条 / 知乎 / 支付宝 / 夸克 / 百度等；只拦「没有 Cookie、没有 Accept-Language」的一次性预览，正常 App 内置浏览器不受影响；拿不准就先关着</span></div>
               <label class="switch"><input type="checkbox" id="riskPreviewBlock"><span class="switch-track"></span><span class="switch-thumb"></span></label>
             </div>
 

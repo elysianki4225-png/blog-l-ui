@@ -595,10 +595,20 @@ class RiskGuardMiddleware:
             hit = security.detect_scanner(headers)
             if hit:
                 reason = f"扫描器 UA：{hit}"
+            else:
+                # 扫描器可以给微信/QQ/钉钉等预览 UA 补上 Cookie、Accept-Language
+                # 来绕过「一次性预览」判断。UA 家族 + 扫描路径仍能识别出来。
+                spoofed = security.detect_inapp_scanner(headers, path)
+                if spoofed:
+                    reason = f"扫描器 UA：伪装{spoofed}访问敏感路径"
         if not reason and cfg["preview"]:
             hit = security.detect_preview(headers)
             if hit:
-                reason = "微信/QQ 链接预览抓取" if hit == "tencent" else f"链接预览抓取：{hit}"
+                if hit == "tencent":
+                    reason = "微信/QQ 链接预览抓取"
+                else:
+                    label = security.PREVIEW_LABELS.get(hit, hit)
+                    reason = f"链接预览抓取：{label}"
         if not reason:
             await self.app(scope, receive, send)
             return

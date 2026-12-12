@@ -30,7 +30,8 @@ SCRAPER_TOKENS = (
 # 正常收录的搜索引擎：防扒站不能把它们一起挡掉，否则站点会从搜索结果里消失
 SEARCH_BOT_TOKENS = (
     "googlebot", "bingbot", "baiduspider", "yandexbot", "duckduckbot",
-    "applebot", "sogou", "360spider", "yisouspider", "petalbot",
+    "applebot", "sogou", "360spider", "haosouspider", "yisouspider",
+    "petalbot", "toutiaospider", "quarkbot", "kuaishouspider",
 )
 
 # 互联网档案馆（Wayback Machine / Save Page Now）
