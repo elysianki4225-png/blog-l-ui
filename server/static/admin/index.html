@@ -606,12 +606,13 @@
             <button class="filter-chip active" id="visitsAllChip">全部请求</button>
             <button class="filter-chip" id="visitsMalChip">仅恶意</button>
             <div class="spacer"></div>
-            <span class="chip outline"><span data-icon="lock" data-icon-class="sm"></span>访客 IP 已脱敏展示（如 203.0.*.*）</span>
+            <span class="chip outline" id="visitsMaskChip"><span data-icon="lock" data-icon-class="sm"></span>访客 IP 已脱敏展示（如 203.0.*.*）</span>
+            <span class="chip error" id="visitsFullChip" hidden><span data-icon="eye" data-icon-class="sm"></span>完整 IP 可见（仅管理员）</span>
             <span class="chip outline" title="本机自检、Caddy 健康检查和内网地址不写进访客日志，也不参与恶意评分 / 自动封禁"><span data-icon="server" data-icon-class="sm"></span>本机 / 内网 IP 不计入</span>
           </div>
           <div class="table-wrap">
             <table class="data">
-              <thead><tr><th>时间 (UTC)</th><th>IP（脱敏）</th><th>访客标记</th><th>请求路径</th><th>风险</th><th style="width:150px">操作</th></tr></thead>
+              <thead><tr><th>时间 (UTC)</th><th id="visitsIpHeader">IP（脱敏）</th><th>访客标记</th><th>请求路径</th><th>风险</th><th style="width:150px">操作</th></tr></thead>
               <tbody id="visitsTbody"></tbody>
             </table>
           </div>
@@ -818,7 +819,7 @@
           </div>
 
           <div class="card panel" data-pane="storage">
-            <h2><span data-icon="settings" data-icon-class="sm"></span>存储与缓存</h2>
+            <h2><span data-icon="settings" data-icon-class="sm"></span>存储、隐私与自动封禁</h2>
             <div class="setting-row">
               <div class="lbl"><b>代理缓存容量</b><span>VPS 磁盘缓存上限（MB），LRU 自动淘汰最旧文件；设为 0 表示不缓存</span></div>
               <input type="number" id="proxyCacheMb" min="0" max="2048" step="16" style="width:90px;text-align:center;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
@@ -828,7 +829,11 @@
               <label class="switch"><input type="checkbox" id="autoBackupSwitch"><span class="switch-track"></span><span class="switch-thumb"></span></label>
             </div>
             <div class="setting-row">
-              <div class="lbl"><b>恶意 IP 自动封禁</b><span>评分 ≥ 6 的访客自动加入封禁（/32 · /128）</span></div>
+              <div class="lbl"><b>访客 IP 脱敏</b><span>开启时后台只显示前两段（如 203.0.*.*）；关闭后访客日志显示完整 IP，新留言也按完整 IP 保存。默认开启。</span></div>
+              <label class="switch"><input type="checkbox" id="ipMaskSwitch" checked><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><b>智能自动封禁</b><span>综合最近 15 分钟的请求频率、敏感路径、脚本探测、扫描器 UA、4xx 比例和机房/代理特征评分，达到阈值才自动封禁（/32 · /128）。默认关闭。</span></div>
               <label class="switch"><input type="checkbox" id="autoBlockSwitch"><span class="switch-track"></span><span class="switch-thumb"></span></label>
             </div>
             <div class="editor-actions"><button class="btn btn-filled" id="generalSaveBtn"><span data-icon="save"></span>保存</button></div>
@@ -1934,6 +1939,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261213f"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261215a"></script>
+<script src="/static/admin/admin.js?v=20261217a"></script>
 </body>
 </html>

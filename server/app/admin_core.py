@@ -372,6 +372,7 @@ class SettingsPayload(BaseModel):
     auto_backup: Optional[bool] = None
     proxy_cache_mb: Optional[int] = None
     auto_block: Optional[bool] = None
+    ip_mask_enabled: Optional[bool] = None
     site_title: Optional[str] = None
     author_name: Optional[str] = None
     author_bio: Optional[str] = None
@@ -470,7 +471,7 @@ async def get_settings(request: Request):
     common.require_cap(request, "settings")
     s = common.get_settings_dict([
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
-        "site_title", "setup_done", "media_storage",
+        "ip_mask_enabled", "site_title", "setup_done", "media_storage",
         "comments_enabled", "comments_turnstile", "comments_rate_limit", "comments_rate_window_minutes",
         "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
@@ -499,6 +500,7 @@ async def get_settings(request: Request):
         "auto_backup": s["auto_backup"] == "1",
         "proxy_cache_mb": max(0, min(2048, _safe_int(s["proxy_cache_mb"] or 64, 64))),
         "auto_block": s["auto_block"] == "1",
+        "ip_mask_enabled": (s["ip_mask_enabled"] or "1") == "1",
         "site_title": s["site_title"] or "我的博客",
         "author_name": s["author_name"] or "",
         "author_bio": s["author_bio"] or "",
@@ -593,6 +595,8 @@ async def put_settings(payload: SettingsPayload, request: Request):
         updates["proxy_cache_mb"] = str(cap)
     if payload.auto_block is not None:
         updates["auto_block"] = "1" if payload.auto_block else "0"
+    if payload.ip_mask_enabled is not None:
+        updates["ip_mask_enabled"] = "1" if payload.ip_mask_enabled else "0"
     if payload.site_title is not None:
         updates["site_title"] = payload.site_title.strip()[:80]
     if payload.author_name is not None:
@@ -866,7 +870,7 @@ def build_backup_payload() -> bytes:
         "about_bio", "about_email", "about_website", "about_social",
         "announcement_enabled", "announcement_text",
         "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
-        "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
+        "ip_mask_enabled", "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
         "turnstile_site_key", "turnstile_login_threshold", "turnstile_pass_minutes",
         "risk_scan_block", "risk_preview_block",
         "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
@@ -888,6 +892,10 @@ def build_backup_payload() -> bytes:
     # 默认配置的整站备份恢复后把留言板关掉。
     if not str(settings.get("comments_enabled") or "").strip():
         settings["comments_enabled"] = "1"
+    # ip_mask_enabled 默认是「开」；空字符串在恢复时会被开关清洗成 0。
+    # 备份一份默认配置再恢复时，不能把「默认脱敏」悄悄变成「显示完整 IP」。
+    if not str(settings.get("ip_mask_enabled") or "").strip():
+        settings["ip_mask_enabled"] = "1"
     with db.connect() as conn:
         posts = [dict(r) for r in conn.execute(
             "SELECT id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
@@ -1305,7 +1313,7 @@ SETTINGS_EXPORT_KEYS = [
     "author_frame", "author_frame_css",
     "about_bio", "about_email", "about_website", "about_social",
     "announcement_enabled", "announcement_text",
-    "media_storage", "auto_backup", "proxy_cache_mb", "auto_block",
+    "media_storage", "auto_backup", "proxy_cache_mb", "auto_block", "ip_mask_enabled",
     "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
     "turnstile_site_key", "turnstile_login_threshold", "turnstile_pass_minutes",
     "risk_scan_block", "risk_preview_block",
@@ -1320,7 +1328,7 @@ SETTINGS_EXPORT_KEYS = [
     "xray_download_url", "xray_autostart",
 ]
 _SETTINGS_SWITCHES = {
-    "auto_backup", "auto_block", "turnstile_enabled", "turnstile_login",
+    "auto_backup", "auto_block", "ip_mask_enabled", "turnstile_enabled", "turnstile_login",
     "turnstile_blog_gate", "turnstile_api_guard", "risk_scan_block", "risk_preview_block",
     "xray_autostart", "icp_enabled", "ads_enabled", "adblock_block", "cors_enabled",
     "antiscrape_enabled", "archive_enabled", "maintenance_enabled", "announcement_enabled",

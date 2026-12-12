@@ -1,4 +1,4 @@
-"""管理后台 API（三）：访客日志（脱敏）、IP 封禁（单个/CIDR/批量）、账号批量管理"""
+"""管理后台 API（三）：访客日志（默认脱敏，可关闭）、IP 封禁（单个/CIDR/批量）、账号批量管理"""
 from typing import Optional
 import asyncio
 import re
@@ -98,7 +98,7 @@ async def change_password(payload: ChangePasswordPayload, request: Request):
     return {"ok": True}
 
 
-# ---------- 访客日志（管理员只能看到脱敏 IP） ----------
+# ---------- 访客日志（默认脱敏，可在设置里关闭） ----------
 @router.get("/visits")
 async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_page: int = 50):
     common.require_cap(request, "ip")
@@ -108,24 +108,39 @@ async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_p
     where = "WHERE v.malicious = 1" if malicious else ""
     # 后台悄悄识别一批未出境查询过的 IP（不阻塞本次请求）
     _kick_geo_lookup(8)
+    # 脱敏开关默认开启；关闭后仅在后台返回完整 IP，访客日志里的 ip_mask
+    # 列仍然保持脱敏值，数据库/导出数据不会因为查看方式而改变。
+    mask_enabled = (common.get_setting("ip_mask_enabled", "1") or "1").strip() != "0"
     with db.connect() as conn:
         total = conn.execute(f"SELECT COUNT(*) AS c FROM visit_log v {where}").fetchone()["c"]
         rows = conn.execute(
-            f"SELECT v.id, v.ts, v.ip_mask, v.ip_tag, v.ua, v.path, v.score, v.malicious, v.reasons, "
-            f"COALESCE(g.country_code, '') AS cc "
+            f"SELECT v.id, v.ts, v.ip_raw, v.ip_mask, v.ip_tag, v.ua, v.path, v.score, "
+            f"v.malicious, v.reasons, COALESCE(g.country_code, '') AS cc, "
+            f"g.is_hosting, g.is_proxy, g.org "
             f"FROM visit_log v LEFT JOIN visit_geo g ON g.ip_raw = v.ip_raw "
             f"{where} ORDER BY v.id DESC LIMIT ? OFFSET ?",
             (per_page, offset),
         ).fetchall()
-    items = [{
-        "id": r["id"], "ts": r["ts"], "ip_mask": r["ip_mask"], "ip_tag": r["ip_tag"],
-        "ua": (r["ua"] or "")[:120], "path": r["path"][:200],
-        "score": r["score"], "malicious": bool(r["malicious"]), "reasons": r["reasons"],
-        "cc": r["cc"],
-    } for r in rows]
+    items = []
+    for r in rows:
+        raw_ip = str(r["ip_raw"] or "")
+        masked_ip = r["ip_mask"] or security.mask_ip(raw_ip)
+        items.append({
+            "id": r["id"], "ts": r["ts"],
+            "ip_mask": masked_ip,
+            "ip_display": masked_ip if mask_enabled else (raw_ip or masked_ip),
+            "ip_tag": r["ip_tag"],
+            "ua": (r["ua"] or "")[:120], "path": (r["path"] or "")[:200],
+            "score": r["score"], "malicious": bool(r["malicious"]), "reasons": r["reasons"],
+            "cc": r["cc"],
+            "is_hosting": r["is_hosting"] == 1,
+            "is_proxy": r["is_proxy"] == 1,
+            "org": (r["org"] or "")[:120],
+        })
     return {
         "items": items, "total": total, "page": page,
         "pages": (total + per_page - 1) // per_page,
+        "ip_masked": mask_enabled,
         "retention_hours": site_guard.log_retention_hours(),
     }
 
