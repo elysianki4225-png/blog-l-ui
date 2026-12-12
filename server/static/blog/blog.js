@@ -191,6 +191,7 @@ function applyAboutProfile(about) {
 
 /* ---------- 友链 ---------- */
 let friendSignature = '';
+let friendsPageReq = 0;
 function renderFriends(items) {
   const list = $('#friendList');
   const nav = $('#navFriends');
@@ -248,6 +249,18 @@ function renderFriends(items) {
   });
   if (nav) nav.hidden = !rendered;
   if (empty) empty.hidden = !!rendered;
+}
+
+async function loadFriendsPage() {
+  // 侧栏首屏只带 12 条友链；独立页面进入时再取一次公开列表（最多 60 条）。
+  const seq = ++friendsPageReq;
+  try {
+    const d = await api('/api/friends');
+    if (seq !== friendsPageReq) return;
+    if (d && Array.isArray(d.items)) renderFriends(d.items);
+  } catch (e) {
+    // 拉取失败时保留侧栏首屏已有的友链，不把页面变成错误页。
+  }
 }
 
 /* ---------- 相册 ---------- */
@@ -1035,6 +1048,7 @@ function showFriends() {
   document.title = '友链 · ' + state.siteTitle;
   state.currentSlug = null;
   loadStats();
+  loadFriendsPage();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
