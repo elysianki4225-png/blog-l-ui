@@ -164,6 +164,22 @@ def _ip_or_none(value: str):
         return None
 
 
+def _canonical_ip(value: str) -> str:
+    """返回规范化的 IP 字符串；非法输入返回空串。
+
+    Uvicorn / Cloudflare 可能给出 ``[::ffff:1.2.3.4]`` 这类带方括号、或者
+    IPv4-mapped IPv6 形式。原样存进 visit_log / 限流键会让后面的
+    ``ipaddress.ip_address`` 解析失败，从而绕过 IPv4 封禁或造成同一访客
+    被拆成多个来源。这里统一成 IPv4 或普通 IPv6 文本。
+    """
+    ip = _ip_or_none(value)
+    if ip is None:
+        return ""
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return str(ip)
+
+
 def _is_cf_ip(value: str) -> bool:
     ip = _ip_or_none(value)
     return bool(ip and any(ip in net for net in _CF_NETS))
@@ -182,7 +198,9 @@ def client_ip_from_parts(peer: str, headers) -> str:
     「peer 是回环地址」和「peer 本身是 CF 网段」两种情况，否则开了 CF 小黄云
     后所有访客都会被记成同一个边缘 IP，登录限流和访问统计全部失真。
     """
-    peer = str(peer or "").strip()
+    peer_raw = str(peer or "").strip()
+    # 先把 peer 规范成普通 IP 文本，再判断它是不是回环 / CF 边缘。
+    peer = _canonical_ip(peer_raw) or peer_raw
     xff = headers.get("x-forwarded-for", "") if headers else ""
     candidate = str(xff).split(",")[-1].strip() if xff else ""
     peer_trusted = peer in ("127.0.0.1", "::1") or _is_cf_ip(peer)
@@ -190,9 +208,11 @@ def client_ip_from_parts(peer: str, headers) -> str:
         if _is_cf_ip(candidate) or _is_cf_ip(peer):
             cf_ip = headers.get("cf-connecting-ip", "") if headers else ""
             if cf_ip and _ip_or_none(cf_ip):
-                return str(cf_ip).strip()
-        return candidate
-    return peer or "0.0.0.0"
+                return _canonical_ip(cf_ip) or str(cf_ip).strip()
+        # 只规范化“确实是 IP”的值；非法 XFF 保持原样，避免把它回退成
+        # 本机 peer（那会让伪造 X-Forwarded-For 的请求被当成 self 跳过风控）。
+        return _canonical_ip(candidate) or candidate
+    return _canonical_ip(peer) or peer or "0.0.0.0"
 
 
 def client_ip(request: Request) -> str:

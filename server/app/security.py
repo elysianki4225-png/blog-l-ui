@@ -25,6 +25,15 @@ def hash_password(password: str) -> str:
     return f"{_ALGO}${PBKDF2_ITER}${salt.hex()}${dk.hex()}"
 
 
+# 登录时即使用户名不存在也做一次同成本的 PBKDF2，避免通过响应时间枚举管理员账号。
+# 只在模块加载时生成一次；随机密码本身不会保存，也不用于任何真实账号。
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_hex(32))
+
+
+def dummy_password_hash() -> str:
+    return _DUMMY_PASSWORD_HASH
+
+
 def verify_password(password: str, stored: str) -> bool:
     try:
         algo, iters, salt_hex, hash_hex = stored.split("$")
@@ -247,8 +256,12 @@ def remember_self_ip(ip: str) -> None:
 
 
 def _addr(ip: str):
-    """解析 IP；IPv4-mapped IPv6（::ffff:1.2.3.4）按 IPv4 处理，否则会误判成私网。"""
-    addr = ipaddress.ip_address((ip or "").strip().split("%", 1)[0])
+    """解析 IP；IPv4-mapped IPv6（::ffff:1.2.3.4）按 IPv4 处理，否则会误判成私网。
+
+    同时去掉代理有时会附带的方括号（``[::1]``）和 zone id。
+    """
+    raw = (ip or "").strip().split("%", 1)[0].strip().strip("[]")
+    addr = ipaddress.ip_address(raw)
     if addr.version == 6 and addr.ipv4_mapped:
         return addr.ipv4_mapped
     return addr
@@ -377,8 +390,10 @@ def purge_self_visits() -> dict:
 
 
 def ip_is_blocked(ip: str, db_connect) -> bool:
+    # 必须走 _addr：CF / Uvicorn 可能传进来 [::ffff:1.2.3.4] 或带 zone id 的
+    # 地址；直接用 ipaddress.ip_address 会解析失败，IPv4 封禁就被绕过了。
     try:
-        addr = ipaddress.ip_address(ip)
+        addr = _addr(ip)
     except ValueError:
         return False
     for _, net in blocklist(db_connect):

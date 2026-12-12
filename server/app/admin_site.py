@@ -270,8 +270,50 @@ async def _dns_uses_cloudflare(host: str) -> Optional[bool]:
     return False if found else None
 
 
+async def _public_host_check(host: str) -> tuple[bool, str]:
+    """公网测试前的地址检查：拒绝回环 / 内网 / 保留地址。
+
+    ``/site/test`` 会由服务器发起 HTTP(S) 请求。域名来自后台表单，虽然
+    validate_host 不允许直接填 IP，但 ``localhost`` 和 ``127.0.0.1.nip.io``
+    这类域名仍能把请求指向本机或云厂商 metadata。这里在发请求前解析并
+    检查全部分地址；只要有一个不是公网地址就拒绝。
+    """
+    name = (host or "").strip().lower().rstrip(".")
+    if not name:
+        return False, "域名为空，无法做公网测试"
+    if name == "localhost":
+        return False, "localhost 不是公网地址，已跳过公网访问测试"
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await asyncio.wait_for(
+            loop.run_in_executor(None, socket.getaddrinfo, name, None), timeout=6
+        )
+    except Exception as e:
+        return False, f"{name} 解析失败：{e}"
+    addrs: list[str] = []
+    for info in infos or []:
+        raw = str((info[4] or [""])[0]).split("%", 1)[0]
+        if not raw:
+            continue
+        try:
+            addr = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        if not addr.is_global:
+            return False, f"{name} 解析到非公网地址 {addr}，已拒绝公网访问测试（防止 SSRF）"
+        if str(addr) not in addrs:
+            addrs.append(str(addr))
+    if not addrs:
+        return False, f"{name} 没有解析到可用的公网地址"
+    return True, " / ".join(addrs[:4])
+
+
 async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
     hint = ""
+    public_ok, resolved = await _public_host_check(host)
+    if not public_ok:
+        return {"name": "公网访问", "ok": False, "detail": resolved,
+                "_via_cf": None, "_dns_cf": None, "_proxied": False}
     dns_cf = await _dns_uses_cloudflare(host)
     # 公网测试要按「DNS 实际怎么走」选地址，不能只看面板里的灰云/橙云开关：
     # 用户可能忘了打开小黄云开关，但 DNS 已经是橙云，这时去连 host:6666
@@ -294,7 +336,9 @@ async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
     # 这只影响后台的自检请求，不会放宽浏览器或业务请求的 TLS 校验。
     verify_tls = domain.tls_mode not in ("internal", "origin")
     try:
-        async with httpx.AsyncClient(timeout=10.0, verify=verify_tls, follow_redirects=True) as client:
+        # 不跟随跳转：否则一个公网域名可以 302 到 127.0.0.1 / metadata，
+        # 把后台的连通性测试变成 SSRF。这里只关心本站 /healthz 的直接响应。
+        async with httpx.AsyncClient(timeout=10.0, verify=verify_tls, follow_redirects=False) as client:
             r = await client.get(url)
         cf_ray = r.headers.get("cf-ray")
         server = r.headers.get("server", "")
