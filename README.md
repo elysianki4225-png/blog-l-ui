@@ -78,6 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 | `MYBLOG_PORT` | 后端监听端口，默认 `8080` |
 | `MYBLOG_STATUS_PORT` | 进度页端口，默认 `80`；`0` 表示关闭 |
 | `MYBLOG_SELF_IPS` | 追加「服务器自己的 IP」，逗号分隔；避免访问统计误记本机 |
+| `MYBLOG_MAX_BACKUP_MB` | 整站备份导入上限，默认 `64`，最高 `512` |
 | `MYBLOG_ASSUME_YES=1` | 跳过确认 |
 | `MYBLOG_DRY_RUN=1` | 只演练，不修改系统 |
 | `MYBLOG_ALLOW_REINSTALL=1` | 允许在已有安装上重跑，保留 `data/` 和域名配置 |
@@ -246,6 +247,7 @@ systemctl reload caddy
 后台的「备份与数据」可以：
 
 - 下载 / 推送整站 JSON（文章、媒体索引、设置、统计、封禁，不含密码和 Token）。
+- 整站 JSON 导入默认上限 64MB（导出不设上限）；站点较大时可用 `MYBLOG_MAX_BACKUP_MB` 调高（最高 512）。
 - 只导出 / 导入设置。
 - 导入前自动快照当前数据库。
 - 打包下载全部媒体 + 文章与媒体索引（`.tar.gz`，流式生成，不占服务器临时磁盘）。

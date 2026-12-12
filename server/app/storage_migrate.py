@@ -188,10 +188,13 @@ async def start_migration(direction: str) -> dict:
 
 async def _run() -> None:
     direction = job.direction
-    token, chat_id = _tg_binding()
-    rows = _media_rows("WHERE storage = 'local'" if direction == "local_to_tg" else "WHERE storage = 'telegram'")
-    client = TelegramClient(token) if token else None
     try:
+        # 取绑定 / 读媒体列表也可能失败（DB 损坏、权限、连接池耗尽）。
+        # 这些初始化必须放在 try 内，否则后台任务直接异常退出，job.state
+        # 会永远停在 running，之后所有迁移请求都被 409 拒绝。
+        token, chat_id = _tg_binding()
+        rows = _media_rows("WHERE storage = 'local'" if direction == "local_to_tg" else "WHERE storage = 'telegram'")
+        client = TelegramClient(token) if token else None
         for row in rows:
             if job.cancel_requested:
                 job.state = "cancelled"
