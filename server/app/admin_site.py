@@ -246,50 +246,32 @@ async def _check_through_caddy(host: str, domain: site_config.DomainConfig) -> d
 _CF_NETS = tuple(ipaddress.ip_network(n) for n in site_config.CF_IPV4 + site_config.CF_IPV6)
 
 
-async def _dns_uses_cloudflare(host: str) -> Optional[bool]:
-    """主机名当前解析结果是否落在 Cloudflare 的出口网段。None 表示解析失败。"""
-    if host in ("localhost",):
-        return False
-    try:
-        infos = await asyncio.wait_for(
-            asyncio.get_running_loop().run_in_executor(None, socket.getaddrinfo, host, None),
-            timeout=6,
-        )
-    except Exception:
-        return None
-    found = False
-    for info in infos:
-        addr = str(info[4][0]).split("%")[0]
+def _addresses_use_cloudflare(addresses: list[str]) -> bool:
+    """仅根据已检查并将在实际连接中固定使用的地址判断是否是 Cloudflare。"""
+    for address in addresses:
         try:
-            ip = ipaddress.ip_address(addr)
+            ip = ipaddress.ip_address(address)
         except ValueError:
             continue
-        found = True
         if any(ip in net for net in _CF_NETS):
             return True
-    return False if found else None
+    return False
 
 
-async def _public_host_check(host: str) -> tuple[bool, str]:
-    """公网测试前的地址检查：拒绝回环 / 内网 / 保留地址。
-
-    ``/site/test`` 会由服务器发起 HTTP(S) 请求。域名来自后台表单，虽然
-    validate_host 不允许直接填 IP，但 ``localhost`` 和 ``127.0.0.1.nip.io``
-    这类域名仍能把请求指向本机或云厂商 metadata。这里在发请求前解析并
-    检查全部分地址；只要有一个不是公网地址就拒绝。
-    """
+async def _public_host_check(host: str) -> tuple[bool, str, list[str]]:
+    """解析并检查公网地址；后续连接必须固定使用这里返回的 IP，避免 DNS rebinding。"""
     name = (host or "").strip().lower().rstrip(".")
     if not name:
-        return False, "域名为空，无法做公网测试"
+        return False, "域名为空，无法做公网测试", []
     if name == "localhost":
-        return False, "localhost 不是公网地址，已跳过公网访问测试"
+        return False, "localhost 不是公网地址，已跳过公网访问测试", []
     loop = asyncio.get_running_loop()
     try:
         infos = await asyncio.wait_for(
             loop.run_in_executor(None, socket.getaddrinfo, name, None), timeout=6
         )
     except Exception as e:
-        return False, f"{name} 解析失败：{e}"
+        return False, f"{name} 解析失败：{e}", []
     addrs: list[str] = []
     for info in infos or []:
         raw = str((info[4] or [""])[0]).split("%", 1)[0]
@@ -300,27 +282,100 @@ async def _public_host_check(host: str) -> tuple[bool, str]:
         except ValueError:
             continue
         if not addr.is_global:
-            return False, f"{name} 解析到非公网地址 {addr}，已拒绝公网访问测试（防止 SSRF）"
+            return False, f"{name} 解析到非公网地址 {addr}，已拒绝公网访问测试（防止 SSRF）", []
         if str(addr) not in addrs:
             addrs.append(str(addr))
     if not addrs:
-        return False, f"{name} 没有解析到可用的公网地址"
-    return True, " / ".join(addrs[:4])
+        return False, f"{name} 没有解析到可用的公网地址", []
+    # 限制连接尝试数；所有解析结果仍已先经过公网地址检查。
+    return True, " / ".join(addrs[:4]), addrs[:8]
+
+
+async def _pinned_healthcheck(host: str, port: int, addresses: list[str],
+                              use_tls: bool, verify_tls: bool) -> tuple[int, dict[str, str]]:
+    """只连接已经校验过的 IP，同时保留原 Host 与 TLS SNI；绝不重新解析 host。
+
+    仅发起固定的 GET /healthz，并仅读取状态行和响应头；不跟随重定向、不读取响应体。
+    """
+    errors = []
+    for address in addresses:
+        writer = None
+        deadline = asyncio.get_running_loop().time() + 10.0
+
+        def remaining() -> float:
+            return max(0.01, deadline - asyncio.get_running_loop().time())
+
+        try:
+            context = None
+            server_hostname = None
+            if use_tls:
+                context = ssl.create_default_context()
+                if not verify_tls:
+                    context.check_hostname = False
+                    context.verify_mode = ssl.CERT_NONE
+                context.set_alpn_protocols(["http/1.1"])
+                server_hostname = host
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(
+                    host=address, port=port, ssl=context, server_hostname=server_hostname,
+                ),
+                timeout=remaining(),
+            )
+            host_header = f"[{host}]" if ":" in host and not host.startswith("[") else host
+            if port != (443 if use_tls else 80):
+                host_header = f"{host_header}:{port}"
+            writer.write(
+                f"GET /healthz HTTP/1.1\r\nHost: {host_header}\r\n"
+                "Connection: close\r\nUser-Agent: myblog-site-healthcheck\r\n\r\n"
+                .encode("ascii")
+            )
+            await asyncio.wait_for(writer.drain(), timeout=remaining())
+            status_line = await asyncio.wait_for(reader.readline(), timeout=remaining())
+            if len(status_line) > 8192:
+                raise ValueError("响应状态行过长")
+            parts = status_line.decode("latin-1").strip().split(" ", 2)
+            if len(parts) < 2 or not parts[0].startswith("HTTP/"):
+                raise ValueError("响应状态行格式无效")
+            status = int(parts[1])
+            response_headers: dict[str, str] = {}
+            total = len(status_line)
+            while True:
+                line = await asyncio.wait_for(reader.readline(), timeout=remaining())
+                total += len(line)
+                if total > 65536:
+                    raise ValueError("响应头超过 64 KiB")
+                if line in (b"\r\n", b"\n", b""):
+                    break
+                key, sep, value = line.decode("latin-1").partition(":")
+                if sep:
+                    response_headers[key.strip().lower()] = value.strip()
+            return status, response_headers
+        except Exception as e:
+            errors.append(f"{address}: {e}")
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+    raise OSError("所有已校验的公网地址均连接失败：" + "；".join(errors[:3]))
 
 
 async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
     hint = ""
-    public_ok, resolved = await _public_host_check(host)
+    public_ok, resolved, addresses = await _public_host_check(host)
     if not public_ok:
         return {"name": "公网访问", "ok": False, "detail": resolved,
                 "_via_cf": None, "_dns_cf": None, "_proxied": False}
-    dns_cf = await _dns_uses_cloudflare(host)
+    dns_cf = _addresses_use_cloudflare(addresses)
     # 公网测试要按「DNS 实际怎么走」选地址，不能只看面板里的灰云/橙云开关：
     # 用户可能忘了打开小黄云开关，但 DNS 已经是橙云，这时去连 host:6666
     # 实际连的是 Cloudflare 边缘的 6666（CF 不开放），必然失败。
     proxied = bool(domain.cf_proxy or dns_cf)
     if proxied:
         url = f"https://{host}/healthz"
+        use_tls, port = True, 443
         origin_port = domain.http_port if domain.tls_mode == "off" else domain.https_port
         default_port = 80 if domain.tls_mode == "off" else 443
         if origin_port != default_port:
@@ -328,9 +383,11 @@ async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
             hint = (f"；源站 {scheme} 端口是 {origin_port}：确认 Cloudflare Origin Rules 已把回源端口改到 "
                     f"{origin_port}，并在服务器防火墙 / 云安全组放行")
     elif domain.tls_mode == "off":
-        url = f"http://{host}" + ("" if domain.http_port == 80 else f":{domain.http_port}") + "/healthz"
+        port, use_tls = domain.http_port, False
+        url = f"http://{host}" + ("" if port == 80 else f":{port}") + "/healthz"
     else:
-        url = f"https://{host}" + ("" if domain.https_port == 443 else f":{domain.https_port}") + "/healthz"
+        port, use_tls = domain.https_port, True
+        url = f"https://{host}" + ("" if port == 443 else f":{port}") + "/healthz"
     # internal = Caddy 自签内部 CA；origin = Cloudflare Origin CA。两者都不在
     # 系统信任库里，用 verify=True 去测公网地址会「明明能访问却报证书错误」。
     # 这只影响后台的自检请求，不会放宽浏览器或业务请求的 TLS 校验。
@@ -338,12 +395,13 @@ async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
     try:
         # 不跟随跳转：否则一个公网域名可以 302 到 127.0.0.1 / metadata，
         # 把后台的连通性测试变成 SSRF。这里只关心本站 /healthz 的直接响应。
-        async with httpx.AsyncClient(timeout=10.0, verify=verify_tls, follow_redirects=False) as client:
-            r = await client.get(url)
-        cf_ray = r.headers.get("cf-ray")
-        server = r.headers.get("server", "")
+        status_code, response_headers = await _pinned_healthcheck(
+            host, port, addresses, use_tls, verify_tls,
+        )
+        cf_ray = response_headers.get("cf-ray")
+        server = response_headers.get("server", "")
         via_cf = bool(cf_ray) or "cloudflare" in server.lower()
-        detail = f"{url} → {r.status_code}"
+        detail = f"{url} → {status_code}"
         if domain.tls_mode in ("internal", "origin"):
             detail += "；自检已跳过证书链校验（该模式使用内部 / 源站 CA）"
         if via_cf:
@@ -354,9 +412,9 @@ async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
             detail += "；DNS 实际已指向 Cloudflare，但本站配置里小黄云开关是关的：测试已按 CF 公网地址访问，建议打开「套了小黄云」并保存"
         elif dns_cf is False and domain.cf_proxy:
             detail += "；⚠️ 面板勾了小黄云，但 DNS 现在没解析到 Cloudflare，先确认 DNS 是橙云"
-        if r.status_code != 200:
+        if status_code != 200:
             detail += hint
-        return {"name": "公网访问", "ok": r.status_code == 200, "detail": detail,
+        return {"name": "公网访问", "ok": status_code == 200, "detail": detail,
                 "_via_cf": via_cf, "_dns_cf": dns_cf, "_proxied": proxied}
     except Exception as e:
         return {"name": "公网访问", "ok": False, "detail": f"{url} 打不开：{e}{hint}",
