@@ -101,9 +101,11 @@ def _public_friends(conn, limit: int = PUBLIC_FRIEND_LIMIT) -> list:
     return [_friend_dict(r) for r in rows]
 
 
-def get_public_friends(limit: int = PUBLIC_FRIEND_LIMIT) -> list:
-    with db.connect() as conn:
+def get_public_friends(limit: int = PUBLIC_FRIEND_LIMIT, conn=None) -> list:
+    if conn is not None:
         return _public_friends(conn, limit)
+    with db.connect() as owned:
+        return _public_friends(owned, limit)
 
 
 def export_friends(conn=None) -> list:
@@ -283,23 +285,27 @@ def _album_query(admin: bool, page: int, per_page: int, album_id: Optional[int] 
     }
 
 
-def get_album_summary(preview: int = 6) -> dict:
+def get_album_summary(preview: int = 6, conn=None) -> dict:
     preview = max(0, min(12, int(preview or 0)))
-    with db.connect() as conn:
-        total = conn.execute(
+    def _read(owned):
+        total = owned.execute(
             "SELECT COUNT(*) FROM album_photos a JOIN media m ON m.id = a.media_id"
         ).fetchone()[0]
         # 前台侧栏已不再展示最近照片；preview=0 时只回计数，省掉一次照片查询。
         rows = []
         if preview:
-            rows = conn.execute(
+            rows = owned.execute(
                 "SELECT a.id, a.album_id, a.media_id, a.caption, a.sort_order, a.created_at, "
                 "m.filename, m.size, m.storage "
                 "FROM album_photos a JOIN media m ON m.id = a.media_id "
                 "ORDER BY a.id DESC LIMIT ?",
                 (preview,),
             ).fetchall()
-    return {"count": int(total), "preview": [_album_item(r) for r in rows]}
+        return {"count": int(total), "preview": [_album_item(r) for r in rows]}
+    if conn is not None:
+        return _read(conn)
+    with db.connect() as owned:
+        return _read(owned)
 
 
 def _album_dict(row) -> dict:
@@ -316,16 +322,20 @@ def _album_dict(row) -> dict:
     }
 
 
-def get_public_albums() -> list:
-    with db.connect() as conn:
-        rows = conn.execute(
+def get_public_albums(conn=None) -> list:
+    def _read(owned):
+        rows = owned.execute(
             "SELECT al.id, al.name, al.description, al.sort_order, COUNT(a.id) AS count, "
             "(SELECT p.id FROM album_photos p WHERE p.album_id = al.id "
             " ORDER BY p.sort_order ASC, p.id DESC LIMIT 1) AS cover_photo_id "
             "FROM albums al LEFT JOIN album_photos a ON a.album_id = al.id "
             "GROUP BY al.id ORDER BY al.sort_order ASC, al.id ASC"
         ).fetchall()
-    return [_album_dict(r) for r in rows]
+        return [_album_dict(r) for r in rows]
+    if conn is not None:
+        return _read(conn)
+    with db.connect() as owned:
+        return _read(owned)
 
 
 def export_albums(conn=None) -> list:

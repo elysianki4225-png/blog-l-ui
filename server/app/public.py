@@ -5,6 +5,7 @@ import os
 import re
 import weakref
 from pathlib import Path
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -352,8 +353,11 @@ def _safe_avatar_url(url: str) -> bool:
     return url.startswith("/media/") or url.startswith("/static/") or url.startswith("http://") or url.startswith("https://")
 
 
-def _media_mime_lookup(media_id: int):
-    with db.connect() as conn:
+def _media_mime_lookup(media_id: int, conn=None):
+    if conn is None:
+        with db.connect() as owned:
+            row = owned.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+    else:
         row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
     return row["mime"] if row else None
 
@@ -408,13 +412,15 @@ def _parse_social_links(raw: str) -> list:
     return out
 
 
-def get_author_profile() -> dict:
-    """管理员资料：管理员在面板里设置；留空时回退到内置占位头像与默认文案。"""
-    cfg = common.get_settings_dict([
-        "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
-        "author_frame", "author_frame_css",
-        "about_bio", "about_email", "about_website", "about_social",
-    ])
+AUTHOR_SETTING_KEYS = [
+    "author_name", "author_bio", "author_avatar", "author_gender", "author_gender_custom",
+    "author_frame", "author_frame_css", "about_bio", "about_email", "about_website", "about_social",
+]
+
+
+def get_author_profile(cfg: Optional[dict] = None, conn=None) -> dict:
+    """管理员资料：可复用预读设置/连接，批量首屏渲染时避免反复查库。"""
+    cfg = cfg or common.get_settings_dict(AUTHOR_SETTING_KEYS, conn=conn)
     name = (cfg["author_name"] or "").strip()
     bio = (cfg["author_bio"] or "").strip()
     avatar = (cfg["author_avatar"] or "").strip()
@@ -422,7 +428,7 @@ def get_author_profile() -> dict:
         avatar = ""
     # 历史设置可能指向 SVG / TIFF 等 <img> 显示不出来的媒体，回退占位头像，
     # 避免首页和关于页出现裂图。
-    if avatar and not display_image_url_ok(avatar, _media_mime_lookup):
+    if avatar and not display_image_url_ok(avatar, lambda media_id: _media_mime_lookup(media_id, conn)):
         avatar = ""
     gender = normalize_gender(cfg["author_gender"])
     gender_custom = normalize_gender_custom(cfg["author_gender_custom"])
@@ -456,9 +462,9 @@ def get_author_profile() -> dict:
     }
 
 
-def get_announcement() -> dict:
-    """首页公告：只有开关打开且内容非空时才公开。"""
-    s = common.get_settings_dict(["announcement_enabled", "announcement_text"])
+def get_announcement(s: Optional[dict] = None, conn=None) -> dict:
+    """首页公告：可复用首屏预读设置；只有开关打开且内容非空时才公开。"""
+    s = s or common.get_settings_dict(["announcement_enabled", "announcement_text"], conn=conn)
     text = (s["announcement_text"] or "").strip()
     enabled = s["announcement_enabled"] == "1" and bool(text)
     return {"enabled": enabled, "text": text if enabled else ""}
@@ -483,7 +489,9 @@ async def public_stats():
     }
 
 
-def get_site_title() -> str:
+def get_site_title(settings: Optional[dict] = None, conn=None) -> str:
+    if settings is not None:
+        return settings.get("site_title") or "我的博客"
     return common.get_setting("site_title", "我的博客") or "我的博客"
 
 
@@ -503,9 +511,9 @@ def is_valid_icp_number(value) -> bool:
     return bool(ICP_NUMBER_RE.fullmatch(str(value or "").strip()))
 
 
-def get_icp() -> dict:
-    """备案信息：开关 + 备案号（只在开启且填了号码时显示）。"""
-    s = common.get_settings_dict(["icp_enabled", "icp_number"])
+def get_icp(s: Optional[dict] = None, conn=None) -> dict:
+    """备案信息：可复用首屏预读设置，只在开启且填了号码时显示。"""
+    s = s or common.get_settings_dict(["icp_enabled", "icp_number"], conn=conn)
     number = (s["icp_number"] or "").strip()
     # 历史数据里可能有旧格式；格式不合法的值不再展示，避免页脚出现错号
     if number and not is_valid_icp_number(number):
@@ -514,15 +522,15 @@ def get_icp() -> dict:
     return {"enabled": enabled, "number": number if enabled else "", "link": ICP_LINK}
 
 
-def get_ads() -> dict:
-    """博客广告配置：结构化广告（图片 / 文字）、旧版 HTML 广告位、第三方脚本。
+ADS_SETTING_KEYS = [
+    "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
+    "ads_home", "ads_post", "ads_rotate_seconds",
+]
 
-    只在开启时返回具体内容，避免关掉之后还往页面里塞东西。
-    """
-    s = common.get_settings_dict([
-        "ads_enabled", "ads_slot_top", "ads_slot_post", "ads_script", "adblock_block",
-        "ads_home", "ads_post", "ads_rotate_seconds",
-    ])
+
+def get_ads(s: Optional[dict] = None, conn=None) -> dict:
+    """博客广告配置：可复用批量预读设置和数据库连接。"""
+    s = s or common.get_settings_dict(ADS_SETTING_KEYS, conn=conn)
     enabled = s["ads_enabled"] == "1"
     if not enabled:
         return {
@@ -536,7 +544,12 @@ def get_ads() -> dict:
             return bool(row and ads.image_mime_ok(row["mime"]))
         return ok
 
-    with db.connect() as conn:
+    if conn is None:
+        with db.connect() as owned:
+            image_ok = _image_ok(owned)
+            home_ads = ads.for_public(s["ads_home"], image_ok)
+            post_ads = ads.for_public(s["ads_post"], image_ok)
+    else:
         image_ok = _image_ok(conn)
         home_ads = ads.for_public(s["ads_home"], image_ok)
         post_ads = ads.for_public(s["ads_post"], image_ok)
@@ -550,6 +563,29 @@ def get_ads() -> dict:
         "post_ads": post_ads,
         "rotate": ads.rotate_seconds(s["ads_rotate_seconds"] or ads.DEFAULT_ROTATE),
     }
+
+
+HOME_SETTING_KEYS = list(dict.fromkeys(
+    ["site_title", "favicon_url", "announcement_enabled", "announcement_text", "icp_enabled", "icp_number"]
+    + AUTHOR_SETTING_KEYS + ADS_SETTING_KEYS
+))
+
+
+def get_home_boot_data() -> dict:
+    """一次连接、一次设置批量读取，准备首页首屏需要的公开资料。"""
+    with db.connect() as conn:
+        settings = common.get_settings_dict(HOME_SETTING_KEYS, conn=conn)
+        return {
+            "site_title": get_site_title(settings),
+            "favicon_url": settings.get("favicon_url", ""),
+            "author": get_author_profile(settings, conn),
+            "announcement": get_announcement(settings, conn),
+            "icp": get_icp(settings, conn),
+            "ads": get_ads(settings, conn),
+            "friends": community.get_public_friends(conn=conn),
+            "albums": community.get_public_albums(conn=conn),
+            "album": community.get_album_summary(preview=0, conn=conn),
+        }
 
 
 @router.get("/api/site/meta")
