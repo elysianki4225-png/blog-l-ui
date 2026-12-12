@@ -59,7 +59,8 @@ const searchInput = $('#searchInput');
 const searchClear = $('#searchClear');
 const pageSub = $('#pageSub');
 const albumView = $('#viewAlbum');
-const views = [listView, readerView, aboutView, albumView];
+const commentsView = $('#viewComments');
+const views = [listView, readerView, aboutView, albumView, commentsView];
 
 /* ---------- 工具 ---------- */
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -412,6 +413,7 @@ async function loadAlbumPage(page, append) {
 }
 
 function showAlbum() {
+  closeCommentGallery();
   if (postAbort) { postAbort.abort(); postAbort = null; }
   applyPostCustom('', '');
   releaseReader();
@@ -714,6 +716,7 @@ function goPage(next, opts) {
 let postAbort = null;
 async function openPost(slug) {
   // 快速连点时只认最后一次：旧请求直接中止，避免晚到的内容盖掉新文章
+  closeCommentGallery();
   if (postAbort) postAbort.abort();
   const ctrl = new AbortController();
   postAbort = ctrl;
@@ -995,6 +998,7 @@ function releaseReader() {
 }
 
 function showHome() {
+  closeCommentGallery();
   if (postAbort) { postAbort.abort(); postAbort = null; }
   applyPostCustom('', '');
   releaseReader();
@@ -1006,6 +1010,7 @@ function showHome() {
 }
 
 function showAbout() {
+  closeCommentGallery();
   if (postAbort) { postAbort.abort(); postAbort = null; }
   applyPostCustom('', '');
   releaseReader();
@@ -1016,6 +1021,25 @@ function showAbout() {
   loadStats();
 }
 
+function showComments() {
+  closeCommentGallery();
+  if (postAbort) { postAbort.abort(); postAbort = null; }
+  applyPostCustom('', '');
+  releaseReader();
+  showView(commentsView);
+  setActiveNav('navComments');
+  document.title = '留言板 · ' + state.siteTitle;
+  state.currentSlug = null;
+  loadStats();
+  ensureCommentTurnstile(true);
+  if (!commentBoardState.loaded && commentBoardList) {
+    commentBoardList.innerHTML = '<div class="comment-board-empty">正在加载留言…</div>';
+  }
+  // 每次进入都取最新一页，管理员刚改的频率 / 审核状态也能立刻反映出来。
+  loadCommentBoardPage(1, false);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 function route() {
   const hash = location.hash || '#/';
   const post = hash.match(/^#\/post\/([^/?#]+)/);
@@ -1023,6 +1047,7 @@ function route() {
   const page = hash.match(/^#\/page\/(\d+)/);
   if (post) openPost(safeDecode(post[1]));
   else if (/^#\/about\/?$/.test(hash)) showAbout();
+  else if (/^#\/comments\/?$/.test(hash)) showComments();
   else if (/^#\/album\/?$/.test(hash)) showAlbum();
   else if (tag) {
     showHome();
@@ -1149,6 +1174,10 @@ $('#navAbout').addEventListener('click', () => {
   setDrawer(false);
   if (location.hash !== '#/about') location.hash = '#/about';
 });
+$('#navComments')?.addEventListener('click', () => {
+  setDrawer(false);
+  openCommentBoard();
+});
 $('#navAlbum')?.addEventListener('click', () => {
   setDrawer(false);
   if (location.hash !== '#/album') location.hash = '#/album';
@@ -1229,7 +1258,6 @@ const commentBoardState = {
   token: '', galleryIds: [], galleryIndex: 0, turnstileBusy: false,
   config: { enabled: true, turnstile: false, site_key: '', max_images: 7, rate_limit: 5, rate_window_minutes: 10 }
 };
-const commentModal = $('#commentBoard');
 const commentBoardList = $('#commentBoardList');
 const commentImagePreview = $('#commentImagePreview');
 const commentGallery = $('#commentGallery');
@@ -1247,21 +1275,28 @@ function commentConfig(cfg) {
   stateCfg.turnstile = !!cfg.turnstile;
   stateCfg.site_key = String(cfg.site_key || '');
   stateCfg.max_images = Math.max(1, Math.min(7, Number(cfg.max_images) || 7));
-  stateCfg.rate_limit = Math.max(0, Number(cfg.rate_limit) || 0);
-  stateCfg.rate_window_minutes = Math.max(1, Number(cfg.rate_window_minutes) || 10);
+  const limit = Number(cfg.rate_limit);
+  if (Number.isFinite(limit)) stateCfg.rate_limit = Math.max(0, Math.min(100, Math.trunc(limit)));
+  const windowMinutes = Number(cfg.rate_window_minutes);
+  if (Number.isFinite(windowMinutes)) {
+    stateCfg.rate_window_minutes = Math.max(1, Math.min(1440, Math.trunc(windowMinutes)));
+  }
   const side = $('#sideMessages');
   if (side) side.hidden = !stateCfg.enabled;
+  const nav = $('#navComments');
+  if (nav) nav.hidden = !stateCfg.enabled;
   const hint = $('#commentImageHint');
   if (hint) hint.textContent = `最多 ${stateCfg.max_images} 张，每张不超过 8MB；留言里默认先展示 3 张`;
   const rate = $('#commentRateHint');
   if (rate) {
+    // 0 表示后台关闭了频率限制；不要显示“最多 0 条”这种自相矛盾的提示。
     rate.textContent = stateCfg.rate_limit > 0
       ? `同一网络每 ${stateCfg.rate_window_minutes} 分钟最多 ${stateCfg.rate_limit} 条留言。`
-      : '';
+      : '不限留言频率，慢慢写就好。';
   }
   if (!stateCfg.enabled) closeCommentBoard();
-  // 配置是异步读回来的：如果弹层已经打开，补渲染一次验证组件。
-  if (stateCfg.enabled && stateCfg.turnstile && commentModal && !commentModal.hidden) {
+  // 配置是异步读回来的：如果留言页已经打开，补渲染一次验证组件。
+  if (stateCfg.enabled && stateCfg.turnstile && commentsView && !commentsView.hidden) {
     ensureCommentTurnstile();
   }
   return stateCfg;
@@ -1278,9 +1313,13 @@ function commentSidebarHTML(items, total) {
 function renderCommentSidebar(items, total) {
   const list = $('#sideMessageList');
   const count = $('#sideMessageCount');
-  if (!list) return;
-  list.innerHTML = commentSidebarHTML(items, total);
+  const badge = $('#navCommentCount');
+  if (list) list.innerHTML = commentSidebarHTML(items, total);
   if (count) count.textContent = fmtNum(total);
+  if (badge) {
+    badge.textContent = fmtNum(total);
+    badge.hidden = !total;
+  }
 }
 
 function commentImagesHTML(c) {
@@ -1295,11 +1334,15 @@ function commentImagesHTML(c) {
 
 function commentItemHTML(c) {
   const reply = c.reply ? `<div class="comment-reply"><b>博主回复</b><p>${esc(c.reply)}</p></div>` : '';
+  const initial = esc(Array.from(String(c.name || '?'))[0] || '?');
   return `<article class="comment-item" data-comment-id="${c.id}">
-    <div class="comment-head"><b>${esc(c.name)}</b><time datetime="${esc(c.created_at || '')}">${esc(fmtCommentDate(c.created_at))}</time></div>
-    <div class="comment-body">${esc(c.content)}</div>
-    ${commentImagesHTML(c)}
-    ${reply}
+    <span class="comment-avatar" aria-hidden="true">${initial}</span>
+    <div class="comment-item-main">
+      <div class="comment-head"><b>${esc(c.name)}</b><time datetime="${esc(c.created_at || '')}">${esc(fmtCommentDate(c.created_at))}</time></div>
+      <div class="comment-body">${esc(c.content)}</div>
+      ${commentImagesHTML(c)}
+      ${reply}
+    </div>
   </article>`;
 }
 
@@ -1354,7 +1397,13 @@ async function loadCommentBoardPage(page, append) {
     renderCommentBoard();
     renderCommentSidebar(commentBoardState.items, commentBoardState.total);
   } catch (e) {
-    if (seq === commentBoardState.req) snack(e.message || '留言加载失败');
+    if (seq === commentBoardState.req) {
+      snack(e.message || '留言加载失败');
+      // 第一次进入且完全没有旧数据时，别让页面一直停在“正在加载”。
+      if (!commentBoardState.loaded && commentBoardList) {
+        commentBoardList.innerHTML = '<div class="comment-board-empty">留言暂时加载失败，刷新或稍后再试。</div>';
+      }
+    }
   } finally {
     if (seq === commentBoardState.req) commentBoardState.loading = false;
   }
@@ -1397,28 +1446,20 @@ function ensureCommentTurnstile(force) {
 
 function openCommentBoard() {
   if (!commentBoardState.config.enabled) { snack('留言板已关闭'); return; }
-  if (!commentModal) return;
-  commentModal.hidden = false;
-  document.body.classList.add('comment-modal-open');
-  ensureCommentTurnstile(true);
-  if (!commentBoardState.loaded && commentBoardList) {
-    commentBoardList.innerHTML = '<div class="comment-board-empty">正在加载留言…</div>';
+  if (location.hash !== '#/comments') {
+    location.hash = '#/comments';
+    return;
   }
-  // 每次打开都从第一页取最新留言；列表本身分页，不会因此变慢。
-  loadCommentBoardPage(1, false);
-  const nameInput = $('#commentName');
-  if (nameInput && !nameInput.value) setTimeout(() => nameInput.focus({ preventScroll: true }), 80);
+  showComments();
 }
 
 function closeCommentBoard() {
-  if (!commentModal || commentModal.hidden) return;
-  commentModal.hidden = true;
-  document.body.classList.remove('comment-modal-open');
-  commentBoardState.token = '';
-  commentBoardState.turnstileBusy = false;
-  const box = $('#commentTurnstile');
-  if (box) { box.innerHTML = ''; box.hidden = true; }
+  // 留言板不再是弹层；配置被后台关闭时，从留言页退回首页。
   closeCommentGallery();
+  if (commentsView && !commentsView.hidden) {
+    if (/^#\/comments\/?$/.test(location.hash)) location.hash = '#/';
+    else showHome();
+  }
 }
 
 function renderCommentImagePreview() {
@@ -1516,7 +1557,7 @@ function openCommentGallery(ids, index) {
   commentBoardState.galleryIds = ids;
   commentBoardState.galleryIndex = Math.max(0, Math.min(ids.length - 1, Number(index) || 0));
   commentGallery.hidden = false;
-  document.body.classList.add('comment-modal-open');
+  document.body.classList.add('comment-gallery-open');
   renderCommentGallery();
 }
 
@@ -1539,7 +1580,7 @@ function closeCommentGallery() {
   commentGallery.hidden = true;
   const img = $('#commentGalleryImg');
   if (img) img.removeAttribute('src');
-  if (commentModal && commentModal.hidden) document.body.classList.remove('comment-modal-open');
+  document.body.classList.remove('comment-gallery-open');
 }
 
 // 侧栏 / 弹层里所有图片点击统一在这里处理
@@ -1554,10 +1595,13 @@ document.addEventListener('click', (e) => {
 
 if ($('#openCommentBoard')) $('#openCommentBoard').addEventListener('click', openCommentBoard);
 if ($('#openCommentBoardAll')) $('#openCommentBoardAll').addEventListener('click', openCommentBoard);
-if ($('#commentBoardClose')) $('#commentBoardClose').addEventListener('click', closeCommentBoard);
-if (commentModal) commentModal.addEventListener('click', (e) => { if (e.target === commentModal) closeCommentBoard(); });
 if ($('#commentMoreBtn')) $('#commentMoreBtn').addEventListener('click', () => {
   if (commentBoardState.page < commentBoardState.pages) loadCommentBoardPage(commentBoardState.page + 1, true);
+});
+// 从后台设置页切回博客时，重新取一次第一页：频率提示和留言列表都跟后台保持一致。
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (commentsView && !commentsView.hidden) loadCommentBoardPage(1, false);
 });
 if ($('#commentForm')) $('#commentForm').addEventListener('submit', submitComment);
 if ($('#commentRandomName')) $('#commentRandomName').addEventListener('click', () => {
@@ -1602,8 +1646,7 @@ if (commentGallery) commentGallery.addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (commentGallery && !commentGallery.hidden) { closeCommentGallery(); return; }
-  if (commentModal && !commentModal.hidden) closeCommentBoard();
+  if (commentGallery && !commentGallery.hidden) closeCommentGallery();
 });
 
 /* ---------- 回到顶部 ---------- */

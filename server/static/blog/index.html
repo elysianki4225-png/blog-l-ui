@@ -25,7 +25,7 @@
 <link rel="preload" href="/static/shared/fonts/lxgw-wenkai-lite-regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261215a">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261215a">
-<link rel="stylesheet" href="/static/blog/blog.css?v=20261215a">
+<link rel="stylesheet" href="/static/blog/blog.css?v=20261216a">
 </head>
 <body class="blog-body">
 
@@ -84,6 +84,10 @@
       </button>
       <button class="nav-item" id="navAbout">
         <span data-icon="user" data-icon-class="sm"></span><span class="nav-text">关于</span>
+      </button>
+      <button class="nav-item" id="navComments" hidden>
+        <span data-icon="message" data-icon-class="sm"></span><span class="nav-text">留言</span>
+        <b class="nav-badge" id="navCommentCount" hidden>0</b>
       </button>
       <button class="nav-item" id="navAlbum" hidden>
         <span data-icon="image" data-icon-class="sm"></span><span class="nav-text">相册</span>
@@ -217,6 +221,72 @@
       </div>
     </section>
 
+    <!-- 留言 -->
+    <section id="viewComments" hidden>
+      <div class="page-head">
+        <h2 class="page-title"><span class="page-title-ic" data-icon="message"></span>留言板</h2>
+        <p class="page-sub">把想说的话留在这里，让风替你把心意轻轻说给世界听。</p>
+      </div>
+
+      <div class="comment-page-grid">
+        <section class="comment-panel comment-compose glass" aria-labelledby="commentComposeTitle">
+          <header class="comment-panel-head">
+            <div>
+              <h3 id="commentComposeTitle">写下你的话</h3>
+              <p>不必很长，真心就好。</p>
+            </div>
+            <span class="comment-panel-icon" aria-hidden="true"><span data-icon="edit"></span></span>
+          </header>
+
+          <form class="comment-form" id="commentForm" novalidate>
+            <div class="comment-form-row">
+              <div class="field">
+                <label for="commentName">名字 <span class="required">*</span></label>
+                <div class="comment-name-box">
+                  <input id="commentName" name="name" type="text" maxlength="40" autocomplete="nickname" required placeholder="怎么称呼你？">
+                  <button class="btn btn-outlined btn-sm" id="commentRandomName" type="button" title="随机组合一个中文名字"><span data-icon="refresh" data-icon-class="sm"></span>随机</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="commentEmail">邮箱 <span class="comment-optional">（选填，不会公开）</span></label>
+                <input id="commentEmail" name="email" type="email" maxlength="120" autocomplete="email" placeholder="example@example.com">
+              </div>
+            </div>
+            <div class="field">
+              <label for="commentContent">留言 <span class="required">*</span></label>
+              <textarea id="commentContent" name="content" rows="4" maxlength="2000" required placeholder="写下此刻想说的话，最多 2000 字…"></textarea>
+            </div>
+            <div class="comment-image-field">
+              <div class="comment-image-head">
+                <label class="comment-upload-btn" for="commentImages"><span data-icon="image" data-icon-class="sm"></span>添加图片</label>
+                <input id="commentImages" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden>
+                <span id="commentImageHint">最多 7 张，每张不超过 8MB；留言里默认先展示 3 张</span>
+              </div>
+              <div class="comment-image-preview" id="commentImagePreview"></div>
+            </div>
+            <div class="comment-turnstile" id="commentTurnstile" hidden></div>
+            <p class="comment-rate-hint" id="commentRateHint" aria-live="polite"></p>
+            <div class="comment-form-actions">
+              <button class="btn btn-filled" id="commentSubmitBtn" type="submit"><span data-icon="send"></span>发表留言</button>
+              <span class="comment-submit-hint" id="commentSubmitHint"></span>
+            </div>
+          </form>
+        </section>
+
+        <section class="comment-panel comment-feed glass" aria-labelledby="commentFeedTitle">
+          <header class="comment-panel-head">
+            <div>
+              <h3 id="commentFeedTitle">大家的留言</h3>
+              <p>来自远方的回声</p>
+            </div>
+            <span class="comment-count" id="commentBoardCount">0 条</span>
+          </header>
+          <div class="comment-board-list" id="commentBoardList" aria-live="polite"></div>
+          <button class="btn btn-outlined comment-more-btn" id="commentMoreBtn" type="button" hidden>加载更多留言</button>
+        </section>
+      </div>
+    </section>
+
     <footer class="site-footer">
       <span>© <span id="footYear">2026</span> <b data-site-name>我的博客</b></span>
     </footer>
@@ -242,59 +312,6 @@
   </figure>
 </div>
 
-<!-- 留言板：侧栏只放摘要，完整列表 / 表单在这个弹层里按页加载 -->
-<div class="comment-modal" id="commentBoard" hidden>
-  <div class="comment-modal-card" role="dialog" aria-modal="true" aria-labelledby="commentBoardTitle">
-    <header class="comment-modal-head">
-      <div>
-        <h2 id="commentBoardTitle"><span data-icon="message" data-icon-class="sm"></span>留言板</h2>
-        <p>把想说的话留在这里，让风替你把心意轻轻说给世界听。</p>
-      </div>
-      <button class="icon-btn" id="commentBoardClose" type="button" aria-label="关闭留言板"><span data-icon="close"></span></button>
-    </header>
-    <div class="comment-modal-body">
-      <form class="comment-form" id="commentForm" novalidate>
-        <div class="comment-form-row">
-          <div class="field">
-            <label for="commentName">名字 <span class="required">*</span></label>
-            <div class="comment-name-box">
-              <input id="commentName" name="name" type="text" maxlength="40" autocomplete="nickname" required placeholder="怎么称呼你？">
-              <button class="btn btn-outlined btn-sm" id="commentRandomName" type="button" title="随机组合一个中文名字"><span data-icon="refresh" data-icon-class="sm"></span>随机</button>
-            </div>
-          </div>
-          <div class="field">
-            <label for="commentEmail">邮箱 <span class="comment-optional">（选填，不会公开）</span></label>
-            <input id="commentEmail" name="email" type="email" maxlength="120" autocomplete="email" placeholder="example@example.com">
-          </div>
-        </div>
-        <div class="field">
-          <label for="commentContent">留言 <span class="required">*</span></label>
-          <textarea id="commentContent" name="content" rows="4" maxlength="2000" required placeholder="想说什么都可以，最多 2000 字…"></textarea>
-        </div>
-        <div class="comment-image-field">
-          <div class="comment-image-head">
-            <label class="comment-upload-btn" for="commentImages"><span data-icon="image" data-icon-class="sm"></span>添加图片</label>
-            <input id="commentImages" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden>
-            <span id="commentImageHint">最多 7 张，每张不超过 8MB；留言里默认先展示 3 张</span>
-          </div>
-          <div class="comment-image-preview" id="commentImagePreview"></div>
-        </div>
-        <div class="comment-turnstile" id="commentTurnstile" hidden></div>
-        <p class="comment-rate-hint" id="commentRateHint"></p>
-        <div class="comment-form-actions">
-          <button class="btn btn-filled" id="commentSubmitBtn" type="submit"><span data-icon="send"></span>发表留言</button>
-          <span class="comment-submit-hint" id="commentSubmitHint"></span>
-        </div>
-      </form>
-      <div class="comment-board-list-head">
-        <b>全部留言</b><span id="commentBoardCount">0 条</span>
-      </div>
-      <div class="comment-board-list" id="commentBoardList" aria-live="polite"></div>
-      <button class="btn btn-outlined comment-more-btn" id="commentMoreBtn" type="button" hidden>加载更多留言</button>
-    </div>
-  </div>
-</div>
-
 <div class="comment-gallery" id="commentGallery" hidden>
   <div class="comment-gallery-card" role="dialog" aria-modal="true" aria-label="留言图片">
     <button class="icon-btn comment-gallery-close" id="commentGalleryClose" type="button" aria-label="关闭图片"><span data-icon="close"></span></button>
@@ -310,7 +327,7 @@
 <script src="/static/shared/md.js?v=20261215a"></script>
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261214h"></script>
-<script src="/static/blog/blog.js?v=20261215a"></script>
+<script src="/static/blog/blog.js?v=20261216a"></script>
 <script src="/static/blog/blocker-notice.js?v=20261211e"></script>
 </body>
 </html>
