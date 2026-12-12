@@ -436,7 +436,9 @@ def score_request(path: str, status: int, ua: str) -> tuple[int, list[str]]:
         score += 1
         reasons.append("不存在的路径")
     ua_l = (ua or "").lower()
-    if any(t in ua_l for t in ("sqlmap", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster", "wpscan")):
+    # 与 detect_scanner 共用同一份清单，避免两处名单漂移。
+    # SCANNER_UA_SIGNS 在模块后方定义，调用时已经完成初始化。
+    if any(t in ua_l for t in SCANNER_UA_SIGNS):
         score += 5
         reasons.append("扫描器 User-Agent")
     if not ua_l.strip():
@@ -609,9 +611,56 @@ SCANNER_UA_SIGNS = (
     "dirsearch", "ffuf", "feroxbuster", "wpscan", "nuclei", "acunetix", "netsparker",
     "openvas", "w3af", "jaeles", "whatweb", "xray", "appscan", "awvs", "crawler4j",
     "fofa", "shodan", "censys", "binaryedge", "nuclei-bot",
+    # 国产安全扫描 / 云厂商巡检：明确自报家门才命中。
+    "aliyunsecbot", "alibaba.security.heimdall", "dingtalkbot-securityservice",
+    "baidu-yunguance-scanbot", "goby", "afrog", "vulmap", "pocassist",
+    "crawlergo", "zoomeye", "quake", "hunter", "daydaymap", "0.zone",
     # 注意：python-requests / go-http-client / axios 这类通用客户端一律不列，
     # 很多正常脚本也用它们，列进来会误伤。
 )
+
+# 国产 App 内置浏览器的 UA 家族。和微信/QQ 一样，真人用户和平台预取常常共用
+# 同一个 UA，不能仅凭 UA 拦截；必须先通过 looks_like_link_preview() 的请求头
+# 特征（无 Cookie、无 Accept-Language、Accept 为空或 */*）确认是「一次性抓取」。
+# 顺序很重要：飞书 UA 里也带 TTWebView，必须先判飞书再判字节系。
+DOMESTIC_PREVIEW_UA_GROUPS = (
+    ("dingtalk", ("dingtalk", "com.alibaba.android.rimet")),
+    ("feishu", ("lark/", "larklocale", "channelname/feishu")),
+    ("weibo", ("weibo (", "weibo__", "weibolite", "weibointl")),
+    ("bytedance", ("newsarticle/", "aweme_", "appname/aweme",
+                   "bytedancewebview", "ttwebview", "bytelocale/")),
+    ("zhihu", ("zhihuhybrid",)),
+    ("alipay", ("alipayclient", "alipaydefined", "aliapp(ap/")),
+    ("quark", ("quark/", "quarkpc")),
+    ("baidu", ("baiduboxapp", "baidubrowser", "bidubrowser")),
+)
+
+# 少数国产平台会为链接预览单独自报 UA。这类请求即使带了 Accept-Language
+# 也可以直接认定是抓取，不需要再靠「无 Cookie」猜测。
+DOMESTIC_PREVIEW_BOT_SIGNS = (
+    ("qq-url-preview", "qq-preview"),
+    ("dingtalkbot-linkservice", "dingtalk-preview"),
+    # DingTalkBot-SecurityService 是安全扫描而非链接预览，只放在扫描器清单里，
+    # 避免预览开关误把它当成「预览」。
+    ("wechat-url-preview", "wechat-preview"),
+    ("weixin-url-preview", "wechat-preview"),
+)
+
+# 写进访客日志时用的可读标签；未列出的通用预览 UA 直接显示原始特征。
+PREVIEW_LABELS = {
+    "tencent": "微信/QQ",
+    "qq-preview": "QQ",
+    "wechat-preview": "微信",
+    "dingtalk-preview": "钉钉",
+    "dingtalk": "钉钉",
+    "feishu": "飞书",
+    "weibo": "微博",
+    "bytedance": "字节系（抖音/头条）",
+    "zhihu": "知乎",
+    "alipay": "支付宝",
+    "quark": "夸克",
+    "baidu": "百度 App",
+}
 
 # 链接预览抓取（Facebook / Twitter / Telegram / Slack 等）：只做记录，默认不拦。
 PREVIEW_UA_SIGNS = (
@@ -621,9 +670,12 @@ PREVIEW_UA_SIGNS = (
     "mastodon", "iframely", "pingdom", "uptimerobot",
 )
 
-# 腾讯系（微信 / QQ）链接预览：同一个 UA 家族里既有真人也有一秒抓一次的预览机器人，
-# 只能靠请求特征区分，所以默认不拦，交给管理员自己开。
-TENCENT_UA_SIGNS = ("micromessenger", "qq/", "qqbrowser", "sqqbrowser", "wechat")
+# 腾讯系（微信 / QQ / 企业微信）链接预览：同一个 UA 家族里既有真人，也有一秒抓
+# 一次的预览机器人，只能靠请求特征区分。默认不拦，交给管理员自己开。
+TENCENT_UA_SIGNS = (
+    "micromessenger", "windowswechat", "wechat/", "weixin", "wxwork",
+    "qq/", "mqqbrowser", "qqbrowser", "sqqbrowser", "qbcore",
+)
 
 
 def _headers_get(headers, name: str) -> str:
@@ -640,8 +692,13 @@ def _headers_get(headers, name: str) -> str:
 def looks_like_link_preview(headers) -> bool:
     """判断是不是「一次性抓取预览」而不是真人浏览器。
 
-    真人浏览器一定会带 Cookie 或 Accept-Language；预览机器人通常都没有，
-    并且只发 HEAD 或 Accept: */*。三条同时成立才算，尽量避免误伤。
+    真人浏览器一定会带 Cookie 或 Accept-Language；预览机器人通常都没有。
+    在两者都缺失时，再看 Accept 和 Sec-Fetch-*：
+      * `Accept` 为空或 `*/*` —— 典型的一次性预取；
+      * 连 `Sec-Fetch-Mode` / `Sec-Fetch-Site` / `Sec-CH-UA` 都没有 —— 不是现代
+        浏览器导航请求，更像服务端抓取（有些微信/QQ 预览会发 text/html）。
+    这样既能覆盖只发 text/html 的预览，又不会把带 Sec-Fetch 的正常 WebView
+    当成预览。任何一条不满足都放行，宁可漏判也不误伤。
     """
     purpose = " ".join([
         _headers_get(headers, "x-purpose"),
@@ -655,7 +712,13 @@ def looks_like_link_preview(headers) -> bool:
     if _headers_get(headers, "accept-language"):
         return False
     accept = _headers_get(headers, "accept").strip().lower()
-    return accept in ("", "*/*")
+    if accept in ("", "*/*"):
+        return True
+    if (_headers_get(headers, "sec-fetch-mode")
+            or _headers_get(headers, "sec-fetch-site")
+            or _headers_get(headers, "sec-ch-ua")):
+        return False
+    return True
 
 
 def detect_scanner(headers) -> Optional[str]:
@@ -669,14 +732,84 @@ def detect_scanner(headers) -> Optional[str]:
     return None
 
 
-def detect_preview(headers) -> Optional[str]:
-    """链接预览抓取：区分普通平台预取 与 腾讯系（微信/QQ）预取。"""
-    if not looks_like_link_preview(headers):
+def _ua_inapp_label(ua: str) -> Optional[str]:
+    """返回 UA 所属的腾讯/国产 App 内置浏览器标签；不是这类 UA 则返回 None。"""
+    ua = (ua or "").lower()
+    if not ua:
         return None
-    ua = _headers_get(headers, "user-agent").lower()
+    # DingTalkBot-SecurityService 是安全扫描，不是 App 内置浏览器；不能因为
+    # UA 里含 dingtalk 就把它算成钉钉链接预览。
+    if "dingtalkbot" in ua:
+        return None
     for sign in TENCENT_UA_SIGNS:
         if sign in ua:
             return "tencent"
+    for label, signs in DOMESTIC_PREVIEW_UA_GROUPS:
+        for sign in signs:
+            if sign in ua:
+                return label
+    return None
+
+
+def looks_like_spoofed_app_scanner(path: str) -> bool:
+    """路径是否像扫描器探测。
+
+    专供「UA 声称是微信/QQ/钉钉等 App 内置浏览器」的请求使用。正常读者不会
+    访问 `/.env`、`/wp-login.php` 或带 `..` 的路径；命中这些特征时，UA 只是
+    伪装，不能因为请求头里补了 Cookie / Accept-Language 就放行。
+    """
+    p = (path or "").lower()
+    if not p:
+        return False
+    if any(sig in p for sig in _SUSPICIOUS_PATHS):
+        return True
+    if p.endswith((".php", ".asp", ".aspx", ".jsp", ".cgi")):
+        return True
+    return ".." in p or "%2e%2e" in p
+
+
+def detect_inapp_scanner(headers, path: str) -> Optional[str]:
+    """识别「伪装成国产 App 内置浏览器」的扫描器，返回可读标签。
+
+    微信/QQ 等平台真人用户和预览机器人 UA 相同，但真人不会去扫 `/.env`。
+    所以这里不看 Cookie / Accept-Language，只看「UA 家族 + 扫描路径」，
+    专门堵住给预览 UA 补上正常请求头来绕过风控的情况。
+    """
+    if not looks_like_spoofed_app_scanner(path):
+        return None
+    ua = _headers_get(headers, "user-agent").lower()
+    for sign, label in DOMESTIC_PREVIEW_BOT_SIGNS:
+        if sign in ua:
+            return PREVIEW_LABELS.get(label, label)
+    label = _ua_inapp_label(ua)
+    if label:
+        return PREVIEW_LABELS.get(label, label)
+    return None
+
+
+def detect_preview(headers) -> Optional[str]:
+    """链接预览抓取：识别通用预览 bot、腾讯系与其它国产 App 的内置浏览器。
+
+    判定顺序：
+    1. 明确自报的国产预览 bot（QQ-URL-Preview、DingTalkBot-LinkService 等）——
+       这类 UA 有独立标识，即使带了 Accept-Language 也可以认定；
+    2. 微信/QQ/钉钉/飞书/微博/字节/知乎/支付宝/夸克/百度等 App 家族——
+       必须满足 looks_like_link_preview()：无 Cookie、无 Accept-Language，
+       且 `Accept` 为空/`*/*`，或完全没有 Sec-Fetch-* / Sec-CH-UA；
+       避免把正在阅读文章的真人用户当成预览抓取；
+    3. 通用预览 bot（Facebook/Twitter/Slack 等）。
+    """
+    ua = _headers_get(headers, "user-agent").lower()
+    if not ua:
+        return None
+    for sign, label in DOMESTIC_PREVIEW_BOT_SIGNS:
+        if sign in ua:
+            return label
+    if not looks_like_link_preview(headers):
+        return None
+    label = _ua_inapp_label(ua)
+    if label:
+        return label
     for sign in PREVIEW_UA_SIGNS:
         if sign in ua:
             return sign
