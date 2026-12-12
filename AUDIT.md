@@ -656,3 +656,43 @@ server/static/blog/blog.css
 server/static/blog/blog.js
 server/static/blog/index.html
 ```
+
+---
+
+## 十、第四轮：管理后台入口收敛
+
+复核确认：博客域名 + `/admin` 能打开后台登录页，本身不是鉴权漏洞，但会让独立管理域名的隔离效果变弱，也会扩大登录页在公网博客域名上的暴露面。
+
+### 10.1 调整
+
+- 配置了独立 `admin_host` 时，博客域名上的 `/admin`、`/admin/...` 使用 `307` 跳转到管理域名对应路径，并保留 query string。
+- 单域名部署（未配置 `admin_host`）保持原行为：`/admin` 直接提供后台登录页。
+- 服务器本机 `http://localhost` / `http://127.0.0.1` / `[::1]` 仍保留后台页面，用于管理域名 DNS / 证书故障时通过 SSH 隧道应急登录。
+- 后台 API `/api/admin/*` 的鉴权、登录限流、Origin 校验、Passkey / Turnstile 能力不变；本调整只收敛后台页面的入口来源。
+- `README.md` 同步更新应急登录说明（本机或 SSH 隧道，而不是公网博客域名）。
+
+### 10.2 结论
+
+- 知道 `/admin` 仍然不能直接进入后台；真正的权限边界仍是登录会话 + `require_cap`。
+- 该调整把「公网博客 origin 上的后台登录页」收敛为「管理域名 origin」，降低同源 XSS / CDN 规则差异带来的会话暴露面。
+- 单域名部署不受影响；独立管理域名部署需要管理员知道本机应急入口。
+- `GET /api/admin/status` 的未登录信息暴露（A-07）仍保留，属于登录页需要的低风险信息。
+
+### 10.3 验证
+
+- FastAPI TestClient（`admin_host` 已配置）：
+  - `https://blog.example.com/admin` → `307`，`Location: https://admin.example.com/admin`
+  - `https://blog.example.com/admin/?x=1&y=2` → `307`，query 完整保留
+  - `https://admin.example.com/admin` → `200 text/html`
+  - `http://127.0.0.1:8080/admin` → `200 text/html`
+  - `https://blog.example.com/api/admin/status` → `200`（API 不受页面跳转影响）
+- 单域名部署（未配置 `admin_host`）：`https://blog.example.com/admin` → `200 text/html`。
+- `python3 -m compileall -q server/app` 通过。
+
+### 10.4 本轮修改文件
+
+```text
+AUDIT.md
+README.md
+server/app/main.py
+```
