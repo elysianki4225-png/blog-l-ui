@@ -1674,32 +1674,6 @@ body.blog-body .ts-gate-retry:hover {
 }
 .side-block-head > span { display: inline-flex; align-items: center; gap: 6px; }
 .side-block-head .icon { width: 14px; height: 14px; }
-.side-block-more {
-  border: none;
-  background: transparent;
-  color: var(--md-primary);
-  font-size: 11px;
-  padding: 4px 2px;
-  cursor: pointer;
-  border-radius: 4px;
-}
-.side-block-more:hover { text-decoration: underline; }
-
-.side-album-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.side-album-thumb {
-  display: block;
-  width: 100%;
-  aspect-ratio: 1;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
-  border-radius: 4px;
-  background: var(--md-surface-container-high);
-  cursor: pointer;
-}
-.side-album-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .35s var(--ease); }
-.side-album-thumb:hover img { transform: scale(1.045); }
-
 .friend-list { display: flex; flex-direction: column; gap: 6px; }
 .friend-item {
   display: flex;
@@ -1865,7 +1839,6 @@ body.album-lightbox-open { overflow: hidden; }
 /* 秋叶信笺：给新板块用同一套纸边与印章感，不做大圆角 */
 body.blog-body .side-block { border-top-color: var(--paper-line); }
 body.blog-body .side-block-head { color: var(--paper-faint); }
-body.blog-body .side-album-thumb { border-color: var(--paper-line-strong); border-radius: 2px; }
 body.blog-body .friend-item { border-radius: 2px; }
 body.blog-body .friend-avatar { border-color: var(--paper-line); border-radius: 2px; background: var(--paper-bg-warm); }
 body.blog-body .friend-info small { color: var(--paper-faint); }
@@ -1970,37 +1943,6 @@ body.blog-body .album-lightbox-photo img {
   background: var(--paper-bg-warm);
   box-shadow: 0 0 0 1px var(--paper-line);
 }
-body.blog-body .side-album-thumb {
-  padding: 3px;
-  border-color: var(--paper-line-strong);
-  background: var(--paper-card);
-  box-shadow: 0 4px 9px -8px rgba(112, 81, 42, .5);
-  transition: transform .3s var(--ease-paper), border-color .3s linear, box-shadow .3s var(--ease-paper);
-}
-body.blog-body .side-album-thumb img {
-  border: 1px solid var(--paper-line);
-  border-radius: 1px;
-  background: var(--paper-bg-warm);
-  transition: transform .35s var(--ease-paper);
-}
-body.blog-body .side-album-thumb:hover {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--md-primary) 44%, var(--paper-line-strong));
-  box-shadow: 0 7px 13px -9px rgba(112, 81, 42, .6);
-}
-body.blog-body .side-block-more {
-  padding: 2px 1px 3px;
-  border-radius: 0;
-  border-bottom: 1px dotted var(--paper-line-strong);
-  color: var(--paper-soft);
-  letter-spacing: .4px;
-}
-body.blog-body .side-block-more:hover {
-  color: var(--md-primary);
-  border-bottom-color: color-mix(in srgb, var(--md-primary) 52%, var(--paper-line-strong));
-  text-decoration: none;
-}
-
 @media (max-width: 640px) {
   .album-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
   body.blog-body .album-item { padding: 6px; }
@@ -2014,9 +1956,7 @@ body.blog-body .side-block-more:hover {
 
 @media (prefers-reduced-motion: reduce) {
   body.blog-body .album-item:hover,
-  body.blog-body .album-item:focus-visible,
-  body.blog-body .side-album-thumb:hover { transform: none; }
-  body.blog-body .side-album-thumb:hover img { transform: none; }
+  body.blog-body .album-item:focus-visible { transform: none; }
 }
 
 /* 相册筛选：横向滚动的纸条标签 */
