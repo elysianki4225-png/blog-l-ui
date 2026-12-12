@@ -76,11 +76,15 @@ def _headers_text(base: str) -> str:
         "  Referrer-Policy: strict-origin-when-cross-origin\n"
         "  X-Frame-Options: SAMEORIGIN\n"
         "  Permissions-Policy: camera=(), microphone=(), geolocation=()\n"
-        "  Content-Security-Policy: default-src 'self'; img-src 'self' data: blob: https:; "
-        "media-src 'self' https: blob:; "
-        # 文章自定义 JS 用 new Function 执行沙箱，静态托管的 CSP 必须放行 unsafe-eval
-        "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; "
-        f"connect-src {connect} https:; font-src 'self' data:; frame-src https:; base-uri 'self'\n"
+        "  Content-Security-Policy: default-src 'self'; img-src 'self' data: blob: http: https:; "
+        "media-src 'self' http: https: blob:; "
+        # 文章自定义 JS 用 new Function 执行沙箱，静态托管的 CSP 必须放行 unsafe-eval；
+        # 但不再放行任意 https 脚本，只允许本站和 Turnstile。
+        "style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com; "
+        f"connect-src {connect} https://challenges.cloudflare.com; "
+        "font-src 'self' data:; frame-src 'self' https:; child-src 'self' https:; "
+        "frame-ancestors 'self'; base-uri 'self'\n"
     )
 
 

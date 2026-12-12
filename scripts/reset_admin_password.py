@@ -2,12 +2,14 @@
 """我的博客 · 管理员密码重置工具
 
 用法（在 VPS 上以 root 运行）：
-  sudo python3 scripts/reset_admin_password.py                      # 交互模式（输入用户名与新密码）
-  sudo python3 scripts/reset_admin_password.py <用户名> <新密码>      # 直接指定
-  sudo python3 scripts/reset_admin_password.py --factory-reset       # 恢复默认：root / 12345678
+  sudo python3 scripts/reset_admin_password.py                 # 交互模式（getpass 输入用户名与新密码）
+  sudo python3 scripts/reset_admin_password.py --factory-reset  # 生成随机强密码的应急管理员
+
+出于安全考虑，不再支持把密码放在命令行参数里（会进入 shell history 和 ps）。
 """
 import getpass
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -16,7 +18,6 @@ sys.path.insert(0, str(INSTALL_DIR / "server"))
 
 
 FACTORY_USER = "root"
-FACTORY_PASSWORD = "12345678"
 
 
 def _fix_data_owner() -> None:
@@ -34,6 +35,7 @@ def _fix_data_owner() -> None:
     paths = [data_dir]
     try:
         paths.extend(data_dir.glob("blog.db*"))
+        paths.append(data_dir / "secret_key")
     except OSError:
         pass
     for path in paths:
@@ -56,7 +58,7 @@ def admin_host() -> str:
 
 
 def factory_reset() -> int:
-    """恢复默认管理员：root / 12345678（用于忘记密码且需要进面板修改的场景）"""
+    """创建 / 重置应急管理员 root，使用一次性随机强密码（不再使用公开默认口令）。"""
     try:
         from app import db, security  # noqa: WPS433
     except Exception as e:
@@ -66,7 +68,8 @@ def factory_reset() -> int:
     db.init_db()  # 全新安装 / 数据库还没建表时，factory-reset 也要能直接建出账号
     with db.connect() as conn:
         row = conn.execute("SELECT id FROM admin_users WHERE username = ?", (FACTORY_USER,)).fetchone()
-        pw_hash = security.hash_password(FACTORY_PASSWORD)
+        password = secrets.token_urlsafe(18)
+        pw_hash = security.hash_password(password)
         if row is not None:
             conn.execute(
                 "UPDATE admin_users SET password_hash = ?, role = 'admin', disabled = 0 WHERE id = ?",
@@ -97,8 +100,9 @@ def factory_reset() -> int:
             conn.commit()
     except Exception:
         pass
-    print(f"[+] {action}默认管理员：用户名 {FACTORY_USER}，密码 {FACTORY_PASSWORD}")
-    print("[!] 这是公开默认值，任何人都能登录。请立即：")
+    print(f"[+] {action}应急管理员：用户名 {FACTORY_USER}")
+    print(f"    一次性密码：{password}")
+    print("[!] 这串密码只显示这一次，请立即登录后台并改成你自己的强密码：")
     host = admin_host()
     if host:
         print(f"      1. 浏览器打开 https://{host}/ 并登录")
@@ -112,20 +116,21 @@ def _main() -> int:
     args = sys.argv[1:]
     if args and args[0] in ("--factory-reset", "factory-reset", "--default"):
         return factory_reset()
-    if len(args) >= 2:
-        username, password = args[0], args[1]
-    else:
-        try:
-            username = input("管理员用户名 [admin]: ").strip() or "admin"
-            password = getpass.getpass("新密码（至少 8 位）: ").strip()
-            confirm = getpass.getpass("再输入一次: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            print("[x] 输入已中断，未做任何修改")
-            return 1
-        if password != confirm:
-            print("[x] 两次输入不一致")
-            return 1
+    if args:
+        print("[x] 不支持通过命令行参数传密码（会泄露到 shell history / ps）。")
+        print("    请直接运行本脚本，按提示用 getpass 输入；忘记密码可用 --factory-reset。")
+        return 1
+    try:
+        username = input("管理员用户名 [admin]: ").strip() or "admin"
+        password = getpass.getpass("新密码（至少 8 位）: ").strip()
+        confirm = getpass.getpass("再输入一次: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        print("[x] 输入已中断，未做任何修改")
+        return 1
+    if password != confirm:
+        print("[x] 两次输入不一致")
+        return 1
     if len(password) < 8:
         print("[x] 密码至少需要 8 位")
         return 1

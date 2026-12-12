@@ -5,8 +5,9 @@
 2) 博客入口验证：没通过验证的访客拿不到文章接口数据（Cookie 签名，默认 120 分钟免验）；
 3) 接口高频挑战：同一 IP 每分钟刷公开接口超过阈值且没通过验证 → 要求验证。
 
-设计原则：默认全关；没配置密钥时一律跳过（fail-open），
-Cloudflare 连不上时给出可读错误而不是把博客锁死。
+安全原则：默认全关；一旦开启但缺少 Site/Secret Key，按 fail-closed 返回
+503 并提示配置不完整，而不是悄悄跳过验证。Cloudflare 连不上时仍给出可读
+错误，不会把验证失败伪装成通过。
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from . import common
-from .limits import SlidingWindow
+from .shared_limits import SharedWindow
 from .config import get_secret_key
 
 router = APIRouter()
@@ -73,9 +74,12 @@ def config() -> dict:
     s = _settings()
     site_key = (s["turnstile_site_key"] or "").strip()
     configured = bool(site_key and (s["turnstile_secret"] or "").strip())
-    enabled = s["turnstile_enabled"] == "1" and configured
+    # enabled 表示「管理员明确开启」；是否可执行还要看 configured。
+    # 开启但没配置密钥时必须 fail-closed，不能因为缺 key 就悄悄放行。
+    enabled = s["turnstile_enabled"] == "1"
     cfg = {
         "enabled": enabled,
+        "requested": enabled,
         "configured": configured,
         "site_key": site_key,
         "blog_gate": enabled and s["turnstile_blog_gate"] == "1",
@@ -162,13 +166,18 @@ async def verify_token(token: str, ip: str = "") -> tuple[bool, str]:
 
 
 # ---------- 接口高频挑战 ----------
-# 每个来源只保留 60 秒窗口内的最近 128 次命中；IP 数量也有硬上限。
-# 之前超阈值时每次请求都全量遍历 dict，被刷时本身就是热点。
-_api_hits = SlidingWindow(window=60.0, max_keys=2048, max_events=128)
+# 用 SQLite 固定窗口，多 worker 时共享同一份计数。
+_api_hits = SharedWindow()
 
 
 def api_rate_exceeded(ip: str, limit: int, window: float = 60.0) -> bool:
-    return _api_hits.hit(ip, window=window) > limit
+    try:
+        return _api_hits.hit(ip, window=window) > limit
+    except Exception:
+        # 计数库异常时不要因为辅助限流把公开接口打成 500；入口验证仍然生效。
+        import logging
+        logging.getLogger("myblog").warning("Turnstile 接口限流计数失败，本次跳过", exc_info=True)
+        return False
 
 
 def render_gate(site_key: str, site_name: str, next_url: str) -> str:

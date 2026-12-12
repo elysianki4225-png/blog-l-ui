@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .config import get_secret_key
-from .limits import ExpiringSet, SlidingWindow
+from .shared_limits import SharedWindow
 
 PBKDF2_ITER = 210_000
 _ALGO = "pbkdf2_sha256"
@@ -459,9 +459,9 @@ def score_request(path: str, status: int, ua: str) -> tuple[int, list[str]]:
 # 短时间刷新几页就被封」。
 AUTO_BLOCK_WINDOW_MINUTES = 15
 _AUTO_EVAL_MIN_REQUESTS = 6
-_AUTO_TRAFFIC = SlidingWindow(window=AUTO_BLOCK_WINDOW_MINUTES * 60,
-                              max_keys=2048, max_events=256)
-_AUTO_EVAL_SEEN = ExpiringSet(ttl=5.0, max_keys=4096)
+# 跨进程计数：多 worker 下 IP 请求数不会各自归零。
+_AUTO_TRAFFIC = SharedWindow()
+_AUTO_EVAL_GATE = SharedWindow()
 
 
 def auto_block_due(ip: str) -> bool:
@@ -470,12 +470,16 @@ def auto_block_due(ip: str) -> bool:
     进程内先数请求，只有达到最少请求数才查库；同一 IP 最多 5 秒查一次，
     被高频扫描时也不会每个请求都做一次 SQL 聚合。
     """
-    if _AUTO_TRAFFIC.hit(ip) < _AUTO_EVAL_MIN_REQUESTS:
+    try:
+        if _AUTO_TRAFFIC.hit(ip, window=AUTO_BLOCK_WINDOW_MINUTES * 60) < _AUTO_EVAL_MIN_REQUESTS:
+            return False
+        # 同一 IP 每 5 秒最多触发一次聚合判定；也放进 SQLite，跨进程一致。
+        return _AUTO_EVAL_GATE.hit(f"auto:{ip}", window=5.0) == 1
+    except Exception:
+        # 计数库暂时不可用时不要阻断访客；自动封禁是辅助手段，不是唯一闸门。
+        import logging
+        logging.getLogger("myblog").warning("自动封禁计数失败，本次跳过", exc_info=True)
         return False
-    if _AUTO_EVAL_SEEN.seen(ip):
-        return False
-    _AUTO_EVAL_SEEN.add(ip)
-    return True
 
 
 def assess_ip(ip: str, window_minutes: int = AUTO_BLOCK_WINDOW_MINUTES) -> dict:

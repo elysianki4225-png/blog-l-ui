@@ -45,6 +45,91 @@
     return byId(id) ? id : 'none';
   }
 
+  /* 检查每条顶层选择器都在头像框作用域内；只额外允许 my-frame-* 的 keyframes。 */
+  function scopeOk(css) {
+    var n = css.length, i = 0, SCOPED = '.avatar-frame-host';
+    function skipComment(pos) { var e = css.indexOf('*/', pos + 2); return e < 0 ? n : e + 2; }
+    function findBrace(pos, endAt) {
+      var quote = '', limit = endAt == null ? n : endAt;
+      while (pos < limit) {
+        var ch = css.charAt(pos);
+        if (quote) {
+          if (ch === '\\') { pos += 2; continue; }
+          if (ch === quote) quote = '';
+          pos++; continue;
+        }
+        if (ch === "'" || ch === '"') { quote = ch; pos++; continue; }
+        if (ch === '/' && css.charAt(pos + 1) === '*') { pos = skipComment(pos); continue; }
+        if (ch === '{') return pos;
+        if (ch === '}') return -1;
+        pos++;
+      }
+      return -1;
+    }
+    function skipBlock(start) {
+      var depth = 0, quote = '', pos = start;
+      while (pos < n) {
+        var ch = css.charAt(pos);
+        if (quote) {
+          if (ch === '\\') { pos += 2; continue; }
+          if (ch === quote) quote = '';
+          pos++; continue;
+        }
+        if (ch === "'" || ch === '"') { quote = ch; pos++; continue; }
+        if (ch === '/' && css.charAt(pos + 1) === '*') { pos = skipComment(pos); continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}') { depth--; if (!depth) return pos + 1; }
+        pos++;
+      }
+      return -1;
+    }
+    while (i < n) {
+      while (i < n && /\s/.test(css.charAt(i))) i++;
+      if (css.slice(i, i + 2) === '/*') { i = skipComment(i); continue; }
+      if (i >= n) break;
+      if (css.charAt(i) === '@') {
+        var webkit = css.slice(i, i + 18) === '@-webkit-keyframes';
+        var plain = css.slice(i, i + 10) === '@keyframes';
+        if (!plain && !webkit) return false;
+        var headStart = i + (webkit ? 18 : 10);
+        var kb = findBrace(headStart);
+        if (kb < 0) return false;
+        var head = css.slice(i, kb).trim().split(/\s+/);
+        if (head.length !== 2 || !/^my-frame-[A-Za-z0-9_-]{1,64}$/.test(head[1])) return false;
+        i = skipBlock(kb);
+        if (i < 0) return false;
+        continue;
+      }
+      var b = findBrace(i);
+      if (b < 0) return false;
+      var prelude = css.slice(i, b).trim();
+      if (!prelude) return false;
+      var sels = [], buf = '', depth = 0, quote = '';
+      for (var ci = 0; ci < prelude.length; ci++) {
+        var cc = prelude.charAt(ci);
+        if (quote) { buf += cc; if (cc === quote) quote = ''; continue; }
+        if (cc === "'" || cc === '"') { quote = cc; buf += cc; }
+        else if (cc === '(' || cc === '[') { depth++; buf += cc; }
+        else if (cc === ')' || cc === ']') { depth = Math.max(0, depth - 1); buf += cc; }
+        else if (cc === ',' && depth === 0) { sels.push(buf); buf = ''; }
+        else buf += cc;
+      }
+      sels.push(buf);
+      for (var j = 0; j < sels.length; j++) {
+        var sel = sels[j].trim();
+        if (sel.indexOf(SCOPED) !== 0) return false;
+        var tail = sel.charAt(SCOPED.length);
+        if (tail && ' >+~:.[#'.indexOf(tail) < 0) return false;
+        if (sel.indexOf('<') !== -1 || sel.indexOf('}') !== -1) return false;
+      }
+      // 声明的值里允许 }（字符串），但不允许嵌套规则。
+      var end = skipBlock(b);
+      if (end < 0) return false;
+      i = end;
+    }
+    return true;
+  }
+
   /* 校验自定义 CSS：长度、闭合、不能逃出头像框作用域 */
   function validate(css) {
     css = String(css == null ? '' : css);
@@ -52,15 +137,8 @@
     if (css.length > MAX_CSS) return { ok: false, error: 'CSS 太长了（最多 ' + MAX_CSS + ' 个字符）' };
     if (css.indexOf('</') !== -1) return { ok: false, error: 'CSS 里不能出现 "</"' };
     if (css.indexOf('@import') !== -1) return { ok: false, error: '不支持 @import，请直接在下面写样式' };
-    var depth = 0;
-    for (var i = 0; i < css.length; i++) {
-      var ch = css.charAt(i);
-      if (ch === '{') depth++;
-      else if (ch === '}') { depth--; if (depth < 0) return { ok: false, error: '花括号不匹配：} 多了一个' }; }
-    }
-    if (depth !== 0) return { ok: false, error: '花括号不匹配：还差 ' + depth + ' 个 }' };
-    if (css.indexOf('avatar-frame-host') === -1) {
-      return { ok: false, error: '请把样式限定在 ' + SCOPE + ' 里，否则会影响整站' };
+    if (!scopeOk(css)) {
+      return { ok: false, error: '每条选择器都必须以 .avatar-frame-host 开头；只允许 my-frame-* 的 @keyframes' };
     }
     return { ok: true, css: css };
   }

@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, comments, common, community, cors, db, geo, public, security, site_config, site_guard, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, comments, common, community, cors, db, geo, media_store, public, security, site_config, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
 from .image_types import is_display_image_mime
 from .limits import ExpiringSet
@@ -60,6 +60,22 @@ background:#141218;color:#e6e0e9;font-family:system-ui,-apple-system,"PingFang S
 .card{max-width:420px;padding:40px 32px;border-radius:28px;background:#1d1b20;text-align:center}
 h1{font-size:22px;margin:0 0 12px}p{margin:0;color:#cac4d0;line-height:1.7;font-size:14px}</style>
 </head><body><div class="card"><h1>访问被拒绝</h1><p>该地址已被加入本站的访问限制列表。如果您认为这是误封，请联系管理员。</p></div></body></html>"""
+
+
+BLOG_CSP = (
+    "default-src 'self'; "
+    # 文章可嵌入外站图片/视频；脚本只允许本站与 Cloudflare Turnstile。
+    "img-src 'self' data: blob: http: https:; "
+    "media-src 'self' http: https: blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    # unsafe-eval 仅用于文章自定义 JS 的 new Function 沙箱；不允许任意 https 脚本。
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com; "
+    "connect-src 'self' https://challenges.cloudflare.com; "
+    "font-src 'self' data:; "
+    # 文章里可能嵌 B 站 / YouTube 播放器；iframe 只允许 https，脚本仍只允许本站与 Turnstile。
+    "frame-src 'self' https:; child-src 'self' https:; "
+    "frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+)
 
 
 ADMIN_CSP = (
@@ -225,6 +241,45 @@ class AdminSecurityMiddleware:
                 ctype = (headers.get("content-type") or "").lower()
                 if "text/html" in ctype:
                     headers["Content-Security-Policy"] = ADMIN_CSP
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+class BlogSecurityMiddleware:
+    """博客前台安全头：补齐应用层 CSP / 点击劫持 / 嗅探 / 权限策略。
+
+    后台由 AdminSecurityMiddleware 单独处理；这里只给非后台 HTML 响应加头，
+    静态资源与媒体仍由 CacheControlMiddleware 管缓存。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "") or ""
+        if (path == "/admin" or path.startswith("/admin/")
+                or path.startswith("/api/admin")):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                ctype = (headers.get("content-type") or "").lower()
+                def _setdefault(name: str, value: str) -> None:
+                    if not headers.get(name):
+                        headers[name] = value
+
+                if "text/html" in ctype:
+                    _setdefault("X-Frame-Options", "SAMEORIGIN")
+                    _setdefault("X-Content-Type-Options", "nosniff")
+                    _setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+                    _setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+                    _setdefault("Content-Security-Policy", BLOG_CSP)
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
@@ -455,7 +510,8 @@ def _log_blocked(ip: str, headers: dict, path: str, reason: str) -> None:
             )
             conn.commit()
     except Exception:
-        pass
+        # 日志失败不能影响拦截本身，但也不能静默：留下一次告警便于排查磁盘 / 锁问题。
+        logging.getLogger("myblog").warning("写入拦截日志失败", exc_info=True)
 
 
 class SiteGuardMiddleware:
@@ -664,11 +720,14 @@ class TurnstileMiddleware:
                 continue
         is_api = self._under(path, self.GATED_PREFIXES)
         admin_host = _host_scope(headers.get("host", "")) == "admin"
-        # 后台页面 / 后台接口永远放行；后台域名上的其它页面（后台 SPA、静态资源、
-        # 媒体、Turnstile 配置）也放行，但公开数据接口不能因为 Host 是管理域名就跳过验证。
-        if (not admin_host and (path == "/admin" or path.startswith("/admin/"))) \
-                or self._under(path, ("/api/admin",)) \
-                or (admin_host and not is_api):
+        # 后台页面 / 后台接口，以及后台域名上的同源静态与媒体资源直接放行；
+        # HTML 页面仍需验证，公开数据 API 也不能因 Host 是管理域名就跳过验证。
+        admin_page = path == "/admin" or path.startswith("/admin/")
+        admin_api = self._under(path, ("/api/admin",))
+        admin_asset = admin_host and method in ("GET", "HEAD") and (
+            self._under(path, ("/static", "/media")) or path in self.SKIP_HTML_EXACT
+        )
+        if admin_page or admin_api or admin_asset:
             await self.app(scope, receive, send)
             return
 
@@ -686,12 +745,32 @@ class TurnstileMiddleware:
         try:
             cfg = turnstile.config()
         except Exception:
-            # 读设置失败时按设计 fail-open，不能因为验证配置读不出来就把整站锁死。
-            logging.getLogger("myblog").exception("读取 Turnstile 配置失败，本次跳过入口验证")
-            await self.app(scope, receive, send)
+            # 不能把「读不到配置」当成「没开启」：否则数据库抖动会短暂绕过入口验证。
+            logging.getLogger("myblog").exception("读取 Turnstile 配置失败，暂按 fail-closed 处理")
+            await _send_json(send, 503, {"detail": "人机验证配置暂时不可用，请稍后重试"})
+            return
+        if cfg["login"] and path == "/api/admin/login" and not cfg["configured"]:
+            await _send_json(send, 503, {"detail": "后台登录人机验证已开启，但 Site Key / Secret Key 未配置，请先完成站点设置"})
             return
         if not cfg["enabled"] or turnstile.has_blog_pass_cookie(headers.get("cookie", "")):
             await self.app(scope, receive, send)
+            return
+
+        # 开启了入口/API 验证但缺少 Site/Secret Key：明确报配置错误，
+        # 不能让访客在无感的情况下绕过验证。admin 登录保护的 fail-closed 由
+        # verify_token 的「未配置 Secret」分支负责。
+        if (cfg["blog_gate"] or cfg["api_guard"]) and not cfg["configured"]:
+            detail = "人机验证已开启，但还没有配置 Site Key / Secret Key，请管理员先完成配置"
+            if is_api:
+                await _send_json(send, 503, {"detail": detail})
+            else:
+                body = f"<!DOCTYPE html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>配置不完整</title><p>{detail}</p></html>".encode("utf-8")
+                await send({"type": "http.response.start", "status": 503, "headers": [
+                    (b"content-type", b"text/html; charset=utf-8"),
+                    (b"content-length", str(len(body)).encode()),
+                    (b"cache-control", b"no-store"),
+                ]})
+                await send({"type": "http.response.body", "body": body})
             return
 
         if cfg["blog_gate"]:
@@ -803,6 +882,7 @@ def create_app() -> FastAPI:
                             status_code=500)
 
     app.add_middleware(AdminSecurityMiddleware)
+    app.add_middleware(BlogSecurityMiddleware)
     app.add_middleware(VisitGuardMiddleware)
     app.add_middleware(CacheControlMiddleware)
     app.add_middleware(TurnstileMiddleware)
@@ -977,8 +1057,10 @@ async def _prune_loop() -> None:
             with db.connect() as conn:
                 conn.execute("DELETE FROM sessions WHERE expires_at < ?", (security.iso_now(),))
                 conn.commit()
+            # 清掉上传后没有成功写进留言的评论图片（超过 1 小时才动，避开正在提交的请求）。
+            await media_store.cleanup_orphan_comment_media(hours=1)
         except Exception:
-            pass
+            logging.getLogger("myblog").exception("后台清理循环失败（会话 / 访客日志）")
         await asyncio.sleep(1800)
 
 

@@ -864,10 +864,16 @@ function showLoginTurnstile() {
   if (!box || !hint) return;
   box.hidden = false;
   hint.hidden = false;
-  hint.textContent = '登录尝试较多，请先完成人机验证';
-  if (!window.TurnstileGate) { hint.textContent = '人机验证组件没加载出来，刷新页面再试'; return; }
+  hint.textContent = '登录尝试较多，请先完成人机验证。';
+  if (!window.TurnstileGate) {
+    hint.textContent = '人机验证组件暂时无法加载；请检查网络，或前往站点设置检查 Turnstile 配置。';
+    return;
+  }
   TurnstileGate.config().then((cfg) => {
-    if (!cfg || !cfg.site_key) { hint.textContent = '后台还没配置 Turnstile 密钥'; return; }
+    if (!cfg || !cfg.site_key) {
+      hint.textContent = '后台尚未配置 Turnstile 密钥；请先前往站点设置完成配置。';
+      return;
+    }
     TurnstileGate.renderWidget(
       box, cfg.site_key,
       (token) => { loginTsToken = token; },
@@ -1040,7 +1046,7 @@ function renderPostsTable(items) {
     </tr>`;
   }).join('');
 }
-$('#postsTbody').addEventListener('click', async (e) => {
+$('#postsTbody')?.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const tr = btn.closest('tr');
@@ -6257,7 +6263,7 @@ function renderGeo(d) {
   }
   rank.innerHTML = rows.join('');
 }
-$('#geoRefreshBtn').addEventListener('click', () => loadGeo(true));
+$('#geoRefreshBtn')?.addEventListener('click', () => loadGeo(true));
 /* ---------- 安全密钥（Passkey / WebAuthn） ---------- */
 const passkeySupported = !!(window.PublicKeyCredential && navigator.credentials &&
   typeof navigator.credentials.create === 'function' && typeof navigator.credentials.get === 'function');

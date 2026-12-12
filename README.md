@@ -63,9 +63,9 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 
 ### 部署进度页
 
-默认在 `http://<服务器IP>/` 提供实时进度页：显示当前步骤、状态、耗时和日志；80 被占用时改用 8081，切到 Caddy 前会迁移到 8088，成功部署后自动关闭。
+默认在 `http://<服务器IP>/?token=<一次性令牌>` 提供实时进度页：显示当前步骤、状态、耗时和日志；80 被占用时改用 8081，切到 Caddy 前会迁移到 8088，成功部署后自动关闭。
 
-进度页不需要登录，知道 IP 即可访问；介意的话可以设置 `MYBLOG_STATUS_PORT=0` 关闭。部署失败时页面会保留，修复后重跑安装即可。
+进度页有一次性令牌保护（安装日志里会打印完整地址，令牌也接受 `MYBLOG_STATUS_TOKEN` 固定）；介意暴露的话可以设置 `MYBLOG_STATUS_PORT=0` 关闭。部署失败时页面会保留，修复后重跑安装即可。
 
 ### 环境变量
 
@@ -77,6 +77,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 | `MYBLOG_HOME` | 安装目录，默认 `/opt/myblog` |
 | `MYBLOG_PORT` | 后端监听端口，默认 `8080` |
 | `MYBLOG_STATUS_PORT` | 进度页端口，默认 `80`；`0` 表示关闭 |
+| `MYBLOG_STATUS_TOKEN` | 固定进度页访问令牌（默认随机） |
 | `MYBLOG_SELF_IPS` | 追加「服务器自己的 IP」，逗号分隔；避免访问统计误记本机 |
 | `MYBLOG_MAX_BACKUP_MB` | 整站备份导入上限，默认 `64`，最高 `512` |
 | `MYBLOG_ASSUME_YES=1` | 跳过确认 |
@@ -160,7 +161,7 @@ l-ui uninstall --purge
 | `l-ui blog` / `admin` / `urls` | 查询访问地址 |
 | `l-ui deploy` | 查看安装 / 部署进度 |
 | `l-ui password` | 交互式重置管理员密码 |
-| `l-ui factory-reset` | 恢复默认账号 `root` / `12345678`（仅应急） |
+| `l-ui factory-reset` | 创建 / 重置应急账号 `root`，生成一次性随机强密码（仅应急） |
 | `l-ui uninstall` | `--keep` 保留数据；`--purge` 连数据一起删除 |
 | `l-ui help` | 帮助 |
 
@@ -178,7 +179,7 @@ systemctl reload caddy
 
 1. 登录后台 → **设置 → 修改我的密码**（需要当前密码）。
 2. 终端执行 `l-ui password`，或 `sudo python3 /opt/myblog/scripts/reset_admin_password.py 用户名 新密码`。
-3. 执行 `l-ui factory-reset` 恢复 `root` / `12345678`，登录后立刻改密码。
+3. 执行 `l-ui factory-reset` 创建应急账号 `root` 并记下屏幕显示的一次性随机密码，登录后立刻改密码。
 
 重置密码会同时解除该账号的禁用状态，并清空它的登录会话。
 

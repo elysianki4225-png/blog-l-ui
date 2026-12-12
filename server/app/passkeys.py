@@ -29,6 +29,7 @@ from webauthn.helpers.structs import (
 )
 
 from . import db, security
+from .config import CONFIG
 
 CHALLENGE_TTL_MINUTES = 5
 # 未认证的 /passkeys/login/begin 每次都会写一行 challenge。除了路由层的
@@ -42,8 +43,12 @@ class PasskeyError(Exception):
 
 # ---------- 请求上下文：rp_id / origin ----------
 def request_context(request: Request) -> tuple[str, str]:
-    """返回 (rp_id, origin)。优先信任浏览器发来的 Origin（一定能反映地址栏协议），
-    否则回退到 Host + X-Forwarded-Proto / request.url.scheme / 配置。"""
+    """返回 (rp_id, origin)。
+
+    浏览器发来的 Origin 优先（它如实反映地址栏协议）。没有 Origin 时只信
+    Host + 部署配置，**不再读 X-Forwarded-Proto**：该头可被前置代理/直连
+    请求影响，应该由部署配置决定对外协议。本机开发保留 request.url.scheme。
+    """
     host_header = (request.headers.get("host") or "localhost").strip()
     origin = (request.headers.get("origin") or "").strip()
     if origin and origin.startswith("http"):
@@ -51,10 +56,12 @@ def request_context(request: Request) -> tuple[str, str]:
         scheme = origin.split("://", 1)[0]
         if netloc.split(":")[0] == host_header.split(":")[0]:
             return netloc.split(":", 1)[0], f"{scheme}://{netloc}"
-    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").lower()
-    if proto not in ("http", "https"):
-        proto = "https"
-    return host_header.split(":", 1)[0], f"{proto}://{host_header}"
+    host = host_header.split(":")[0]
+    if host.lower() in ("localhost", "127.0.0.1", "::1"):
+        proto = (request.url.scheme or "http").lower()
+    else:
+        proto = "https" if CONFIG.get("https", True) else "http"
+    return host, f"{proto}://{host_header}"
 
 
 # ---------- challenge 存储 ----------

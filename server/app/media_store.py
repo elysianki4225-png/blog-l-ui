@@ -6,6 +6,7 @@
 from typing import Optional
 
 import asyncio
+import json
 import logging
 import mimetypes
 import os
@@ -249,6 +250,63 @@ async def _delete_telegram_messages(data: dict, part_message_ids: list[int]) -> 
             logging.getLogger("myblog").warning("删除 Telegram 媒体消息 %s 失败：%s", mid, e)
 
 
+def _comment_images(raw) -> list[int]:
+    try:
+        values = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(values, list):
+        return []
+    out = []
+    for value in values:
+        try:
+            mid = int(value)
+        except (TypeError, ValueError):
+            continue
+        if mid > 0 and mid not in out:
+            out.append(mid)
+    return out
+
+
+def _drop_media_refs(conn, media_id: int) -> None:
+    """清理业务表里对已删除媒体的引用，避免前台出现「图片不存在」。"""
+    rows = conn.execute(
+        "SELECT id, images FROM comments WHERE images LIKE ?", (f"%{media_id}%",)
+    ).fetchall()
+    for row in rows:
+        images = _comment_images(row["images"])
+        if media_id not in images:
+            continue
+        images = [mid for mid in images if mid != media_id]
+        conn.execute(
+            "UPDATE comments SET images = ? WHERE id = ?",
+            (json.dumps(images, ensure_ascii=False), row["id"]),
+        )
+    conn.execute("DELETE FROM album_photos WHERE media_id = ?", (media_id,))
+
+
+async def cleanup_orphan_comment_media(hours: int = 1) -> int:
+    """删除超过 1 小时仍未被任何留言引用的评论图片（上传后失败 / 中途放弃的孤儿）。"""
+    cutoff = security.iso_in(hours=-max(1, int(hours)))
+    with db.connect() as conn:
+        candidates = {
+            int(r["id"]) for r in conn.execute(
+                "SELECT id FROM media WHERE purpose = 'comment' AND created_at < ?", (cutoff,)
+            ).fetchall()
+        }
+        referenced: set[int] = set()
+        for row in conn.execute("SELECT images FROM comments").fetchall():
+            referenced.update(_comment_images(row["images"]))
+    removed = 0
+    for media_id in sorted(candidates - referenced):
+        try:
+            if await delete_media(media_id):
+                removed += 1
+        except Exception:
+            logging.getLogger("myblog").warning("清理孤儿评论图片 %s 失败", media_id, exc_info=True)
+    return removed
+
+
 async def delete_media(media_id: int) -> Optional[dict]:
     """删除媒体索引、磁盘文件、缓存、缩略图，并尽力删除 Telegram 消息。"""
     media_id = int(media_id)
@@ -261,8 +319,10 @@ async def delete_media(media_id: int) -> Optional[dict]:
                 "SELECT message_id FROM media_parts WHERE media_id = ?", (media_id,)
             ).fetchall() if r["message_id"] is not None
         ]
-        # 文章封面只是普通引用；删媒体时先清空，避免首页一直请求 404 地址。
+        # 文章封面 / 评论图片 / 相册里都可能引用它；先清引用，再删索引，
+        # 避免前台出现「图片不存在」的悬空 ID。
         conn.execute("UPDATE posts SET cover_media_id = NULL WHERE cover_media_id = ?", (media_id,))
+        _drop_media_refs(conn, media_id)
         conn.execute("DELETE FROM media_parts WHERE media_id = ?", (media_id,))
         conn.execute("DELETE FROM media WHERE id = ?", (media_id,))
         conn.commit()

@@ -11,12 +11,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from typing import List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from . import common, db, media_store, security, turnstile
+from .config import DATA_DIR
 from .image_types import is_display_image_mime
 from .shared_limits import SharedWindow
 
@@ -60,6 +62,8 @@ def _to_int(value, default: int, lo: int, hi: int) -> int:
 COMMENT_TOTAL_BYTES = _to_int(os.environ.get("MYBLOG_COMMENT_TOTAL_MB"), 32, 1, 64) * 1024 * 1024
 COMMENT_DAILY_BYTES = _to_int(os.environ.get("MYBLOG_COMMENT_DAILY_MB"), 256, 1, 4096) * 1024 * 1024
 COMMENT_IP_DAILY_BYTES = _to_int(os.environ.get("MYBLOG_COMMENT_IP_DAILY_MB"), 64, 1, 1024) * 1024 * 1024
+# 磁盘低水位：低于此值时匿名留言只允许文字，避免把数据盘写满后连 SQLite 都写不了。
+COMMENT_DISK_MIN_BYTES = _to_int(os.environ.get("MYBLOG_COMMENT_DISK_MIN_MB"), 512, 64, 65536) * 1024 * 1024
 
 
 def _settings() -> dict:
@@ -67,14 +71,16 @@ def _settings() -> dict:
     enabled = (s["comments_enabled"] or "1") == "1"
     turnstile_on = (s["comments_turnstile"] or "0") == "1"
     ts = turnstile.config()
-    # 只有全局 Turnstile 真正启用且配置了密钥才要求验证；否则 fail-open，避免把留言板锁死。
-    effective_turnstile = bool(enabled and turnstile_on and ts.get("enabled") and ts.get("site_key"))
+    # 开启但缺密钥时由 create_comment 返回 503；不能悄悄 fail-open。
+    requested = bool(enabled and turnstile_on and ts.get("enabled"))
+    effective_turnstile = bool(requested and ts.get("configured") and ts.get("site_key"))
     return {
         "enabled": enabled,
         "turnstile_enabled": turnstile_on,
         "turnstile": effective_turnstile,
+        "turnstile_requested": requested,
         "site_key": (ts.get("site_key") or "") if effective_turnstile else "",
-        "turnstile_ready": bool(ts.get("enabled")),
+        "turnstile_ready": bool(ts.get("configured") and ts.get("enabled")),
         "rate_limit": _to_int(s["comments_rate_limit"], DEFAULT_RATE_LIMIT, 0, MAX_RATE_LIMIT),
         "rate_window_minutes": _to_int(
             s["comments_rate_window_minutes"], DEFAULT_RATE_WINDOW_MINUTES, 1, MAX_RATE_WINDOW_MINUTES
@@ -305,7 +311,19 @@ async def create_comment(
     real_files = [f for f in (images or []) if f is not None and (f.filename or "").strip()]
     if len(real_files) > MAX_IMAGES:
         raise HTTPException(status_code=400, detail=f"一次最多上传 {MAX_IMAGES} 张图片")
+    if real_files:
+        try:
+            free = shutil.disk_usage(DATA_DIR).free
+        except OSError:
+            free = 0
+        if free < COMMENT_DISK_MIN_BYTES:
+            raise HTTPException(
+                status_code=507,
+                detail="服务器磁盘剩余空间不足，暂时只能发送文字留言",
+            )
 
+    if cfg.get("turnstile_requested") and not cfg.get("turnstile_ready"):
+        raise HTTPException(status_code=503, detail="留言人机验证已开启但未配置 Site/Secret Key，请联系管理员")
     if cfg["turnstile"]:
         ok, err = await turnstile.verify_token(turnstile_token or "", common.client_ip(request))
         if not ok:
