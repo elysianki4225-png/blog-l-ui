@@ -1164,15 +1164,16 @@ def render_blog_index() -> HTMLResponse:
     tpl = _blog_template()
     if not tpl:
         return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
-    profile = public.get_author_profile()
-    icp = public.get_icp()
-    title = public.get_site_title()
+    home = public.get_home_boot_data()
+    profile = home["author"]
+    icp = home["icp"]
+    title = home["site_title"]
     name_plain = (profile.get("name") or public.DEFAULT_AUTHOR_NAME).strip() or public.DEFAULT_AUTHOR_NAME
     name = _html.escape(name_plain)
     bio = _html.escape(profile.get("bio") or "")
     avatar = _html.escape(profile.get("avatar") or public.DEFAULT_AUTHOR_AVATAR)
     gender_label = _html.escape((profile.get("gender_label") or "").strip())
-    announcement = public.get_announcement()
+    announcement = home["announcement"]
     announcement_text = _html.escape(announcement["text"]) if announcement["enabled"] else ""
     frame = profile.get("frame") or {}
     frame_id = _html.escape(str(frame.get("id") or "none"))
@@ -1220,17 +1221,17 @@ def render_blog_index() -> HTMLResponse:
         "icp": icp,
         "announcement": announcement,
         # 友链首帧带上；相册只带计数，侧栏「最近照片」已移除，不再生成预览。
-        "friends": community.get_public_friends(limit=12),
-        "albums": community.get_public_albums(),
-        "album": community.get_album_summary(preview=0),
+        "friends": home["friends"],
+        "albums": home["albums"],
+        "album": home["album"],
         # 广告也首帧带上：不用等 /api/site/meta 回来才出现，减少“过一会才显示”
-        "ads": public.get_ads(),
+        "ads": home["ads"],
     }
     boot_json = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
     extra += f'<script>window.__SITE_BOOT__ = {boot_json};</script>'
     page = page.replace("</head>", extra + "\n</head>", 1)
     # 自定义站点图标：按地址生成版本号破缓存；最终仍由 /favicon.ico 决定实际图标
-    favicon_url = (common.get_setting("favicon_url", "") or "").strip()
+    favicon_url = (home.get("favicon_url") or "").strip()
     if favicon_url.startswith(("/media/", "/static/", "http://", "https://")):
         # 仍走 /favicon.ico，媒体被删时后端会退回默认图标；版本号只用来破缓存
         ver = hashlib.sha1(favicon_url.encode("utf-8")).hexdigest()[:10]

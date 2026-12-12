@@ -12,6 +12,14 @@
 
 > 本报告与仓库现有的 `AUDIT.md` 互补。`AUDIT.md` 的基线是 `main @ 5298976`，记录了当时已修复的 14 个缺陷（C-01～C-14）；本报告基于之后的 `dfcc3ef`，**不重复报告已修复项**，并专门复核了上一轮容易误判的点（见第六章「已排除的误报」）。
 
+### 补充复核：图像依赖漏洞与 DNS rebinding
+
+后续复核对当前依赖解析结果运行 `pip-audit`，发现 `server/requirements.txt` 原先允许 Pillow 12.3.0；该版本存在多项已公开的图像解码缺陷，包括越界读写、进程崩溃风险及特定编码路径的 use-after-free。媒体缩略图会解码用户上传的图片，因此不能仅视为开发工具风险。
+
+- **修复**：依赖改为 Python ≥3.10 时安装 `Pillow>=13,<14`；Python 3.9（Debian 11 等仍可能使用）跳过 Pillow，因为 Pillow 13 不支持该版本，而缩略图模块已把 Pillow 作为可选导入，缺失时回退原图，不影响媒体存取。
+- **验证**：当前 Python 3.11 环境安装新依赖后，`pip-audit -r server/requirements.txt` 报告 `No known vulnerabilities found`；Pillow 13 缩略图生成冒烟测试通过。
+- 另对 `/site/test` 公网请求修复 DNS rebinding：把已验证的公网 IP 固定用于 socket 连接，同时保留原始 Host / TLS SNI；详见 PR #91。
+
 ---
 
 ## 〇、风险总览
@@ -39,7 +47,7 @@
 | P3-11 | P3 | `setup_done` 设置与 `admin_users` 双数据源，设置写失败会卡初始化页 | `admin_core.py:150-163`、`common.py:153-154` | **已修复** |
 | P3-12 | P3 | Passkey 的 `request_context` 可被 `X-Forwarded-Proto` 影响 | `server/app/passkeys.py:44-57` | **已修复** |
 | P3-13 | P3 | Turnstile 未配置密钥时对入口验证 fail-open | `server/app/turnstile.py`（配置与中间件分支） | **已修复** |
-| P3-14 | P3 | 每次读文章都写 `view_count`；首页一次请求多次查库 | `public.py:623-630`、`main.py:1085-1145` | **部分修复** |
+| P3-14 | P3 | 每次读文章都写 `view_count`；首页一次请求多次查库 | `public.py:623-630`、`main.py:1085-1145` | **部分修复**（阅读去重；首页设置批量读取并复用单一连接，仍有多条 SELECT） |
 | P3-15 | P3 | 相册上限用全表 `COUNT(*)`；迁移取消只在循环检查点生效 | `community.py:608-610`、`admin_storage.py:49-55` | **已修复** |
 | P3-16 | P3 | `viewer` 可列全部草稿并读取草稿正文 / 自定义 JS | `admin_posts.py:302-340` | **已修复** |
 | P3-17 | P3 | 后台部分 DOM 访问缺 `?.`，异常数据可使页面白屏 | `static/admin/admin.js:1043,6260` | **已修复** |
@@ -648,7 +656,7 @@ du -sh data/media
 | P3-11 | `setup_done()` 以 settings 为主，缺失时回退查询 `admin_users` 是否存在，避免初始化页永久卡住。 |
 | P3-12 | `passkeys.request_context()` 不再读取 `X-Forwarded-Proto`；非本机 Host 按 `CONFIG["https"]` 决定协议；Origin 仍优先且必须与 Host 主机名一致。 |
 | P3-13 | Turnstile 开启但缺 Site/Secret Key 时：入口 / API 返回 503，留言返回 503，后台登录阈值后 fail-closed；不再静默跳过。 |
-| P3-14 | 阅读计数按 `文章 ID + 客户端 IP` 做 6 小时进程内去重，同一 IP 重复 GET 不再每次写 `posts`；首页多个公共设置查询仍未合并（见 5.3）。 |
+| P3-14 | 阅读计数按 `文章 ID + 客户端 IP` 做 6 小时进程内去重；首页通过 `get_home_boot_data()` 一次批量读取设置、复用数据库连接，但友链 / 相册 / 媒体校验仍有多条 SELECT。 |
 | P3-15 | 迁移取消在 TG→本地分片循环中逐片检查，并新增 `_Cancelled` 以立即结束任务；相册上限改用 `LIMIT 1 OFFSET ALBUM_MAX` 探测，不再全表 `COUNT(*)`。 |
 | P3-16 | `viewer` 调用文章列表时强制 `status=published`；读取非已发布文章返回 404，草稿正文 / `post_js` 不再暴露。 |
 | P3-17 | `admin.js` 两处顶层 DOM 访问改为 `?.addEventListener`，节点缺失时不再抛异常导致后续脚本中断。 |
@@ -659,7 +667,7 @@ du -sh data/media
 
 - **P3-3（`post_js` 沙箱）**：`new Function` 不是安全边界，但只有拥有 `content` 能力的管理员能写文章 JS；要彻底隔离需把文章渲染放进独立 iframe / 子域，属于产品架构调整，本轮不改，报告保留说明。
 - **P3-6（媒体 ID 可枚举）**：`/media/{id}` 是公开文章、相册、留言图片的稳定 URL；改成签名 URL 需要同时改前台、导出、RSS、广告与旧链接，属于兼容性取舍，本轮保留。
-- **P3-14（首页查询）**：阅读计数已去重；首页的站点资料 / 公告 / 友链 / 相册 / 广告仍分别查库，合并查询需重构 `public` 的取数接口，留待性能优化。
+- **P3-14（首页查询）**：阅读计数已去重；首页现在批量读取设置、复用单一 SQLite 连接，减少重复连接与设置查询；友链、相册和媒体校验仍使用多条 SELECT，保留为低优先级性能优化。
 - **P3-5**：博客首屏 `index.html` 有内联脚本，文章 `post_js` 依赖 `unsafe-eval`；本轮先移除「任意 https 脚本」，没有强行禁用 `unsafe-inline` 以免白屏。
 - **P3-8**：源码包默认地址是随 `main` 变化的 tarball，仓库未发布固定 checksum，因此默认只能告警；自定义源可设置 `REPO_SHA256` 强制校验。
 

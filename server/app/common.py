@@ -308,11 +308,17 @@ def set_settings(values: dict[str, str]) -> None:
         conn.commit()
 
 
-def get_settings_dict(keys: list[str]) -> dict:
+def get_settings_dict(keys: list[str], conn=None) -> dict:
     # 空列表会生成 ``IN ()`` —— SQLite 直接报语法错误；调用方偶尔会传空集合。
+    # 允许复用调用方连接，首页首屏可在同一连接中批量读取设置与站点资料。
     if not keys:
         return {}
-    with db.connect() as conn:
+    if conn is None:
+        with db.connect() as owned:
+            rows = owned.execute(
+                f"SELECT key, value FROM settings WHERE key IN ({','.join('?' * len(keys))})", keys
+            ).fetchall()
+    else:
         rows = conn.execute(
             f"SELECT key, value FROM settings WHERE key IN ({','.join('?' * len(keys))})", keys
         ).fetchall()
