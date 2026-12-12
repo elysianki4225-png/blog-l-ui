@@ -23,7 +23,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261209b">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261209b">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261213f">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261214h">
 </head>
 <body class="admin-body">
 
@@ -118,6 +118,7 @@
     <button class="nav-item" data-nav="posts"><span data-icon="fileText"></span>文章</button>
     <button class="nav-item" data-nav="media"><span data-icon="image"></span>媒体库</button>
     <button class="nav-item" data-cap="content" data-nav="album"><span data-icon="layout"></span>相册</button>
+    <button class="nav-item" data-cap="content" data-nav="comments"><span data-icon="message"></span>留言</button>
     <div class="nav-label">外观与广告</div>
     <button class="nav-item" data-cap="settings" data-nav="appearance"><span data-icon="user"></span>外观与资料</button>
     <button class="nav-item" data-cap="settings" data-nav="friends"><span data-icon="link"></span>友链</button>
@@ -525,6 +526,69 @@
           <div class="card panel">
             <h2><span data-icon="link" data-icon-class="sm"></span>友链列表 <small id="friendCount">0 条</small></h2>
             <div class="friend-admin-list" id="friendAdminList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 留言管理 ========== -->
+      <section class="admin-page" data-page="comments" aria-label="留言管理">
+        <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>留言按页从服务器读取，默认每页 20 条，留言再多也不会一次性塞进浏览器。可以搜索名字 / 邮箱 / 内容，勾选后批量显示、隐藏或删除；删除留言会同时清掉它的图片。</span></div>
+        <div class="card panel comment-admin-panel">
+          <div class="comment-admin-toolbar">
+            <div class="comment-status-chips">
+              <button class="filter-chip active" type="button" data-comment-status="all">全部</button>
+              <button class="filter-chip" type="button" data-comment-status="visible">已显示</button>
+              <button class="filter-chip" type="button" data-comment-status="hidden">已隐藏</button>
+            </div>
+            <label class="comment-select-all"><input type="checkbox" id="commentSelectAll"> 本页全选</label>
+            <div class="spacer"></div>
+            <div class="field-box comment-search-box">
+              <input id="commentSearch" type="search" maxlength="80" placeholder="搜索名字 / 邮箱 / 留言内容" autocomplete="off">
+              <button class="icon-btn small" id="commentSearchClear" type="button" aria-label="清空搜索"><span data-icon="close" data-icon-class="sm"></span></button>
+            </div>
+            <button class="icon-btn" id="commentRefreshBtn" type="button" title="刷新留言" aria-label="刷新留言"><span data-icon="refresh"></span></button>
+          </div>
+          <div class="comment-bulk-bar" id="commentBulkBar" hidden>
+            <span class="comment-selected">已选 <b id="commentSelectedCount">0</b> 条</span>
+            <button class="btn btn-outlined btn-sm" type="button" data-comment-bulk="show"><span data-icon="eye" data-icon-class="sm"></span>显示</button>
+            <button class="btn btn-outlined btn-sm" type="button" data-comment-bulk="hide"><span data-icon="eyeOff" data-icon-class="sm"></span>隐藏</button>
+            <button class="btn btn-text btn-sm comment-danger" type="button" data-comment-bulk="delete"><span data-icon="trash" data-icon-class="sm"></span>删除</button>
+            <button class="btn btn-text btn-sm" type="button" id="commentClearSelection">取消选择</button>
+          </div>
+          <div class="comment-admin-list" id="commentAdminList" aria-live="polite">
+            <div class="comment-admin-empty">正在读取留言…</div>
+          </div>
+          <div class="pagination" id="commentPager" hidden>
+            <button class="btn btn-text btn-sm" id="commentPrev" type="button"><span data-icon="chevronLeft"></span>上一页</button>
+            <span id="commentPageInfo"></span>
+            <button class="btn btn-text btn-sm" id="commentNext" type="button">下一页<span data-icon="chevronRight"></span></button>
+          </div>
+        </div>
+
+        <div class="card panel comment-settings-card" data-needs-cap="settings">
+          <h2><span data-icon="settings" data-icon-class="sm"></span>留言设置 <small id="commentsSettingsHint">保存后立即生效</small></h2>
+          <div class="setting-row">
+            <div class="lbl"><b>开启留言板</b><span>关闭后博客侧栏和留言接口都会隐藏</span></div>
+            <label class="switch"><input type="checkbox" id="commentsEnabled" checked><span class="switch-track"></span><span class="switch-thumb"></span></label>
+          </div>
+          <div class="setting-row">
+            <div class="lbl"><b>Cloudflare Turnstile 验证</b><span id="commentsTurnstileHint">需要先在「安全与登录」配置全局 Turnstile</span></div>
+            <label class="switch"><input type="checkbox" id="commentsTurnstile"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+          </div>
+          <div class="comment-rate-fields">
+            <div class="field">
+              <label for="commentsRateLimit">频率限制：每个 IP 允许的留言条数</label>
+              <div class="field-box"><input id="commentsRateLimit" type="number" min="0" max="100" step="1" value="5"><span class="field-suffix">条 / 窗口</span></div>
+              <span class="field-hint">填 0 表示不限制。</span>
+            </div>
+            <div class="field">
+              <label for="commentsRateWindow">统计窗口（分钟）</label>
+              <div class="field-box"><input id="commentsRateWindow" type="number" min="1" max="1440" step="1" value="10"><span class="field-suffix">分钟</span></div>
+              <span class="field-hint">例如 5 条 / 10 分钟。</span>
+            </div>
+          </div>
+          <div class="editor-actions" style="margin-top:4px">
+            <button class="btn btn-filled" id="commentsSettingsSaveBtn" type="button"><span data-icon="save"></span>保存留言设置</button>
           </div>
         </div>
       </section>
@@ -1863,13 +1927,13 @@
   </div>
 </div>
 
-<script src="/static/shared/icons.js?v=20261209b"></script>
+<script src="/static/shared/icons.js?v=20261214h"></script>
 <script src="/static/shared/theme.js?v=20261213f"></script>
 <script src="/static/shared/md.js?v=20261209b"></script>
 <script src="/static/shared/geo-names.js?v=20261212a"></script>
 <script src="/static/shared/avatar-frame.js?v=20261209b"></script>
 <script src="/static/shared/turnstile.js?v=20261213f"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261213f"></script>
+<script src="/static/admin/admin.js?v=20261214h"></script>
 </body>
 </html>

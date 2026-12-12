@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, common, community, cors, db, geo, public, security, site_guard, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, comments, common, community, cors, db, geo, public, security, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
 from .limits import ExpiringSet
 
@@ -601,7 +601,7 @@ class TurnstileMiddleware:
 
     # 文章、搜索、标签、统计、站点元信息都是访客数据；开了入口验证就一起挡住，
     # 否则没验证的脚本仍能直接读标签 / 统计 / 站点资料。
-    GATED_PREFIXES = ("/api/posts", "/api/search", "/api/tags", "/api/stats", "/api/site/meta", "/api/friends", "/api/albums", "/api/album")
+    GATED_PREFIXES = ("/api/posts", "/api/search", "/api/tags", "/api/stats", "/api/site/meta", "/api/friends", "/api/albums", "/api/album", "/api/comments")
     SKIP_HTML_PREFIXES = ("/static", "/api", "/media")
     SKIP_HTML_EXACT = ("/favicon.ico", "/robots.txt", "/healthz")
 
@@ -775,6 +775,7 @@ def create_app() -> FastAPI:
 
     app.include_router(public.router)
     app.include_router(community.router)
+    app.include_router(comments.router)
     app.include_router(turnstile.router)
     app.include_router(admin_core.router, prefix="/api/admin")
     app.include_router(admin_posts.router, prefix="/api/admin")
@@ -966,6 +967,8 @@ def serve_spa(full_path: str, request: Request):
         return FileResponse(candidate, media_type=media_type or "application/octet-stream")
 
     base = ADMIN_DIR if scope == "admin" else BLOG_DIR
+    if base == ADMIN_DIR and rel in ("", "index.html"):
+        return render_admin_index()
     candidate = _safe_join(base, rel)
     if candidate is not None:
         media_type, _ = mimetypes.guess_type(str(candidate))
@@ -977,7 +980,8 @@ def serve_spa(full_path: str, request: Request):
         # 首页直接带出管理员资料 / 头像 / 头像框 / 备案号：首帧就是对的，
         # 不会再出现「先看到默认头像，过几秒才换成真的」那种闪烁。
         return render_blog_index()
-    return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
+    # 后台首帧也写入真实站点名：刷新时不会先闪回 HTML 里写死的「我的博客」。
+    return render_admin_index()
 
 
 _blog_tpl = {"mtime": 0.0, "text": ""}
@@ -993,6 +997,31 @@ def _blog_template() -> str:
         _blog_tpl["text"] = path.read_text(encoding="utf-8")
         _blog_tpl["mtime"] = mtime
     return _blog_tpl["text"]
+
+
+def _admin_template() -> str:
+    path = ADMIN_DIR / "index.html"
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return ""
+    if _admin_tpl["mtime"] != mtime or not _admin_tpl["text"]:
+        _admin_tpl["text"] = path.read_text(encoding="utf-8")
+        _admin_tpl["mtime"] = mtime
+    return _admin_tpl["text"]
+
+
+def render_admin_index() -> HTMLResponse:
+    """把站点名渲染进后台首帧（标题 / 登录页 / 侧栏品牌），避免刷新时闪回默认名。"""
+    tpl = _admin_template()
+    if not tpl:
+        return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
+    title = _html.escape(public.get_site_title())
+    page = tpl.replace("我的博客", title)
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+
+
+_admin_tpl = {"mtime": 0.0, "text": ""}
 
 
 def render_blog_index() -> HTMLResponse:

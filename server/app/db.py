@@ -116,6 +116,8 @@ CREATE TABLE IF NOT EXISTS media (
   tg_file_unique_id TEXT,
   tg_message_id INTEGER,
   local_path TEXT,
+  -- 留言图片也走统一媒体管线，但用 purpose 标记出来，媒体库列表默认不展示。
+  purpose TEXT NOT NULL DEFAULT 'library',
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at DESC);
@@ -218,6 +220,22 @@ CREATE TABLE IF NOT EXISTS album_photos (
   created_at TEXT NOT NULL,
   UNIQUE(album_id, media_id)
 );
+CREATE TABLE IF NOT EXISTS comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  images TEXT NOT NULL DEFAULT '[]',
+  reply TEXT NOT NULL DEFAULT '',
+  visible INTEGER NOT NULL DEFAULT 1,
+  ip_mask TEXT NOT NULL DEFAULT '',
+  ua TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  replied_at TEXT
+);
+-- 公开列表只读 visible=1，后台还能按时间 / 状态倒序翻页；索引避免万条留言时全表排序。
+CREATE INDEX IF NOT EXISTS idx_comments_visible_created ON comments(visible, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_comments_created ON comments(created_at DESC, id DESC);
 """
 
 FTS_TRIGRAM = "CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, excerpt, content_md, tokenize='trigram')"
@@ -243,11 +261,15 @@ def _migrate_media_message_ids(conn) -> None:
 
 
 def _migrate_media_kind(conn) -> None:
-    """老库补 kind 列。kind 只记录来源（相册上传 / 媒体库上传），不再限制媒体库可见性。"""
+    """老库补 kind / purpose 列。kind 只记录来源，不再限制媒体库可见性。"""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(media)").fetchall()}
     if "kind" not in cols:
         conn.execute("ALTER TABLE media ADD COLUMN kind TEXT NOT NULL DEFAULT 'library'")
+    if "purpose" not in cols:
+        conn.execute("ALTER TABLE media ADD COLUMN purpose TEXT NOT NULL DEFAULT 'library'")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_kind_id ON media(kind, id DESC)")
+    # 媒体库按 purpose='library' 过滤；留言图片再多也不用扫整张 media 表。
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_purpose_id ON media(purpose, id DESC)")
 
 
 def _migrate_post_custom(conn) -> None:

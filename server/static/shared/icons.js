@@ -65,6 +65,7 @@ const ICONS = {
   more: '<circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/>',
   megaphone: '<path d="M3 11v2a1 1 0 0 0 1 1h2l4 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M14 8a4 4 0 0 1 0 8"/><path d="M17 5a8 8 0 0 1 0 14"/>',
   music: '<path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/>',
+  message: '<path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.5 9 9 0 0 1-4.2-1L3 21l1.9-5.2A8.4 8.4 0 0 1 3.5 11.5 8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/><line x1="8" y1="10" x2="16" y2="10"/><line x1="8" y1="14" x2="13" y2="14"/>',
   sandwich: '<path d="M3 10.2C3 6.5 7 4 12 4s9 2.5 9 6.2V11H3z"/><path d="M3 11h18"/><path d="M3.4 13.2c1.4 1.3 2.8 1.3 4.2 0s2.8-1.3 4.2 0 2.8 1.3 4.2 0 2.8-1.3 4.6 0"/><path d="M3 15.6h18"/><path d="M3 15.6v1.6C3 20 7 21.5 12 21.5s9-1.5 9-4.3v-1.6"/>',
   flag: '<path d="M5 21V4"/><path d="M5 5h9l-1.5 3L14 11H5z"/><path d="M5 11h11l-1.5 3L16 17H5z"/>',
 };

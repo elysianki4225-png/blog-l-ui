@@ -128,6 +128,8 @@ async def status():
         "fts_mode": db.fts_mode(),
         "blog_host": CONFIG.get("blog_host", ""),
         "admin_host": CONFIG.get("admin_host", ""),
+        # 后台首帧就能拿到站点名：刷新后不会先显示「我的博客」再等 /settings 才变回来。
+        "site_title": common.get_setting("site_title", "我的博客") or "我的博客",
     }
 
 
@@ -378,6 +380,11 @@ class SettingsPayload(BaseModel):
     risk_scan_block: Optional[bool] = None
     risk_preview_block: Optional[bool] = None
     media_storage: Optional[str] = None  # auto | telegram | local
+    # ---- 侧边栏留言板 ----
+    comments_enabled: Optional[bool] = None
+    comments_turnstile: Optional[bool] = None
+    comments_rate_limit: Optional[int] = None
+    comments_rate_window_minutes: Optional[int] = None
     # ---- 备案信息（中国大陆部署时显示在页脚） ----
     icp_enabled: Optional[bool] = None
     icp_number: Optional[str] = None
@@ -446,6 +453,7 @@ async def get_settings(request: Request):
     s = common.get_settings_dict([
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
         "site_title", "setup_done", "media_storage",
+        "comments_enabled", "comments_turnstile", "comments_rate_limit", "comments_rate_window_minutes",
         "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
         "about_bio", "about_email", "about_website", "about_social",
@@ -501,6 +509,10 @@ async def get_settings(request: Request):
         "tg_backup_name": s["tg_backup_name"] or "",
         "tg_backup_available": bool(s["tg_backup_file_id"]),
         "media_storage": s["media_storage"] or "auto",
+        "comments_enabled": (s["comments_enabled"] or "1") == "1",
+        "comments_turnstile": (s["comments_turnstile"] or "0") == "1",
+        "comments_rate_limit": max(0, min(100, _safe_int(s["comments_rate_limit"] or 5, 5))),
+        "comments_rate_window_minutes": max(1, min(1440, _safe_int(s["comments_rate_window_minutes"] or 10, 10))),
         "icp_enabled": s["icp_enabled"] == "1",
         "icp_number": s["icp_number"] or "",
         "announcement_enabled": s["announcement_enabled"] == "1",
@@ -649,6 +661,15 @@ async def put_settings(payload: SettingsPayload, request: Request):
         if pref not in ("auto", "telegram", "local"):
             raise HTTPException(status_code=400, detail="media_storage 必须是 auto / telegram / local")
         updates["media_storage"] = pref
+    # ---- 侧边栏留言板 ----
+    for field, key in (("comments_enabled", "comments_enabled"), ("comments_turnstile", "comments_turnstile")):
+        value = getattr(payload, field)
+        if value is not None:
+            updates[key] = "1" if value else "0"
+    if payload.comments_rate_limit is not None:
+        updates["comments_rate_limit"] = str(min(100, max(0, payload.comments_rate_limit)))
+    if payload.comments_rate_window_minutes is not None:
+        updates["comments_rate_window_minutes"] = str(min(1440, max(1, payload.comments_rate_window_minutes)))
     # ---- 备案信息 ----
     # 只有涉及备案字段时才校验，避免历史数据把「保存站点名」等其他操作也卡住；
     # 真正开启显示时必须有一个格式完全合规的备案号。
@@ -845,7 +866,7 @@ def build_backup_payload() -> bytes:
             post["tags"] = tag_map.get(post["id"], [])
         media = [dict(r) for r in conn.execute(
             "SELECT id, kind, filename, mime, size, storage, tg_file_id, tg_file_unique_id, "
-            "tg_message_id, local_path, created_at FROM media"
+            "tg_message_id, local_path, purpose, created_at FROM media"
         ).fetchall()]
         # 大文件在 TG 里是分片的；只备份 media 主表会丢掉 media_parts，
         # 恢复后这些媒体永远 502（找不到 tg_file_id）。分片 ID 很小，一起带上。
@@ -867,6 +888,10 @@ def build_backup_payload() -> bytes:
         friend_links = community.export_friends(conn)
         albums = community.export_albums(conn)
         album_photos = community.export_album(conn)
+        comments = [dict(r) for r in conn.execute(
+            "SELECT id, name, email, content, images, reply, visible, ip_mask, ua, created_at, replied_at "
+            "FROM comments ORDER BY id"
+        ).fetchall()]
     doc = {
         "format": "myblog-backup",
         "version": 2,
@@ -876,6 +901,7 @@ def build_backup_payload() -> bytes:
             "posts": len(posts), "published": sum(1 for p in posts if p["status"] == "published"),
             "media": len(media), "blocks": len(ip_blocks),
             "friends": len(friend_links), "albums": len(albums), "album": len(album_photos),
+            "comments": len(comments),
         },
         "settings": settings,
         "posts": posts,
@@ -886,6 +912,7 @@ def build_backup_payload() -> bytes:
         "friend_links": friend_links,
         "albums": albums,
         "album_photos": album_photos,
+        "comments": comments,
     }
     return json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")
 
@@ -956,6 +983,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
     friend_links = doc.get("friend_links") if isinstance(doc.get("friend_links"), list) else []
     albums = doc.get("albums") if isinstance(doc.get("albums"), list) else []
     album_photos = doc.get("album_photos") if isinstance(doc.get("album_photos"), list) else []
+    comments = doc.get("comments") if isinstance(doc.get("comments"), list) else []
 
     snapshot = _snapshot_db_file()
 
@@ -971,6 +999,8 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
             conn.execute("DELETE FROM album_photos")
             conn.execute("DELETE FROM albums")
             conn.execute("DELETE FROM friend_links")
+            # 留言表不存外键，但图片 ID 在 JSON 里；不一起清会让旧留言指向新导入的媒体。
+            conn.execute("DELETE FROM comments")
             conn.execute("DELETE FROM media")
             conn.execute("DELETE FROM ip_blocks")
             conn.execute("DELETE FROM counters")
@@ -1014,6 +1044,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                         "INSERT OR IGNORE INTO post_tags(post_id, tag) VALUES (?, ?)",
                         [(val(p, "id"), t) for t in clean],
                     )
+            restored_media_ids: set[int] = set()
             for m in media:
                 try:
                     media_id = int(val(m, "id"))
@@ -1027,21 +1058,24 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                 )
                 local_path = str(restored_local) if restored_local is not None else None
                 kind = "album" if val(m, "kind") == "album" else "library"
+                purpose = "comment" if val(m, "purpose") == "comment" else "library"
                 cur = conn.execute(
                     "INSERT INTO media(id, kind, filename, mime, size, storage, tg_file_id, "
-                    "tg_file_unique_id, tg_message_id, local_path, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "tg_file_unique_id, tg_message_id, local_path, purpose, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         media_id, kind, str(val(m, "filename", "file"))[:200],
                         str(val(m, "mime", "application/octet-stream"))[:120],
                         int(val(m, "size", 0) or 0),
                         storage_kind,
                         val(m, "tg_file_id"), val(m, "tg_file_unique_id"), val(m, "tg_message_id"),
-                        local_path, str(val(m, "created_at", security.iso_now())),
+                        local_path, purpose, str(val(m, "created_at", security.iso_now())),
                     ),
                 )
                 if media_id is None:
                     media_id = cur.lastrowid
+                if media_id:
+                    restored_media_ids.add(int(media_id))
                 raw_parts = m.get("parts") if isinstance(m.get("parts"), list) else []
                 for part in raw_parts[:512]:
                     if not isinstance(part, dict):
@@ -1070,6 +1104,38 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                 restored_albums = 1
             restored_friends = community.restore_friends(conn, friend_links)
             restored_album = community.restore_album(conn, album_photos)
+            restored_comments = 0
+            for c in comments:
+                if not isinstance(c, dict):
+                    continue
+                raw_images = c.get("images") if isinstance(c.get("images"), str) else "[]"
+                try:
+                    parsed_images = json.loads(raw_images)
+                except (TypeError, ValueError):
+                    parsed_images = []
+                if not isinstance(parsed_images, list):
+                    parsed_images = []
+                image_ids: list[int] = []
+                for raw_id in parsed_images[:7]:
+                    mid = common.safe_row_id(raw_id)
+                    if mid and mid in restored_media_ids and mid not in image_ids:
+                        image_ids.append(mid)
+                reply = str(val(c, "reply", ""))[:1000]
+                conn.execute(
+                    "INSERT INTO comments(name, email, content, images, reply, visible, ip_mask, ua, created_at, replied_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        str(val(c, "name", "匿名"))[:40],
+                        str(val(c, "email", ""))[:120],
+                        str(val(c, "content", ""))[:2000],
+                        json.dumps(image_ids, ensure_ascii=False),
+                        reply, 1 if val(c, "visible", 1) else 0,
+                        str(val(c, "ip_mask", ""))[:64], str(val(c, "ua", ""))[:200],
+                        str(val(c, "created_at", security.iso_now())),
+                        val(c, "replied_at") if reply else None,
+                    ),
+                )
+                restored_comments += 1
             if db.fts_mode() != "none":
                 # 旧实现只替换了 posts，没有重建索引：搜索结果会沿用旧文章的内容，
                 # 新导入的文章反而搜不到。这里按 posts 全量重建一次（普通 FTS5 表
@@ -1146,6 +1212,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
         "snapshot": snapshot,
         "posts": len(posts),
         "media": len(media),
+        "comments": restored_comments if "restored_comments" in locals() else 0,
         "blocks": len(blocks),
         "settings": restored_keys,
         "friends": restored_friends,
@@ -1172,6 +1239,7 @@ SETTINGS_EXPORT_KEYS = [
     "ads_home", "ads_post", "ads_rotate_seconds",
     "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
     "log_retention_hours", "maintenance_enabled", "maintenance_message",
+    "comments_enabled", "comments_turnstile", "comments_rate_limit", "comments_rate_window_minutes",
     "cors_enabled", "cors_mode", "cors_origins",
     "xray_download_url", "xray_autostart",
 ]
@@ -1180,6 +1248,7 @@ _SETTINGS_SWITCHES = {
     "turnstile_blog_gate", "turnstile_api_guard", "risk_scan_block", "risk_preview_block",
     "xray_autostart", "icp_enabled", "ads_enabled", "adblock_block", "cors_enabled",
     "antiscrape_enabled", "archive_enabled", "maintenance_enabled", "announcement_enabled",
+    "comments_enabled", "comments_turnstile",
 }
 
 
@@ -1228,6 +1297,18 @@ def _sanitize_setting(key: str, value) -> str:
         except (TypeError, ValueError):
             n = site_guard.DEFAULT_LOG_RETENTION_HOURS
         return str(min(site_guard.MAX_LOG_RETENTION_HOURS, max(1, n)))
+    if key == "comments_rate_limit":
+        try:
+            n = int(raw or 5)
+        except (TypeError, ValueError):
+            n = 5
+        return str(min(100, max(0, n)))
+    if key == "comments_rate_window_minutes":
+        try:
+            n = int(raw or 10)
+        except (TypeError, ValueError):
+            n = 10
+        return str(min(1440, max(1, n)))
     if key == "maintenance_message":
         return raw[:300] or site_guard.DEFAULT_MAINTENANCE_TEXT
     raw = raw[:4000]

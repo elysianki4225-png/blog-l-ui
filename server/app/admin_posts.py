@@ -503,7 +503,8 @@ async def list_media(request: Request, page: int = 1, per_page: int = 30,
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
     # 相册上传的照片也保存在媒体库里；媒体库上传的照片只是不会自动加入相册。
-    where = []
+    # 留言图片也走同一张 media 表，但用 purpose=comment 标记并在媒体库里隐藏。
+    where = ["purpose = 'library'"]
     params = []
     needle = str(q or "").strip()[:120]
     if needle:
