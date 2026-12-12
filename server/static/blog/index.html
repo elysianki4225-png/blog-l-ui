@@ -25,7 +25,7 @@
 <link rel="preload" href="/static/shared/fonts/lxgw-wenkai-lite-regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261215a">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261215a">
-<link rel="stylesheet" href="/static/blog/blog.css?v=20261216a">
+<link rel="stylesheet" href="/static/blog/blog.css?v=20261216c">
 </head>
 <body class="blog-body">
 
@@ -89,6 +89,9 @@
         <span data-icon="message" data-icon-class="sm"></span><span class="nav-text">留言</span>
         <b class="nav-badge" id="navCommentCount" hidden>0</b>
       </button>
+      <button class="nav-item" id="navFriends" hidden>
+        <span data-icon="link" data-icon-class="sm"></span><span class="nav-text">友链</span>
+      </button>
       <button class="nav-item" id="navAlbum" hidden>
         <span data-icon="image" data-icon-class="sm"></span><span class="nav-text">相册</span>
       </button>
@@ -100,22 +103,6 @@
         <button class="side-block-more" id="sideAlbumMore" type="button">查看全部</button>
       </div>
       <div class="side-album-grid" id="sideAlbumGrid"></div>
-    </section>
-
-    <section class="side-block side-friends" id="sideFriends" hidden aria-label="友情链接">
-      <div class="side-block-head">
-        <span><span data-icon="link" data-icon-class="sm"></span>友链</span>
-      </div>
-      <div class="friend-list" id="friendList"></div>
-    </section>
-
-    <section class="side-block side-messages" id="sideMessages" hidden aria-label="留言板">
-      <div class="side-block-head">
-        <span><span data-icon="message" data-icon-class="sm"></span>留言板</span>
-        <button class="side-block-more" id="openCommentBoard" type="button">写留言</button>
-      </div>
-      <div class="side-message-list" id="sideMessageList"></div>
-      <button class="side-message-all" id="openCommentBoardAll" type="button">查看全部留言 <span id="sideMessageCount">0</span></button>
     </section>
 
     <div class="side-foot" data-site-name>我的博客</div>
@@ -181,6 +168,18 @@
           <div class="kv"><span>总访问</span><b id="aboutTotal">–</b></div>
           <div class="kv"><span>今日访问</span><b id="aboutToday">–</b></div>
         </div>
+      </div>
+    </section>
+
+    <!-- 友链 -->
+    <section id="viewFriends" hidden>
+      <div class="page-head">
+        <h2 class="page-title"><span class="page-title-ic" data-icon="link"></span>友链</h2>
+        <p class="page-sub">一路同行的小站，点开看看</p>
+      </div>
+      <div class="friends-page">
+        <div class="friend-list friends-page-list" id="friendList"></div>
+        <p class="friends-empty" id="friendsEmpty" hidden>还没有添加友链。</p>
       </div>
     </section>
 
@@ -327,7 +326,7 @@
 <script src="/static/shared/md.js?v=20261215a"></script>
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261214h"></script>
-<script src="/static/blog/blog.js?v=20261216a"></script>
+<script src="/static/blog/blog.js?v=20261216c"></script>
 <script src="/static/blog/blocker-notice.js?v=20261211e"></script>
 </body>
 </html>
