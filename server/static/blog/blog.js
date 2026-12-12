@@ -265,48 +265,9 @@ async function loadFriendsPage() {
 
 /* ---------- 相册 ---------- */
 const albumState = { page: 1, pages: 1, total: 0, items: [], loaded: false, loading: false, req: 0, albumId: null, albums: [], totalAll: 0 };
-let albumPreviewSignature = '';
 
 function albumThumbURL(item) {
   return item && item.thumb_url ? apiURL(item.thumb_url) : '';
-}
-
-function renderAlbumPreview(album) {
-  const box = $('#sideAlbum');
-  const gridEl = $('#sideAlbumGrid');
-  const nav = $('#navAlbum');
-  if (!box || !gridEl) return;
-  const data = album && typeof album === 'object' ? album : {};
-  const preview = Array.isArray(data.preview) ? data.preview : [];
-  const count = Number(data.count || 0);
-  // 分组存在但还没照片时也保留入口，方便管理员建好相册后立刻能从前台打开。
-  if (nav) nav.hidden = !(count || albumState.albums.length);
-  const sig = JSON.stringify([count, preview.map((p) => [p.id, p.caption])]);
-  if (sig === albumPreviewSignature) return;
-  albumPreviewSignature = sig;
-  gridEl.innerHTML = '';
-  if (!count || !preview.length) { box.hidden = true; return; }
-  preview.slice(0, 6).forEach((item) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'side-album-thumb';
-    btn.title = item.caption || '查看相册';
-    const img = document.createElement('img');
-    img.alt = item.caption || '';
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    img.width = 92;
-    img.height = 92;
-    img.src = albumThumbURL(item);
-    img.onerror = () => { img.onerror = null; img.src = mediaURL(item.media_id); };
-    btn.appendChild(img);
-    btn.addEventListener('click', () => {
-      if (location.hash === '#/album') showAlbum();
-      else location.hash = '#/album';
-    });
-    gridEl.appendChild(btn);
-  });
-  box.hidden = false;
 }
 
 function renderAlbumFilters(albums, totalAll) {
@@ -377,11 +338,14 @@ function albumCard(item) {
     img.onerror = null;
     img.src = mediaURL(item.media_id);
   };
+  const photo = document.createElement('span');
+  photo.className = 'album-photo';
+  photo.appendChild(img);
   const cap = document.createElement('span');
   cap.className = 'album-cap';
   cap.textContent = item.caption || '';
   cap.hidden = !item.caption;
-  btn.append(img, cap);
+  btn.append(photo, cap);
   return btn;
 }
 
@@ -511,7 +475,12 @@ function applySiteInfo(s) {
   applyAboutProfile(author.about);
   if (Array.isArray(s.friends)) renderFriends(s.friends);
   if (Array.isArray(s.albums)) renderAlbumFilters(s.albums, s.album && s.album.count);
-  if (s.album && typeof s.album === 'object') renderAlbumPreview(s.album);
+  // 侧栏「最近照片」已移除；相册入口仍按照片数/分组数显示。
+  const navAlbum = $('#navAlbum');
+  if (navAlbum) {
+    const count = Number((s.album && s.album.count) || 0);
+    navAlbum.hidden = !(count > 0 || (Array.isArray(s.albums) && s.albums.length > 0));
+  }
   applyAnnouncement(s.announcement);
 }
 
@@ -1220,12 +1189,6 @@ $('#navAlbum')?.addEventListener('click', () => {
   if (location.hash !== '#/album') location.hash = '#/album';
   else showAlbum();
 });
-$('#sideAlbumMore')?.addEventListener('click', () => {
-  setDrawer(false);
-  if (location.hash !== '#/album') location.hash = '#/album';
-  else showAlbum();
-});
-
 /* 相册浏览：事件委托 + 每次只渲染一页，照片再多也不会一次性铺满 DOM */
 $('#albumGrid')?.addEventListener('click', (e) => {
   const card = e.target.closest('.album-item');

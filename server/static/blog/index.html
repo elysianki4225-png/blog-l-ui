@@ -25,7 +25,7 @@
 <link rel="preload" href="/static/shared/fonts/lxgw-wenkai-lite-regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261215a">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261215a">
-<link rel="stylesheet" href="/static/blog/blog.css?v=20261216c">
+<link rel="stylesheet" href="/static/blog/blog.css?v=20261216d">
 </head>
 <body class="blog-body">
 
@@ -96,14 +96,6 @@
         <span data-icon="image" data-icon-class="sm"></span><span class="nav-text">相册</span>
       </button>
     </nav>
-
-    <section class="side-block side-album" id="sideAlbum" hidden aria-label="最近照片">
-      <div class="side-block-head">
-        <span><span data-icon="image" data-icon-class="sm"></span>最近照片</span>
-        <button class="side-block-more" id="sideAlbumMore" type="button">查看全部</button>
-      </div>
-      <div class="side-album-grid" id="sideAlbumGrid"></div>
-    </section>
 
     <div class="side-foot" data-site-name>我的博客</div>
   </aside>
@@ -306,7 +298,9 @@
 <div class="album-lightbox" id="albumLightbox" hidden role="dialog" aria-modal="true" aria-label="查看照片">
   <button class="album-lightbox-close" id="albumLightboxClose" type="button" aria-label="关闭"><span data-icon="close"></span></button>
   <figure class="album-lightbox-figure">
-    <img id="albumLightboxImg" alt="" decoding="async">
+    <div class="album-lightbox-photo">
+      <img id="albumLightboxImg" alt="" decoding="async">
+    </div>
     <figcaption id="albumLightboxCaption"></figcaption>
   </figure>
 </div>
@@ -326,7 +320,7 @@
 <script src="/static/shared/md.js?v=20261215a"></script>
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261214h"></script>
-<script src="/static/blog/blog.js?v=20261216c"></script>
+<script src="/static/blog/blog.js?v=20261216d"></script>
 <script src="/static/blog/blocker-notice.js?v=20261211e"></script>
 </body>
 </html>
