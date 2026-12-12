@@ -1,6 +1,7 @@
 """公共助手：设置读写、客户端真实 IP、管理员会话鉴权"""
 from datetime import datetime, timezone
 import ipaddress
+import re
 from typing import Optional
 
 from fastapi import HTTPException, Request
@@ -112,6 +113,175 @@ def css_brace_scan(css: str) -> tuple[int, Optional[int]]:
     return depth, None
 
 
+
+
+def css_scope_ok(css: str, scope: str = ".avatar-frame-host") -> bool:
+    """检查一段 CSS 的每个顶层选择器都限定在 ``scope`` 下。
+
+    除 ``my-frame-*`` 的 ``@keyframes`` 外禁止其它 ``@`` 规则（``@media``
+    等）和嵌套规则：头像框样式是简单的选择器 + 声明，不需要也不应该改
+    整站布局。注释和字符串里的括号/分号会被跳过，避免把
+    ``content: "}"`` 当成结构。
+    """
+    text = css or ""
+    n = len(text)
+    i = 0
+    scope = scope.strip()
+
+    def _skip_comment(pos: int) -> int:
+        end = text.find("*/", pos + 2)
+        return n if end < 0 else end + 2
+
+    def _find_brace(pos: int) -> int:
+        quote = ""
+        while pos < n:
+            ch = text[pos]
+            if quote:
+                if ch == "\\":
+                    pos += 2
+                    continue
+                if ch == quote:
+                    quote = ""
+                pos += 1
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                pos += 1
+                continue
+            if ch == "/" and pos + 1 < n and text[pos + 1] == "*":
+                pos = _skip_comment(pos)
+                continue
+            if ch == "{":
+                return pos
+            if ch == "}":
+                return -1
+            pos += 1
+        return -1
+
+    while i < n:
+        while i < n:
+            if text[i].isspace():
+                i += 1
+            elif text.startswith("/*", i):
+                i = _skip_comment(i)
+            else:
+                break
+        if i >= n:
+            break
+        if text.startswith("@", i):
+            # 只允许带固定前缀的 keyframes；其它 @ 规则（@media / @import
+            # / @font-face 等）都可能作用到整站，直接拒绝。
+            head_end = i + len("@-webkit-keyframes") if text.startswith("@-webkit-keyframes", i) else i + len("@keyframes")
+            if not (text.startswith("@keyframes", i) or text.startswith("@-webkit-keyframes", i)):
+                return False
+            brace = _find_brace(head_end)
+            if brace < 0:
+                return False
+            header = text[i:brace].strip()
+            parts = header.split()
+            if len(parts) != 2 or not re.fullmatch(r"my-frame-[A-Za-z0-9_-]{1,64}", parts[1]):
+                return False
+            pos = brace + 1
+            depth = 1
+            quote = ""
+            while pos < n and depth:
+                ch = text[pos]
+                if quote:
+                    if ch == "\\":
+                        pos += 2
+                        continue
+                    if ch == quote:
+                        quote = ""
+                    pos += 1
+                    continue
+                if ch in ("'", '"'):
+                    quote = ch
+                elif ch == "/" and pos + 1 < n and text[pos + 1] == "*":
+                    pos = _skip_comment(pos)
+                    continue
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                pos += 1
+            if depth:
+                return False
+            i = pos
+            continue
+        brace = _find_brace(i)
+        if brace < 0:
+            return False
+        prelude = text[i:brace].strip()
+        if not prelude:
+            return False
+        selectors = []
+        buf = []
+        depth = 0
+        quote = ""
+        for ch in prelude:
+            if quote:
+                buf.append(ch)
+                if ch == quote:
+                    quote = ""
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                buf.append(ch)
+            elif ch in "([":
+                depth += 1
+                buf.append(ch)
+            elif ch in ")]":
+                depth = max(0, depth - 1)
+                buf.append(ch)
+            elif ch == "," and depth == 0:
+                selectors.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        selectors.append("".join(buf))
+        for selector in selectors:
+            selector = selector.strip()
+            if not selector.startswith(scope):
+                return False
+            tail = selector[len(scope):len(scope) + 1]
+            # 防止 .avatar-frame-hostile 这类前缀绕过；允许后代/伪类/属性选择器。
+            if tail and tail not in (" ", ">", "+", "~", ":", "[", ".", "#"):
+                return False
+            if any(ch in selector for ch in ("<", "}")):
+                return False
+        # 声明块：按字符串/注释找到配对的 }；不允许嵌套规则。
+        pos = brace + 1
+        quote = ""
+        nested = False
+        while pos < n:
+            ch = text[pos]
+            if quote:
+                if ch == "\\":
+                    pos += 2
+                    continue
+                if ch == quote:
+                    quote = ""
+                pos += 1
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                pos += 1
+                continue
+            if ch == "/" and pos + 1 < n and text[pos + 1] == "*":
+                pos = _skip_comment(pos)
+                continue
+            if ch == "{":
+                nested = True
+                break
+            if ch == "}":
+                break
+            pos += 1
+        if nested or pos >= n or text[pos] != "}":
+            return False
+        i = pos + 1
+    return True
+
+
 def get_setting(key: str, default: str = "") -> str:
     with db.connect() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
@@ -151,7 +321,19 @@ def get_settings_dict(keys: list[str]) -> dict:
 
 
 def setup_done() -> bool:
-    return get_setting("setup_done", "0") == "1"
+    """初始化状态：settings 是主来源，admin_users 是兜底来源。
+
+    旧版本可能先插入管理员、后写 setup_done；如果第二步失败，只查 settings
+    会把已初始化的实例永远显示成「未初始化」。这里优先读设置，缺失时再看
+    有没有管理员账号。
+    """
+    if get_setting("setup_done", "0") == "1":
+        return True
+    try:
+        with db.connect() as conn:
+            return conn.execute("SELECT 1 FROM admin_users LIMIT 1").fetchone() is not None
+    except Exception:
+        return False
 
 
 _CF_NETS = tuple(ipaddress.ip_network(n) for n in (CF_IPV4 + CF_IPV6))

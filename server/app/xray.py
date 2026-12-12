@@ -64,6 +64,22 @@ _ARCH = {
 _LOCK = threading.Lock()
 
 
+def _private(path: Path) -> None:
+    """把 Xray 的配置 / 日志 / PID 收紧到当前用户可读，避免节点信息被同机用户读取。"""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _prepare_root() -> None:
+    ROOT.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(ROOT, 0o700)
+    except OSError:
+        pass
+
+
 class XrayError(Exception):
     pass
 
@@ -103,6 +119,7 @@ def _proc_start(pid: int) -> str:
 
 def _write_pid(pid: int) -> None:
     PIDFILE.write_text(f"{pid} {_proc_start(pid)}".strip())
+    _private(PIDFILE)
 
 
 def _read_pid() -> Optional[int]:
@@ -247,7 +264,7 @@ async def install(url: str = "") -> dict:
         target = download_url(url)
         if not re.match(r"^https://", target, re.I):
             raise XrayError("下载地址必须是 https:// 开头的链接")
-        ROOT.mkdir(parents=True, exist_ok=True)
+        _prepare_root()
         tmp = ROOT / "xray-download.zip.part"
         stage = ROOT / ".stage"
         size = 0
@@ -841,7 +858,7 @@ def import_node(link: str, socks_port: int = DEFAULT_SOCKS_PORT, http_port: int 
         if not (1024 <= p <= 65535):
             raise XrayError("端口需要在 1024-65535 之间（避开系统保留端口）")
     cfg = build_config(parsed["outbound"], socks_port, http_port)
-    ROOT.mkdir(parents=True, exist_ok=True)
+    _prepare_root()
     tmp = ROOT / "config.pending.json"
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
@@ -856,10 +873,7 @@ def import_node(link: str, socks_port: int = DEFAULT_SOCKS_PORT, http_port: int 
     if was_running:
         stop()
     os.replace(tmp, CONFIG)
-    try:
-        os.chmod(CONFIG, 0o600)
-    except OSError:
-        pass
+    _private(CONFIG)
     NODE.write_text(json.dumps({
         "protocol": parsed["protocol"],
         "host": parsed["host"],
@@ -871,6 +885,7 @@ def import_node(link: str, socks_port: int = DEFAULT_SOCKS_PORT, http_port: int 
         "http_port": http_port,
         "imported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
+    _private(NODE)
     result = {"ok": True, "node": parsed["name"] or parsed["host"], "protocol": parsed["protocol"],
               "transport": parsed.get("transport", ""), "security": parsed.get("security", ""),
               "socks_port": socks_port, "http_port": http_port, "restarted": was_running}
@@ -896,8 +911,9 @@ def start() -> dict:
     for p, label in ((socks_port, "SOCKS"), (http_port, "HTTP")):
         if not _port_free(p):
             raise XrayError(f"{label} 端口 {p} 已被占用，请在面板里换一个端口后重新导入节点")
-    ROOT.mkdir(parents=True, exist_ok=True)
+    _prepare_root()
     log = LOGFILE.open("ab")
+    _private(LOGFILE)
     try:
         proc = subprocess.Popen(
             [str(BIN), "run", "-c", str(CONFIG)],
@@ -913,6 +929,7 @@ def start() -> dict:
     node["started_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     try:
         NODE.write_text(json.dumps(node, ensure_ascii=False, indent=2), encoding="utf-8")
+        _private(NODE)
     except OSError:
         pass
     return {"ok": True, "running": True, "pid": proc.pid}
@@ -928,7 +945,8 @@ def autostart() -> None:
             return
         start()
     except Exception:
-        pass
+        import logging
+        logging.getLogger("myblog").exception("Xray 自启失败（不影响博客本体）")
 
 
 async def test(port: Optional[int] = None, scheme: str = "socks5h", timeout: float = 12.0) -> dict:

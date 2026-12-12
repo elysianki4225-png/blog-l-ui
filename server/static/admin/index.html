@@ -646,7 +646,7 @@
                 <span class="geo-uncolored"></span><span class="geo-uncolored-label">暂无访问</span>
               </div>
               <div class="geo-tooltip" id="geoTooltip" hidden></div>
-              <div class="geo-attr">地图数据 © <a href="https://simplemaps.com" target="_blank" rel="noopener noreferrer">Simplemaps</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>，集成自 npm 包 @svg-maps/world；国家识别由 ipapi.co 提供（失败退回 ip-api.com），结果缓存在本机数据库。国旗 emoji 来自 <a href="https://github.com/twitter/twemoji" target="_blank" rel="noopener noreferrer">Twemoji</a>（CC BY 4.0）。</div>
+              <div class="geo-attr">地图数据 © <a href="https://simplemaps.com" target="_blank" rel="noopener noreferrer">Simplemaps</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>，集成自 npm 包 @svg-maps/world；国家识别由 ipapi.co（HTTPS）提供，失败时显示未知，结果缓存在本机数据库。国旗 emoji 来自 <a href="https://github.com/twitter/twemoji" target="_blank" rel="noopener noreferrer">Twemoji</a>（CC BY 4.0）。</div>
             </div>
             <aside class="card panel geo-side">
               <h2><span data-icon="chart" data-icon-class="sm"></span>访问最多的国家 / 地区</h2>
@@ -995,7 +995,7 @@
                   <div class="frame-doc-body">
                     <p>头像框就是一串 <b>纯 CSS</b>，套在头像外面那一圈容器上。侧栏和「关于」页会同时生效。</p>
                     <ul>
-                      <li><b>必须限定作用域</b>：选择器全部写在 <code>.avatar-frame-host[data-avatar-frame="custom"]</code> 里面，否则会被拒绝保存（防止误伤整站样式）。</li>
+                      <li><b>必须限定作用域</b>：选择器全部写在 <code>.avatar-frame-host[data-avatar-frame="custom"]</code> 里面，否则会被拒绝保存（防止误伤整站样式）；只额外允许 <code>my-frame-*</code> 的 <code>@keyframes</code>。</li>
                       <li><b>容器已经准备好了</b>：它已经 <code>position: relative</code>，圆角跟着头像走（<code>border-radius: inherit</code>），并且 <code>::before</code> / <code>::after</code> 已经给了 <code>content: ""</code> 和 <code>position: absolute; inset: 0</code>，直接写样式就行。</li>
                       <li><b>往外扩</b>用 <code>inset: -6px</code>（负值越大离头像越远），往里收就用正值。</li>
                       <li><b>能用的颜色变量</b>：<code>var(--md-primary)</code>（当前主题主色，跟着配色和明暗自动变）、<code>var(--md-secondary)</code>、<code>var(--md-surface)</code>、<code>var(--md-on-surface)</code>。</li>

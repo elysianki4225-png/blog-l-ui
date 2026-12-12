@@ -3,10 +3,12 @@
 - 审查日期：2026-12-09
 - 审查基线：`main` @ `dfcc3ef`（Merge PR #87）
 - 审查分支：`arena/ba65fd22-blog-l-ui`
+- 修复分支：`arena/e0dbc7ec-blog-l-ui`（基于 `main` @ `f7b5ba8`，PR #88 合并后）
 - 审查范围：`server/app/**`（35 个 Python 模块）、`server/static/**`（博客 / 后台 / 共享 JS、HTML、CSS）、`install.sh`、`scripts/*.sh`、`scripts/reset_admin_password.py`、`server/requirements.txt`
 - 审查方式：逐文件静态审阅 + 调用链与数据流复核 + `compileall` / `node --check` / `bash -n` + `bandit` / `pip-audit` + 关键接口最小复现
 - 结论：**未发现无需登录即可远程利用的 RCE / SQL 注入 / 路径穿越 / 存储型 XSS**；确认 **1 个 P1、7 个 P2、19 个 P3**。P1 为首次初始化接口的并发竞态，可创建多个管理员；P2 主要集中在匿名留言的磁盘配额、限流只存在于单进程、可选 Xray 的代码执行边界、备份/导出完整性，以及运维脚本的破坏性操作。
-- 本轮修复：**P1-1 已修复；P2-1 / P2-3 / P2-4 / P2-5 / P2-7 已修复；P2-2 / P2-6 部分修复**（详见各节「本次修复」与 `git diff`）。
+- 修复状态：**P1-1、P2-1～P2-7 已全部修复；P3 中除 P3-3 / P3-6（设计取舍）与 P3-5 / P3-8 / P3-14（部分修复）外，其余均已修复**。
+- 验证：`compileall`、`node --check`（admin.js / blog.js / avatar-frame.js）、`bash -n`、`git diff --check` 全通过；并用隔离数据库复现了阅读计数去重、viewer 草稿隔离、Turnstile 缺钥 fail-closed、媒体引用清理、Passkey Origin、状态页令牌等关键路径。
 
 > 本报告与仓库现有的 `AUDIT.md` 互补。`AUDIT.md` 的基线是 `main @ 5298976`，记录了当时已修复的 14 个缺陷（C-01～C-14）；本报告基于之后的 `dfcc3ef`，**不重复报告已修复项**，并专门复核了上一轮容易误判的点（见第六章「已排除的误报」）。
 
@@ -18,31 +20,31 @@
 | --- | --- | --- | --- | --- |
 | P1-1 | **P1** | `/api/admin/setup` 跨事务「先查后写」，并发可创建多个管理员 | `server/app/admin_core.py:143-163` | **已修复** |
 | P2-1 | P2 | 匿名留言图片无总量/每日配额，可被用来打满磁盘 | `server/app/comments.py:24-25,225-287`、`media_store.py:48-80` | **已修复**（字节配额） |
-| P2-2 | P2 | 登录 / 留言 / 接口挑战 / 自动封禁的限流全部是进程内状态 | `admin_core.py:32`、`comments.py:45`、`admin_passkeys.py:21`、`turnstile.py:167`、`security.py:462` | **部分修复** |
+| P2-2 | P2 | 登录 / 留言 / 接口挑战 / 自动封禁的限流全部是进程内状态 | `admin_core.py:32`、`comments.py:45`、`admin_passkeys.py:21`、`turnstile.py:167`、`security.py:462` | **已修复** |
 | P2-3 | P2 | `manager` 可通过「自定义 HTTPS 地址」安装并运行任意 Xray 二进制 | `admin_net.py:158-173`、`xray.py:244-330` | **已修复**（权限） |
 | P2-4 | P2 | `/storage/export` 只导出文章子集 + 媒体，缺标签、自定义代码、封面、设置，不能整站恢复 | `storage_migrate.py:409-488`、`admin_storage.py:58-66` | **已修复**（完整备份） |
 | P2-5 | P2 | 删除媒体只删本地/数据库，不删 Telegram 消息，TG 存储会持续累积 | `media_store.py:218-232` | **已修复** |
-| P2-6 | P2 | `reset_admin_password.py` 以 root 直接写库/WAL，可能破坏 `myblog` 服务对数据的写权限 | `scripts/reset_admin_password.py:33-83,108-123`、`install.sh:1103-1114` | **部分修复**（WAL 权限；默认口令见 P3-9） |
+| P2-6 | P2 | `reset_admin_password.py` 以 root 直接写库/WAL，可能破坏 `myblog` 服务对数据的写权限 | `scripts/reset_admin_password.py:33-83,108-123`、`install.sh:1103-1114` | **已修复** |
 | P2-7 | P2 | `uninstall.sh` 对 `MYBLOG_HOME` 不做校验就 `rm -rf` | `scripts/uninstall.sh:5,44-48` | **已修复** |
-| P3-1 | P3 | Xray `node.json` / 日志文件默认权限过宽 | `server/app/xray.py:36-38,863-870` | 待修 |
-| P3-2 | P3 | 自定义头像框 CSS 只校验「包含作用域子串」，仍可写全局选择器 | `admin_core.py:330-352`、`public.py:366-381`、`main.py:1132-1134` | 待修 |
+| P3-1 | P3 | Xray `node.json` / 日志文件默认权限过宽 | `server/app/xray.py:36-38,863-870` | **已修复** |
+| P3-2 | P3 | 自定义头像框 CSS 只校验「包含作用域子串」，仍可写全局选择器 | `admin_core.py:330-352`、`public.py:366-381`、`main.py:1132-1134` | **已修复** |
 | P3-3 | P3 | `post_js` 的 `new Function` 沙箱不是安全边界，管理员可执行任意 JS | `static/blog/blog.js:937-963`、`admin_posts.py:78-90` | 设计限制 |
-| P3-4 | P3 | 应用层安全头只覆盖后台；博客面依赖 Caddy/导出配置 | `main.py:191-230`、`install.sh:1036-1060`、`frontend_export.py:74-83` | 待修 |
-| P3-5 | P3 | CSP 含 `unsafe-inline` / `unsafe-eval`，静态导出还放行任意 `https:` 脚本 | `main.py:65-76`、`frontend_export.py:79-83` | 接受现状 |
+| P3-4 | P3 | 应用层安全头只覆盖后台；博客面依赖 Caddy/导出配置 | `main.py:191-230`、`install.sh:1036-1060`、`frontend_export.py:74-83` | **已修复** |
+| P3-5 | P3 | CSP 含 `unsafe-inline` / `unsafe-eval`，静态导出还放行任意 `https:` 脚本 | `main.py:65-76`、`frontend_export.py:79-83` | **部分修复** |
 | P3-6 | P3 | `/media/{id}` 的 ID 可枚举，公开媒体没有不可猜测令牌 | `public.py:189-220` | 设计取舍 |
-| P3-7 | P3 | 删除媒体不清理 `comments.images` / 相册等悬空引用 | `media_store.py:218-232`、`comments.py:181-186` | 待修 |
-| P3-8 | P3 | 安装器下载 Caddy / 源码 tarball 无校验；进度页无鉴权 | `install.sh:485-665,782-803,928-940` | 待修 |
-| P3-9 | P3 | 密码重置脚本支持 argv 明文密码与公开默认口令 `root/12345678` | `scripts/reset_admin_password.py:6,18-19,90-95`、`scripts/l-ui.sh:321-338` | 待修 |
-| P3-10 | P3 | Geo 查询回退到明文 HTTP `ip-api.com` | `server/app/geo.py:64,92` | 待修 |
-| P3-11 | P3 | `setup_done` 设置与 `admin_users` 双数据源，设置写失败会卡初始化页 | `admin_core.py:150-163`、`common.py:153-154` | **部分修复**（同事务；读取回退未改） |
-| P3-12 | P3 | Passkey 的 `request_context` 可被 `X-Forwarded-Proto` 影响 | `server/app/passkeys.py:44-57` | 待修 |
-| P3-13 | P3 | Turnstile 未配置密钥时对入口验证 fail-open | `server/app/turnstile.py`（配置与中间件分支） | 设计取舍 |
-| P3-14 | P3 | 每次读文章都写 `view_count`；首页一次请求多次查库 | `public.py:623-630`、`main.py:1085-1145` | 待修 |
-| P3-15 | P3 | 相册上限用全表 `COUNT(*)`；迁移取消只在循环检查点生效 | `community.py:608-610`、`admin_storage.py:49-55` | 待修 |
-| P3-16 | P3 | `viewer` 可列全部草稿并读取草稿正文 / 自定义 JS | `admin_posts.py:302-340` | 待修 |
-| P3-17 | P3 | 后台部分 DOM 访问缺 `?.`，异常数据可使页面白屏 | `static/admin/admin.js:1043,6260` | 待修 |
-| P3-18 | P3 | 后台清理循环 / Xray 自启失败被静默吞掉 | `main.py:972-982`、`main.py:871` | 待修 |
-| P3-19 | P3 | 短链解析失败时把 httpx 文本直接回显到 API | `admin_posts.py:256-299` | 待修 |
+| P3-7 | P3 | 删除媒体不清理 `comments.images` / 相册等悬空引用 | `media_store.py:218-232`、`comments.py:181-186` | **已修复** |
+| P3-8 | P3 | 安装器下载 Caddy / 源码 tarball 无校验；进度页无鉴权 | `install.sh:485-665,782-803,928-940` | **部分修复** |
+| P3-9 | P3 | 密码重置脚本支持 argv 明文密码与公开默认口令 `root/12345678` | `scripts/reset_admin_password.py:6,18-19,90-95`、`scripts/l-ui.sh:321-338` | **已修复** |
+| P3-10 | P3 | Geo 查询回退到明文 HTTP `ip-api.com` | `server/app/geo.py:64,92` | **已修复** |
+| P3-11 | P3 | `setup_done` 设置与 `admin_users` 双数据源，设置写失败会卡初始化页 | `admin_core.py:150-163`、`common.py:153-154` | **已修复** |
+| P3-12 | P3 | Passkey 的 `request_context` 可被 `X-Forwarded-Proto` 影响 | `server/app/passkeys.py:44-57` | **已修复** |
+| P3-13 | P3 | Turnstile 未配置密钥时对入口验证 fail-open | `server/app/turnstile.py`（配置与中间件分支） | **已修复** |
+| P3-14 | P3 | 每次读文章都写 `view_count`；首页一次请求多次查库 | `public.py:623-630`、`main.py:1085-1145` | **部分修复** |
+| P3-15 | P3 | 相册上限用全表 `COUNT(*)`；迁移取消只在循环检查点生效 | `community.py:608-610`、`admin_storage.py:49-55` | **已修复** |
+| P3-16 | P3 | `viewer` 可列全部草稿并读取草稿正文 / 自定义 JS | `admin_posts.py:302-340` | **已修复** |
+| P3-17 | P3 | 后台部分 DOM 访问缺 `?.`，异常数据可使页面白屏 | `static/admin/admin.js:1043,6260` | **已修复** |
+| P3-18 | P3 | 后台清理循环 / Xray 自启失败被静默吞掉 | `main.py:972-982`、`main.py:871` | **已修复** |
+| P3-19 | P3 | 短链解析失败时把 httpx 文本直接回显到 API | `admin_posts.py:256-299` | **已修复** |
 
 级别定义：
 
@@ -173,7 +175,7 @@ with db.connect() as conn:
 - 磁盘剩余空间阈值（低于阈值时拒绝新图片）；
 - 对 `purpose='comment'` 的媒体做定期清理或 TTL。
 
-Turnstile 默认关闭，且未配置密钥时留言侧是 fail-open；攻击者也不需要使用真实浏览器。
+Turnstile 默认关闭；修复前未配置密钥时留言侧是 fail-open，攻击者也不需要使用真实浏览器（P3-13 已改为 fail-closed）。
 
 **影响**
 
@@ -384,13 +386,13 @@ du -sh data/media
 
 - 密码重置后服务可能进入「读得到、写不了」状态；
 - 需要人工 `chown -R myblog:myblog data` 才能恢复；
-- factory reset 还会把公开默认口令 `root/12345678` 写回，若管理员忘记立即改密，等于开放后台。
+- factory reset 曾把公开默认口令 `root/12345678` 写回，若管理员忘记立即改密，等于开放后台（本轮已移除）。
 
 **本次修复（已落地部分）**
 
 - 新增 `_fix_data_owner()`：脚本结束时把 `data/`、`data/blog.db` 及其 `-wal` / `-shm` 交还 `myblog:myblog`；找不到用户或非 root 运行时静默跳过，不影响重置结果。
 - 数据库文件名按实际 `db.DB_PATH` 修正为 `blog.db*`。
-- 仍保留 `root/12345678` 的 factory-reset 默认口令（P3-9）；本轮未改变该产品行为，建议运维重置后立即改密。
+- ~~仍保留 `root/12345678` 的 factory-reset 默认口令~~：本轮已改为一次性随机密码（P3-9）。
 
 **修复建议**
 
@@ -439,16 +441,18 @@ du -sh data/media
 
 ## 三、P3 详情
 
+> 以下 P3 条目保留审查时的位置、成因与建议，用于追溯；**修复结果以第五章与风险总览状态列为准**，已修条目不再按「待修」理解。
+
 > P3 以「位置 / 问题 / 影响 / 建议」简表呈现；不涉及远程未授权利用，但属于纵深防御或运维质量问题。
 
-### P3-1 Xray 配置与日志权限
+### P3-1 Xray 配置与日志权限（已修复）
 
 - 位置：`server/app/xray.py:36-38`（`NODE`、`LOGFILE`）、`server/app/xray.py:863-870`（`NODE.write_text`）
 - 问题：`data/xray/node.json` 与 `xray.log` 未显式 `chmod 600`；`config.json` 已设为 600，但节点元数据/日志仍可能被同机其他用户读取。
 - 影响：节点地址、端口、传输/安全类型、运行日志泄露；不包含 UUID/密码（这些在 600 的 config 中）。
 - 建议：`NODE`、`LOGFILE`、`PIDFILE` 创建后统一 `chmod 600`；日志轮转并限制大小。
 
-### P3-2 自定义头像框 CSS 的作用域校验偏弱
+### P3-2 自定义头像框 CSS 的作用域校验偏弱（已修复）
 
 - 位置：`server/app/admin_core.py:330-352`、`server/app/public.py:366-381`、`server/app/main.py:1132-1134`
 - 问题：只检查 `avatar-frame-host` 子串、花括号配平和 `</` / `@import`；`avatar-frame-host{...} body{display:none}` 这类「先写一条合法作用域规则，再追加全局规则」仍能通过。
@@ -462,7 +466,7 @@ du -sh data/media
 - 影响：只有 `admin` 能写 `post_js`，所以不是「编辑员提权」；但管理员账号一旦被钓鱼/会话被盗，恶意 JS 可在所有访客浏览器执行，CSP 也没有 nonce/hash 约束。
 - 建议：不要把该沙箱宣传为安全隔离；如要运行不受信 JS，使用 sandboxed iframe + `postMessage` + 独立 origin；或只允许白名单 DSL。
 
-### P3-4 应用层安全头只覆盖后台，博客面依赖 Caddy / 导出配置
+### P3-4 应用层安全头只覆盖后台，博客面依赖 Caddy / 导出配置（已修复）
 
 - 位置：`server/app/main.py:191-230`（`AdminSecurityMiddleware` 只处理 `/admin*` 与 `/api/admin*`）
 - 相关：`install.sh:1036-1060` 的 Caddyfile 确实给博客加了 `X-Frame-Options: SAMEORIGIN`、`nosniff`；`frontend_export.py:74-83` 也有 XFO。
@@ -470,7 +474,7 @@ du -sh data/media
 - 影响：点击劫持、MIME 嗅探等纵深防御缺失；默认 Caddy 部署可缓解。
 - 建议：在应用层给博客 HTML 也加 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`（或 `frame-ancestors`），不要只依赖反代。
 
-### P3-5 CSP 过宽
+### P3-5 CSP 过宽（部分修复）
 
 - 位置：`server/app/main.py:65-76`（后台 CSP：`script-src 'unsafe-inline'`）；`server/app/frontend_export.py:79-83`（`script-src ... 'unsafe-eval' https:`）
 - 问题：后台 CSP 允许内联脚本；静态导出进一步允许任意 HTTPS 脚本与 `unsafe-eval`。
@@ -484,91 +488,91 @@ du -sh data/media
 - 影响：未公开文章的媒体、已删除文章的残留媒体，若 ID 被猜到可直接访问；这是「按 ID 公开」的设计取舍，不是越权读取数据库。
 - 建议：对非公开用途的媒体使用不可猜测 token 或签名 URL；至少不要让草稿/后台媒体走公开路径。
 
-### P3-7 删除媒体不清理业务表引用
+### P3-7 删除媒体不清理业务表引用（已修复）
 
 - 位置：`server/app/media_store.py:218-232`（只清 `posts.cover_media_id`）
 - 问题：`comments.images`、`album_photos` 等仍可能保留已删除的 media id；前端靠 `_valid_image_ids` 过滤，但数据库层没有外键级联。
 - 影响：悬空引用、统计偏差、后台列表出现「图片不存在」。
 - 建议：删除前扫描并清理引用，或加 `ON DELETE SET NULL/CASCADE` 的外键（SQLite 已开 `foreign_keys=ON`）。
 
-### P3-8 安装器下载无校验，进度页无鉴权
+### P3-8 安装器下载无校验，进度页无鉴权（部分修复）
 
 - 位置：`install.sh:485-665`（进度页 `0.0.0.0:PORT`，`/log` 无鉴权）；`install.sh:782-803`（Caddy 二进制下载）；`install.sh:928-940`（源码 tarball 下载）
 - 问题：Caddy / tarball 只走 HTTPS，不校验 checksum/签名；安装期间进度页对公网开放，`/log` 和 `/status.json` 可匿名读取，暴露域名、公网 IP、安装日志与失败信息。
 - 影响：供应链中间人（HTTPS 之外的镜像/代理）可替换二进制；安装窗口泄露基础设施信息。
 - 建议：对 Caddy / tarball 发布 SHA-256 并校验；进度页只绑定 `127.0.0.1` 或加一次性 token；`/log` 至少要求 token。
 
-### P3-9 密码重置的 argv 明文与公开默认口令
+### P3-9 密码重置的 argv 明文与公开默认口令（已修复）
 
 - 位置：`scripts/reset_admin_password.py:6,90-95`（`argv` 直接取密码）；`:18-19`（`root/12345678`）；`scripts/l-ui.sh:321-338`
 - 问题：`sudo python3 reset_admin_password.py user 'password'` 会把密码暴露在 shell history / `ps`；factory reset 写公开默认口令，依赖管理员立即改密。
 - 影响：同机其他用户可读到密码；忘记改密则后台公开。
 - 建议：只支持 `getpass`；factory reset 强制交互确认并首次登录强制改密；`l-ui` 输出不要回显密码。
 
-### P3-10 Geo 回退使用明文 HTTP
+### P3-10 Geo 回退使用明文 HTTP（已修复）
 
 - 位置：`server/app/geo.py:64,92`
 - 问题：首选 `ipapi.co`（HTTPS），失败回退 `http://ip-api.com`。
 - 影响：访客 IP 与查询内容在明文链路上可见；中间人可污染地理/机房判断，影响自动封禁。
 - 建议：只保留 HTTPS 提供方；或使用本地 GeoIP 库；失败时保持未知，不要降级到 HTTP。
 
-### P3-11 `setup_done` 与 `admin_users` 双数据源
+### P3-11 `setup_done` 与 `admin_users` 双数据源（已修复）
 
 - 位置：`server/app/admin_core.py:150-163`、`server/app/common.py:153-154`
 - 问题：管理员插入与 `setup_done` 写入分两个事务；若第二步失败，账号已存在但状态仍显示「未初始化」，前端停在初始化页，再提交 setup 会 409。
 - 影响：首次安装可能卡住，需要手工写 settings。
 - 本轮已做：管理员插入与 `setup_done` 改为同一事务（见 P1-1）。仍建议状态查询在 settings 缺失时回退到 `admin_users` 是否存在。
 
-### P3-12 Passkey 请求上下文可被 forwarded 头影响
+### P3-12 Passkey 请求上下文可被 forwarded 头影响（已修复）
 
 - 位置：`server/app/passkeys.py:44-57`
 - 问题：Origin 不匹配时，回退到 `X-Forwarded-Proto` + Host 构造 RP ID / origin；若应用直接暴露或反代未清洗该头，期望 origin 可被影响。
 - 影响：WebAuthn 校验上下文不稳定；正常 Caddy 部署会覆盖该头，风险较低。
 - 建议：只信任配置的 `site_config` 域名与 `https`；不要从请求头推导 RP ID；严格校验 `Origin`。
 
-### P3-13 Turnstile 未配置时 fail-open
+### P3-13 Turnstile 未配置时 fail-open（已修复）
 
 - 位置：`server/app/turnstile.py` 配置与中间件分支
 - 问题：未配置 site key / secret 时，入口验证按项目惯例放行。
 - 影响：开启「入口人机验证」但忘配密钥时，实际没有防护；管理员可能误以为已开启。
 - 建议：后台显式显示「未生效」；或开启后未配置密钥直接拒绝启动/保存，而不是静默 fail-open。
 
-### P3-14 读文章写 `view_count`；首页多查询
+### P3-14 读文章写 `view_count`；首页多查询（部分修复）
 
 - 位置：`server/app/public.py:623-630`（每次 GET 都 `UPDATE posts SET view_count=view_count+1`）；`server/app/main.py:1085-1145`（首页一次请求多次 settings/community 查询）
 - 问题：热门文章每个 GET 都产生一次写事务，WAL 写放大；首页渲染作者资料、公告、广告、友链、相册等多个查询。
 - 影响：高并发读被写放大拖慢；SQLite 写锁竞争。
 - 建议：访问计数异步批量落库（如内存聚合 10 秒一次）；首页对公共配置做短 TTL 缓存。
 
-### P3-15 相册全表 COUNT；迁移取消粒度
+### P3-15 相册全表 COUNT；迁移取消粒度（已修复）
 
 - 位置：`server/app/community.py:608-610`（`SELECT COUNT(*) FROM album_photos`）；`server/app/admin_storage.py:49-55`（取消只置 `cancel_requested`）
 - 问题：相册上传前做全表计数；迁移取消只在循环检查点生效，TG 下载中的单步不能中断。
 - 影响：大相册上传变慢；用户点取消后仍可能等待一个分片下载完成。
 - 建议：用维护计数或 `LIMIT` 判断；在下载分片之间检查取消标志，并给单步超时。
 
-### P3-16 `viewer` 可读草稿正文与自定义 JS
+### P3-16 `viewer` 可读草稿正文与自定义 JS（已修复）
 
 - 位置：`server/app/admin_posts.py:302-340`
 - 问题：`GET /posts` 与 `GET /posts/{id}` 只要求 `require_admin`（任何登录账号）；`viewer` 无 `content` 能力，但仍可列全部草稿并读取 `content_md`、`post_css`、`post_js`。
 - 影响：只读账号能看到未发布内容；若草稿含敏感信息，超出「只读已发布」的预期。
 - 建议：草稿列表/详情要求 `content` 能力，或对 `viewer` 只返回已发布字段；把「只读」定义写进权限矩阵。
 
-### P3-17 后台 DOM 访问缺 `?.`
+### P3-17 后台 DOM 访问缺 `?.`（已修复）
 
 - 位置：`server/static/admin/admin.js:1043,6260`
 - 问题：对可能不存在的节点直接取属性/调用方法。
 - 影响：旧缓存 HTML 或局部渲染失败时，后台 JS 抛错白屏。
 - 建议：统一 `?.` / 空值兜底，并在启动时给出可见错误。
 
-### P3-18 后台清理循环 / Xray 自启失败静默
+### P3-18 后台清理循环 / Xray 自启失败静默（已修复）
 
 - 位置：`server/app/main.py:972-982`、`server/app/main.py:871`
 - 问题：`_prune_loop()` 的异常被 `pass`；`xray.autostart` 在线程里失败也没有日志。
 - 影响：日志/会话不清理、Xray 未启动都难以发现。
 - 建议：至少 `logging.warning` 记录一次；健康页展示最近一次清理/自启结果。
 
-### P3-19 短链解析错误回显 httpx 文本
+### P3-19 短链解析错误回显 httpx 文本（已修复）
 
 - 位置：`server/app/admin_posts.py:256-299`
 - 问题：`resolve_video` 失败时把 `httpx` 异常文本拼进 `detail` 返回。
@@ -584,7 +588,7 @@ du -sh data/media
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
 | Python 语法 | `python3 -m compileall -q server/app scripts` | 通过，无输出 |
-| JavaScript 语法 | 对 `server/static/**/*.js` 逐个 `node --check` | 全部通过 |
+| JavaScript 语法 | 对 `server/static/**/*.js`（含 `avatar-frame.js`）逐个 `node --check` | 全部通过 |
 | Shell 语法 | `bash -n install.sh scripts/*.sh` | 全部通过 |
 | 空白/补丁格式 | `git diff --check` | 通过 |
 | Python 静态扫描 | `bandit -r server/app -f json -o /tmp/bandit.json` | 66 条，需人工分级 |
@@ -598,7 +602,7 @@ du -sh data/media
   - `admin_site.py:238` 的 `verify=False`：用于证书探测，不携带凭据、不用于业务请求；
   - `main.py:1154`、`thumbs.py:49,100` 的 SHA-1：只用于缓存版本号 / 缩略图文件名，不是密码或签名。
 - **大量 MEDIUM 为 B608（SQL 字符串拼接）**：逐条复核后均为常量片段拼接，用户输入走 `?` 占位符；详见第六章。
-- **B310（urllib）**：`geo.py` 的 HTTP 回退是真实隐私降级，已单列 P3-10。
+- **B310（urllib）**：`geo.py` 的 HTTP 回退曾是真实隐私降级；本轮已删除，仅保留 HTTPS 的 `ipapi.co`。
 - **B104（绑定 0.0.0.0）**：`install.sh` 的安装进度页，已单列 P3-8；应用本身绑定 `127.0.0.1`。
 
 ### 4.3 依赖面
@@ -610,6 +614,7 @@ du -sh data/media
 - **修复前**：隔离数据目录 + 并发 `POST /api/admin/setup`，两个不同用户名均可创建 `role='admin'`（P1-1）；
 - **修复后**：同一并发脚本（`alice` / `bob`）得到 `200` + `409`，`admin_users` 只有一行，`settings.setup_done = 1`；
 - `SharedWindow` 在临时库上验证 `hit` 累计、`count` 与 `clear`；`comment_quota` 预占/退还后余额归零；`_export_entries()` 产出 `posts.json`、`backup.json`、`manifest.json`、`media-index.json`，且 `backup.json` 含 settings/posts/media/comments 等键；
+- 本轮新增修复的最小复现：同一 IP 两次 GET 文章 `view_count` 只 +1；viewer 列表只返回已发布、草稿详情 404；Turnstile 开启但缺 key 时 `/api/posts` 返回 503；删除媒体后 `comments.images=[]`、`album_photos` 引用归零；Passkey 在 `X-Forwarded-Proto: http` + HTTPS 配置下仍返回 `https://`；状态页无 token 403、带 token 200；`reset_admin_password.py --factory-reset` 输出随机密码且 argv 密码被拒。
 - 限流、留言、媒体、备份的完整浏览器 E2E 未做，仍以静态调用链 + 最小复现为主；
 - 本报告不把「扫描器无告警」当作安全证明，所有结论均以代码路径和最小复现为准。
 
@@ -617,23 +622,53 @@ du -sh data/media
 
 ## 五、修复状态与后续优先级
 
-**本轮已完成**
+### 5.1 已修复（P1 / P2）
 
 1. **P1-1**：`BEGIN IMMEDIATE` 单事务完成「重查 + 插入管理员 + 写 `setup_done`」，并发回归通过。
-2. **P2-1**：留言图片单次总量 + 每日全站/每 IP 字节配额，预占/退还与失败清理。
-3. **P2-3**：Xray 安装 / 更新 / 卸载收回 `admin`（`accounts`），`manager` UI 不再显示入口。
-4. **P2-4**：导出包补 `tags` / 封面 / `pinned_at` / `post_css` / `post_js`，新增 `backup.json` 与 `manifest.json`。
-5. **P2-5**：删除媒体时异步删除 Telegram 主消息与分片，失败只记日志。
-6. **P2-7**：卸载脚本 `realpath` + 系统目录黑名单 + 目标特征校验 + `rm -rf --`。
-7. **P2-6（部分）**：重置脚本结束后把 `data/` 与 `blog.db*` 交还 `myblog`；默认口令问题仍在 P3-9。
-8. **P2-2（部分）**：登录 / 留言 / Passkey begin 已跨进程；Turnstile 与自动封禁预筛选保留进程内。
+2. **P2-1**：留言图片单次总量 + 每日全站 / 每 IP 字节配额，预占 / 退还与失败清理；新增磁盘低水位（默认 512 MB）与孤儿评论图片清理。
+3. **P2-2**：登录 / 留言 / Passkey begin / Turnstile 接口挑战 / 自动封禁预筛选全部改用 SQLite `SharedWindow`，多 worker 共享计数。
+4. **P2-3**：Xray 安装 / 更新 / 卸载收回 `admin`（`accounts`），`manager` UI 不再显示入口。
+5. **P2-4**：导出包补 `tags` / 封面 / `pinned_at` / `post_css` / `post_js`，新增 `backup.json` 与 `manifest.json`。
+6. **P2-5**：删除媒体时异步删除 Telegram 主消息与分片，失败只记日志。
+7. **P2-6**：重置脚本结束后把 `data/` 与 `blog.db*` 交还 `myblog`；默认口令与 argv 明文问题一并移除（见 P3-9）。
+8. **P2-7**：卸载脚本 `realpath` + 系统目录黑名单 + 目标特征校验 + `rm -rf --`。
 
-**仍建议后续处理**
+### 5.2 本轮 P3 修复明细
 
-1. P2-1 的磁盘低水位与评论媒体 TTL；
-2. P2-2 的 Turnstile / auto-block 跨进程计数，或明确单 worker 约束；
-3. P3-4（博客面安全头）、P3-9（重置脚本 argv / 默认口令）、P3-10（Geo HTTPS）、P3-16（viewer 草稿权限）；
-4. 其余 P3 按版本排期。
+| ID | 修复内容 |
+| --- | --- |
+| P3-1 | `xray.py` 新增 `_prepare_root()` / `_private()`：`data/xray` 700，`node.json`、`xray.log`、PID 文件 600；所有写入路径都调用。 |
+| P3-2 | 新增 `common.css_scope_ok()`：逐条顶层选择器必须以 `.avatar-frame-host` 开头，禁止嵌套规则与非 `my-frame-*` 的 at-rule；服务端保存 / 渲染共用；前端 `avatar-frame.js` 同步实现。 |
+| P3-4 | 新增 `BlogSecurityMiddleware` 与 `BLOG_CSP`：博客 HTML 补 CSP、X-Frame-Options、nosniff、Referrer-Policy、Permissions-Policy；后台逻辑不变。 |
+| P3-5 | 静态导出 `_headers` 去掉任意 `https:` 脚本，只放行本站与 Turnstile；`unsafe-inline` / `unsafe-eval` 因首屏内联脚本和 `post_js` 仍保留。 |
+| P3-7 | `delete_media()` 删除前清理 `posts.cover_media_id`、`comments.images`、`album_photos`；后台清理循环增加超过 1 小时的孤儿评论图片清理。 |
+| P3-8 | 进度页所有路径（含 `/status.json`、`/log`）要求一次性 token（`MYBLOG_STATUS_TOKEN` 可固定）；Caddy 下载校验官方 checksums / `CADDY_SHA256`；源码包支持 `REPO_SHA256`。无法取得 checksum 时显式告警后继续（见 5.3）。 |
+| P3-9 | 移除 argv 密码入口；`--factory-reset` 改为 `secrets.token_urlsafe(18)` 一次性密码并只显示一次；README / `l-ui` 文案同步。 |
+| P3-10 | 删除 `http://ip-api.com` 回退与相关代码；`ipapi.co`（HTTPS）失败即未知，不再明文出境。 |
+| P3-11 | `setup_done()` 以 settings 为主，缺失时回退查询 `admin_users` 是否存在，避免初始化页永久卡住。 |
+| P3-12 | `passkeys.request_context()` 不再读取 `X-Forwarded-Proto`；非本机 Host 按 `CONFIG["https"]` 决定协议；Origin 仍优先且必须与 Host 主机名一致。 |
+| P3-13 | Turnstile 开启但缺 Site/Secret Key 时：入口 / API 返回 503，留言返回 503，后台登录阈值后 fail-closed；不再静默跳过。 |
+| P3-14 | 阅读计数按 `文章 ID + 客户端 IP` 做 6 小时进程内去重，同一 IP 重复 GET 不再每次写 `posts`；首页多个公共设置查询仍未合并（见 5.3）。 |
+| P3-15 | 迁移取消在 TG→本地分片循环中逐片检查，并新增 `_Cancelled` 以立即结束任务；相册上限改用 `LIMIT 1 OFFSET ALBUM_MAX` 探测，不再全表 `COUNT(*)`。 |
+| P3-16 | `viewer` 调用文章列表时强制 `status=published`；读取非已发布文章返回 404，草稿正文 / `post_js` 不再暴露。 |
+| P3-17 | `admin.js` 两处顶层 DOM 访问改为 `?.addEventListener`，节点缺失时不再抛异常导致后续脚本中断。 |
+| P3-18 | `_prune_loop`、Xray 自启、被拦访客日志写入失败均改为 `logging.exception` / `warning`，不再 `pass`。 |
+| P3-19 | 短链解析失败只返回稳定提示，httpx 文本只进服务端日志。 |
+
+### 5.3 保留现状 / 部分修复
+
+- **P3-3（`post_js` 沙箱）**：`new Function` 不是安全边界，但只有拥有 `content` 能力的管理员能写文章 JS；要彻底隔离需把文章渲染放进独立 iframe / 子域，属于产品架构调整，本轮不改，报告保留说明。
+- **P3-6（媒体 ID 可枚举）**：`/media/{id}` 是公开文章、相册、留言图片的稳定 URL；改成签名 URL 需要同时改前台、导出、RSS、广告与旧链接，属于兼容性取舍，本轮保留。
+- **P3-14（首页查询）**：阅读计数已去重；首页的站点资料 / 公告 / 友链 / 相册 / 广告仍分别查库，合并查询需重构 `public` 的取数接口，留待性能优化。
+- **P3-5**：博客首屏 `index.html` 有内联脚本，文章 `post_js` 依赖 `unsafe-eval`；本轮先移除「任意 https 脚本」，没有强行禁用 `unsafe-inline` 以免白屏。
+- **P3-8**：源码包默认地址是随 `main` 变化的 tarball，仓库未发布固定 checksum，因此默认只能告警；自定义源可设置 `REPO_SHA256` 强制校验。
+
+### 5.4 仍建议后续处理
+
+1. 把 `post_js` 渲染迁移到隔离 iframe / 独立源，再移除 `unsafe-eval`；
+2. 为公开媒体设计签名 URL 或随机 public_id（需兼容导出与旧链接）；
+3. 相册计数改维护列 / 触发器，彻底去掉全表 `COUNT(*)`；
+4. 将本轮最小复现脚本纳入 CI（阅读去重、viewer 草稿、Turnstile fail-closed、媒体引用清理、Passkey Origin、状态页 token）。
 
 ---
 

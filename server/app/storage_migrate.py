@@ -26,6 +26,10 @@ DISK_MARGIN_ABS = 64 * 1024 * 1024  # 迁移需要的绝对安全余量 64MB
 DISK_MARGIN_RATIO = 0.05            # 以及 5% 余量
 
 
+class _Cancelled(Exception):
+    """用户取消迁移：在单个大文件的分片循环里也可以立刻中止。"""
+
+
 class MigrateJob:
     def __init__(self):
         self.reset()
@@ -208,6 +212,11 @@ async def _run() -> None:
                                   else await _migrate_one_tg_to_local(client, chat_id, row))
                 job.done_bytes += migrated_bytes
                 job.done_items += 1
+            except _Cancelled:
+                job.state = "cancelled"
+                job.summary = f"已取消：完成 {job.done_items}/{job.total_items} 个，失败 {job.error_count} 个"
+                job.finished_at = time.time()
+                return
             except Exception as e:  # 单文件失败：记录并继续，来源侧数据保留
                 job.error_count += 1
                 # 只保留前 MAX_ERRORS 条方便排查；错误总数单独计数，
@@ -242,6 +251,8 @@ async def _migrate_one_local_to_tg(client, chat_id: str, row: dict) -> int:
     mime = row["mime"] or "application/octet-stream"
     if client is None:
         raise RuntimeError("Telegram 未绑定")
+    if job.cancel_requested:
+        raise _Cancelled()
     if size <= MAX_BOT_DOWNLOAD:
         content = src.read_bytes()
         fid, unique, _kind, message_id, actual_size = await upload_to_storage(
@@ -292,6 +303,8 @@ async def _migrate_one_tg_to_local(client, chat_id: str, row: dict) -> int:
             part_rows = parts_mod.load_parts(row["id"])
             if part_rows:
                 for part in part_rows:
+                    if job.cancel_requested:
+                        raise _Cancelled()
                     data = await parts_mod.download_part(client, part["tg_file_id"])
                     out.write(data)
                     written += len(data)

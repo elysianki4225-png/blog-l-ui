@@ -344,7 +344,8 @@ def clean_frame_css(css: str) -> str:
     """清洗自定义头像框 CSS：只允许纯 CSS，必须限定在头像框作用域内。
 
     前端还会再校验一次（为了即时提示），这里是真正的兜底：
-    长度上限、禁止 </、禁止 @import、花括号必须配平、必须自己限定作用域。
+    长度上限、禁止 </、禁止 @import、花括号必须配平、必须自己限定作用域；
+    只额外放行 my-frame-* 的 @keyframes。
     """
     css = (css or "").strip()
     if not css:
@@ -360,8 +361,11 @@ def clean_frame_css(css: str) -> str:
         raise HTTPException(status_code=400, detail="花括号不匹配：多了一个 }")
     if depth != 0:
         raise HTTPException(status_code=400, detail=f"花括号不匹配：还差 {depth} 个 }}")
-    if "avatar-frame-host" not in css:
-        raise HTTPException(status_code=400, detail='请把样式限定在 .avatar-frame-host[data-avatar-frame="custom"] 里，否则会影响整站')
+    if not common.css_scope_ok(css):
+        raise HTTPException(
+            status_code=400,
+            detail='每条选择器都必须以 .avatar-frame-host 开头（例如 .avatar-frame-host[data-avatar-frame="custom"]::before）；只允许 my-frame-* 的 @keyframes，不支持 @media 等整站规则',
+        )
     return css
 
 

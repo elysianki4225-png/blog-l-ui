@@ -1,5 +1,6 @@
 """管理后台 API（二）：文章 CRUD（FTS 秒搜索）、媒体上传（Telegram 落盘）"""
 from typing import List, Optional
+import logging
 import re
 import secrets
 import time
@@ -294,18 +295,23 @@ async def resolve_video_short(request: Request, payload: VideoResolvePayload):
                 raise HTTPException(status_code=400, detail="短链跳转次数太多，先手动打开看看")
     except HTTPException:
         raise
-    except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"短链解析失败：{exc}") from exc
+    except (httpx.HTTPError, ValueError):
+        # 只回稳定错误，不把 httpx 的内部网络文本/目标站片段带进 API 响应。
+        logging.getLogger("myblog").warning("B 站短链解析失败", exc_info=True)
+        raise HTTPException(status_code=502, detail="短链解析失败，请稍后重试或手动打开链接")
     return {"url": current}
 
 
 @router.get("/posts")
 async def list_posts(request: Request, q: str = "", status: str = "all", tag: str = "",
                      page: int = 1, per_page: int = 20):
-    common.require_admin(request)
+    user = common.require_admin(request)
     page = common.clamp_page(page)
     per_page = min(100, max(1, per_page))
     offset = (page - 1) * per_page
+    # viewer 是只读账号，只能看已发布内容；不能通过 status=draft 列出草稿。
+    if user.get("role") == "viewer":
+        status = "published"
     st = None if status == "all" else status
     tag = (tag or "").strip()[:40]
     with db.connect() as conn:
@@ -324,10 +330,10 @@ async def list_posts(request: Request, q: str = "", status: str = "all", tag: st
 
 @router.get("/posts/{post_id}")
 async def get_post(post_id: int, request: Request):
-    common.require_admin(request)
+    user = common.require_admin(request)
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM posts WHERE id = ?", (post_id,)).fetchone()
-    if row is None:
+    if row is None or (user.get("role") == "viewer" and row["status"] != "published"):
         raise HTTPException(status_code=404, detail="文章不存在")
     data = _row_to_post(row)
     data["content_md"] = row["content_md"]

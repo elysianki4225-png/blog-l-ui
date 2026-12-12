@@ -318,9 +318,9 @@ PY
   fi
 }
 
-cmd_factory_reset() { # 恢复默认 root/12345678（公开默认值，仅用于应急登录）
-  warn "将创建 / 重置公开默认账号：root / 12345678"
-  warn "任何人都知道这个默认密码——应急登录后请立即在面板「设置 → 修改我的密码」改成强密码"
+cmd_factory_reset() { # 生成一次性随机密码的应急管理员 root（不再使用公开默认口令）
+  warn "将创建 / 重置应急管理员 root，并生成一次性随机强密码"
+  warn "密码只显示一次；登录后请立即在面板「设置 → 修改我的密码」改成你自己的密码"
   echo
   if [ "${L_UI_ASSUME_YES:-0}" = "1" ]; then
     log "L_UI_ASSUME_YES=1，跳过确认直接执行"
@@ -329,11 +329,11 @@ cmd_factory_reset() { # 恢复默认 root/12345678（公开默认值，仅用于
     [ "$ans" = "RESET" ] || { echo "已取消"; return 0; }
   fi
   if ! run_script "$MYBLOG_HOME/scripts/reset_admin_password.py" --factory-reset; then
-    die "恢复默认账号失败，请查看上面的错误信息"
+    die "重置应急管理员失败，请查看上面的错误信息"
   fi
   local blog_host admin_host; read -r blog_host admin_host <<< "$(cfg_hosts)"
   echo
-  [ -n "$admin_host" ] && echo "  现在可以用 root / 12345678 登录：https://$admin_host/"
+  [ -n "$admin_host" ] && echo "  现在可以用 root 和上面显示的随机密码登录：https://$admin_host/"
   echo "  然后进入 设置 →「修改我的密码」改成你的强密码。"
 }
 
@@ -408,7 +408,7 @@ ${C_BOLD}l-ui${C_RESET} v${VERSION} —— 我的博客 · VPS 管理台
   l-ui urls             显示两个访问地址
   l-ui deploy           查看部署进度（断线 / 没看到网址时用）
   l-ui password         重置管理员密码（交互输入用户名与新密码）
-  l-ui factory-reset    恢复默认账号 root / 12345678（公开默认，仅应急）
+  l-ui factory-reset    创建应急账号 root，生成一次性随机强密码（仅应急）
   l-ui uninstall --keep|--purge   卸载（默认保留数据需显式指定）
   l-ui help             显示本帮助
 
@@ -496,7 +496,7 @@ while true; do
   7) 查询管理后台地址
   8) 查看部署进度（断线 / 没看到网址时用）
   9) 修改管理员密码（终端交互）
- 10) 恢复默认账号 root / 12345678（公开默认值，仅应急）
+ 10) 创建应急账号 root（一次性随机强密码，仅应急）
  11) 彻底重装（清空数据后重新安装）
  12) 卸载
   0) 退出

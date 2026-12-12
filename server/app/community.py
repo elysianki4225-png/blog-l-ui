@@ -605,8 +605,12 @@ async def add_album_photos(payload: AlbumAddPayload, request: Request):
             )
             added += 1
         if added:
-            total = conn.execute("SELECT COUNT(*) FROM album_photos").fetchone()[0]
-            if total > ALBUM_MAX:
+            # 达到上限后用 LIMIT/OFFSET 探测第 ALBUM_MAX+1 行即可，
+            # 不再对大表做全量 COUNT(*)；插入在同一事务里，超限会整体回滚。
+            over = conn.execute(
+                "SELECT 1 FROM album_photos LIMIT 1 OFFSET ?", (ALBUM_MAX,)
+            ).fetchone()
+            if over is not None:
                 raise HTTPException(status_code=400, detail=f"相册最多 {ALBUM_MAX} 张照片")
         conn.commit()
     if added:

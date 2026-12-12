@@ -1,8 +1,8 @@
 """IP → 国家码 / 网络类型识别（「访问与 IP」页的国旗、世界地图与智能封禁）。
 
 隐私与网络策略：
-- 原始 IP 只在本服务器内处理；识别时向 ipapi.co（HTTPS）发一次查询，
-  失败时回退 ip-api.com（HTTP）。结果持久化到 visit_geo，同一 IP 不再重复出境查询。
+- 原始 IP 只在本服务器内处理；识别时只向 ipapi.co（HTTPS）发一次查询，
+  失败就记为未知（不再降级到 HTTP）。结果持久化到 visit_geo，同一 IP 不再重复出境查询。
 - 私网 / 保留地址不查询网络，直接记为 'LAN'。
 - 查询失败记为 '??'（6 小时后可重试），不会无限打外网。
 - 配置项 geo_lookup=0 可整体关闭出境查询（访客页显示“未识别”，智能封禁
@@ -83,43 +83,8 @@ def _lookup_ipapi_co_profile(ip: str) -> dict:
         return {}
 
 
-def _lookup_ip_api_com_profile(ip: str) -> dict:
-    """ip-api.com 回退源；它的 hosting / proxy / mobile 布尔值比 ASN 关键词准。"""
-    try:
-        req = urllib.request.Request(
-            f"http://ip-api.com/json/{ip}?fields=status,countryCode,hosting,proxy,mobile,as,isp,org",
-            headers={"User-Agent": _UA})
-        with urllib.request.urlopen(req, timeout=_LOOKUP_TIMEOUT) as resp:
-            data = json.loads(resp.read(2048).decode("utf-8", "ignore"))
-        if not isinstance(data, dict) or data.get("status") != "success":
-            return {}
-        country = _clean_country(data.get("countryCode"))
-        if not country:
-            return {}
-        org = str(data.get("org") or data.get("isp") or "").strip()[:120]
-        asn = str(data.get("as") or "").strip()[:40]
-        hosting = data.get("hosting")
-        if hosting is None:
-            hosting = _classify_hosting(org, asn)
-        return {
-            "country_code": country,
-            "hosting": bool(hosting) if hosting is not None else None,
-            "proxy": bool(data["proxy"]) if data.get("proxy") is not None else None,
-            "mobile": bool(data["mobile"]) if data.get("mobile") is not None else None,
-            "asn": asn,
-            "org": org,
-            "details_known": True,
-        }
-    except Exception:
-        return {}
-
-
 def _lookup_ipapi_co(ip: str) -> str:
     return str(_lookup_ipapi_co_profile(ip).get("country_code") or "")
-
-
-def _lookup_ip_api_com(ip: str) -> str:
-    return str(_lookup_ip_api_com_profile(ip).get("country_code") or "")
 
 
 def _geo_lookup_enabled() -> bool:
@@ -142,10 +107,7 @@ def lookup_profile(ip: str) -> dict:
                 "mobile": None, "asn": "", "org": "", "details_known": True}
     if not _geo_lookup_enabled():
         return {}
-    profile = _lookup_ipapi_co_profile(str(addr))
-    if profile.get("country_code"):
-        return profile
-    return _lookup_ip_api_com_profile(str(addr))
+    return _lookup_ipapi_co_profile(str(addr))
 
 
 def lookup_country_code(ip: str) -> str:

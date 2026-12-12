@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from . import ads, common, community, db, security, thumbs
 from .config import PROXY_CACHE_DIR, safe_local_media_path
 from .image_types import display_image_url_ok
+from .limits import ExpiringSet
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
@@ -20,6 +21,11 @@ router = APIRouter()
 # 同一张 TG 图只允许一个请求回源；弱引用让没人等待的锁自动消失，避免媒体越多内存越大。
 _flight: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 _flight_guard = asyncio.Lock()
+
+# 阅读计数去重：同一 IP 对同一篇文章 6 小时内只 +1。
+# 以前每次 GET 都 UPDATE posts，爬虫 / 反复刷新会把 SQLite 写放大；
+# 这里用进程内有界 TTL 集合兜底（多 worker 时每个进程各算一次，仍比每请求写库好）。
+_VIEWED = ExpiringSet(ttl=6 * 3600, max_keys=20000)
 
 
 def _media_cache_name(row) -> str:
@@ -368,17 +374,9 @@ def _safe_frame_css(raw: str) -> str:
     css = (raw or "").strip()
     if not css or len(css) > 4000:
         return ""
-    if "</" in css or "@import" in css.lower() or "avatar-frame-host" not in css:
+    if "</" in css or "@import" in css.lower():
         return ""
-    depth = 0
-    for ch in css:
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth < 0:
-                return ""
-    return css if depth == 0 else ""
+    return css if common.css_scope_ok(css) else ""
 
 
 def normalize_social_links(raw: str) -> str:
@@ -613,21 +611,26 @@ async def list_tags(limit: int = 60):
 
 
 @router.get("/api/posts/{slug}")
-async def read_post(slug: str):
+async def read_post(slug: str, request: Request):
     with db.connect() as conn:
         row = conn.execute(
             "SELECT * FROM posts WHERE slug = ? AND status = 'published'", (slug,)
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="文章不存在或尚未发布")
-        conn.execute("UPDATE posts SET view_count = view_count + 1 WHERE id = ?", (row["id"],))
-        conn.commit()
+        view_key = f"{row['id']}|{common.client_ip(request)}"
+        counted = not _VIEWED.seen(view_key)
+        if counted:
+            _VIEWED.add(view_key)
+            conn.execute("UPDATE posts SET view_count = view_count + 1 WHERE id = ?", (row["id"],))
+            conn.commit()
         tags = [t["tag"] for t in conn.execute(
             "SELECT tag FROM post_tags WHERE post_id = ? ORDER BY tag", (row["id"],)
         ).fetchall()]
     reading = max(1, round(len(row["content_md"] or "") / 400))
-    # 数据库里的 view_count 可能来自旧备份 / 手工改库；坏值只影响显示，不能让文章页 500
-    views = _safe_count(row["view_count"]) + 1
+    # 数据库里的 view_count 可能来自旧备份 / 手工改库；坏值只影响显示，不能让文章页 500。
+    # 当前请求没有真正写库（同一 IP 6 小时内已读过）时不再额外 +1。
+    views = _safe_count(row["view_count"]) + (1 if counted else 0)
     return {
         "id": row["id"],
         "title": row["title"],

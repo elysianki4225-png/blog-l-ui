@@ -18,6 +18,7 @@
 #    TG_BOT_TOKEN / TG_CHAT_ID    安装时预绑定 Telegram 存储
 #    MYBLOG_PORT                  后端端口（默认 8080）
 #    MYBLOG_STATUS_PORT           部署进度页端口（默认 80，切换到 Caddy 前自动迁移到 8088）
+#    MYBLOG_STATUS_TOKEN          固定进度页访问令牌（默认随机，安装日志会打印完整 URL）
 #    ZEROSSL_EAB_KID / ZEROSSL_EAB_HMAC_KEY
 #                                 可选：追加 ZeroSSL 作为第三 ACME 签发源（需先在 ZeroSSL 注册获取 EAB）
 #    证书策略（自动）：Caddy 按 Let's Encrypt → BuyPass（免费 CA，无需注册）→ ZeroSSL（可选）
@@ -29,6 +30,8 @@
 #    MYBLOG_RAW_URL               管道模式下缓存脚本的地址（默认本仓库 raw 地址）
 #    FORCE_PORTS=1                80/443 被占用时自动停止冲突服务（nginx/httpd/apache2/caddy）
 #    REPO_TARBALL                 自定义代码包地址（默认本仓库 main 分支）
+#    REPO_SHA256                  自定义代码包的 sha256（设置后必须匹配才解压）
+#    CADDY_SHA256                 固定 Caddy 二进制 tar.gz 的 sha256（可选；默认尝试官方 checksums）
 #    PIP_INDEX_URL                自定义 PyPI 镜像（默认官方源，失败自动回退清华源）
 #    CADDY_VERSION                强制指定 Caddy 版本（默认自动取最新版）
 # ============================================================================
@@ -60,6 +63,8 @@ if [ -z "${MYBLOG_REEXECED:-}" ] && [ ! -f "${0:-}" ]; then
 fi
 
 REPO_TARBALL="${REPO_TARBALL:-https://codeload.github.com/elysianki4225-png/blog-l-ui/tar.gz/refs/heads/main}"
+REPO_SHA256="${REPO_SHA256:-}"
+CADDY_SHA256="${CADDY_SHA256:-}"
 INSTALL_DIR="${MYBLOG_HOME:-/opt/myblog}"
 APP_PORT="${MYBLOG_PORT:-8080}"
 STATUS_PORT="${MYBLOG_STATUS_PORT:-80}"
@@ -68,6 +73,11 @@ ASSUME_YES="${MYBLOG_ASSUME_YES:-0}"
 LOG_FILE="/var/log/myblog-install.log"
 STATUS_FILE="/tmp/myblog-install-status.json"
 STATUS_PIDFILE="/tmp/myblog-install-status.pid"
+# 进度页只给本次安装的人看；用一个一次性 token 保护 /、/status.json、/log。
+STATUS_TOKEN="${MYBLOG_STATUS_TOKEN:-$(openssl rand -hex 16 2>/dev/null || python3 -c 'import secrets;print(secrets.token_hex(16))' 2>/dev/null || date +%s%N)}"
+# 令牌会注入进度页 JS；只保留 URL 安全字符，防止环境变量里带引号/尖括号。
+STATUS_TOKEN=$(printf '%s' "$STATUS_TOKEN" | tr -cd 'A-Za-z0-9_-' 2>/dev/null || true)
+[ -n "$STATUS_TOKEN" ] || STATUS_TOKEN="$(date +%s%N)"
 INSTALL_STARTED=$(date +%s)
 INSTALL_VERSION="1.2.0"
 
@@ -476,7 +486,7 @@ C_RESET= C_RED= C_GREEN= C_YELLOW= C_BLUE= C_BOLD=
 
 log "=========================================="
 log " 部署开始 $(date '+%Y-%m-%d %H:%M:%S')  — 断线保护已启用"
-log " 进度页将在 http://${DISPLAY_IP}:${STATUS_PORT}/ 上线"
+log " 进度页将在 http://${DISPLAY_IP}:${STATUS_PORT}/?token=${STATUS_TOKEN} 上线"
 log "=========================================="
 
 # ============================================================
@@ -490,9 +500,10 @@ start_status_server() {
   status_dir=$(mktemp -d /tmp/myblog-status.XXXXXX)
   cat > "$status_dir/server.py" <<'PYEOF'
 #!/usr/bin/env python3
-import os, sys
+import os, sys, hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-STATUS_FILE, LOG_FILE, PORT = sys.argv[1], sys.argv[2], int(sys.argv[3])
+from urllib.parse import urlparse, parse_qs
+STATUS_FILE, LOG_FILE, PORT, TOKEN = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow"><title>我的博客 · 正在部署</title>
@@ -571,6 +582,7 @@ pre{max-height:220px;overflow:auto;padding:0 16px 14px;font-size:10.5px;line-hei
 <div class="foot"><span>部署完成后此地址将由你的博客自动接管</span><span id="hostEcho"></span></div>
 
 <script>
+var STATUS_TOKEN='__STATUS_TOKEN__';
 var stepsEl=document.getElementById('steps'),logBox=document.getElementById('logBox'),bigTitle=document.getElementById('bigTitle'),bigSub=document.getElementById('bigSub'),stateChip=document.getElementById('stateChip'),banner=document.getElementById('banner'),orbIcon=document.getElementById('orbIcon'),openBlog=document.getElementById('openBlogBtn'),copyBtn=document.getElementById('copyBtn');
 document.getElementById('hostEcho').textContent='当前地址: '+location.host;
 var ICONS={
@@ -618,9 +630,9 @@ function render(s){
  if(s.log_file){document.getElementById('logPath').textContent=' · '+s.log_file;}
 }
 function tick(){
- fetch('/status.json',{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){
+ fetch('/status.json?token='+encodeURIComponent(STATUS_TOKEN),{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){
    render(s);
-   fetch('/log',{cache:'no-store'}).then(function(r){return r.text();}).then(function(t){
+   fetch('/log?token='+encodeURIComponent(STATUS_TOKEN),{cache:'no-store'}).then(function(r){return r.text();}).then(function(t){
      var lines=t.split('\n');var tail=lines.slice(-40).join('\n');
      if(tail!==lastLog){lastLog=tail;logBox.textContent=tail;logBox.scrollTop=logBox.scrollHeight;}
    }).catch(function(){});
@@ -636,24 +648,33 @@ setInterval(tick,2000);tick();
 </script></body></html>"""
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def _authorized(self):
+        qs = parse_qs(urlparse(self.path).query)
+        return hmac.compare_digest((qs.get("token") or [""])[0], TOKEN)
     def _send(self, body, ctype="text/html; charset=utf-8", code=200):
         data = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
     def do_GET(self):
-        if self.path == "/" or self.path.startswith("/index"):
-            self._send(HTML)
-        elif self.path == "/status.json":
+        if not self._authorized():
+            self._send("Forbidden", "text/plain; charset=utf-8", 403)
+            return
+        path = urlparse(self.path).path
+        if path == "/" or path.startswith("/index"):
+            self._send(HTML.replace("__STATUS_TOKEN__", TOKEN))
+        elif path == "/status.json":
             try:
                 with open(STATUS_FILE, "rb") as f: data = f.read()
             except OSError:
                 data = b'{"state":"running","steps":[],"started_at":0,"version":""}'
             self._send(data, "application/json; charset=utf-8")
-        elif self.path == "/log":
+        elif path == "/log":
             try:
                 with open(LOG_FILE, "rb") as f:
                     f.seek(0, os.SEEK_END); size = f.tell(); f.seek(max(0, size - 65536)); data = f.read()
@@ -690,10 +711,10 @@ PY
   rm -f "$STATUS_PIDFILE"
   # 脚本 trap '' TERM 之后子进程会继承 SIG_IGN —— 否则进度页永远杀不掉、:80 一直被占。
   # 用子 shell 把信号重置为默认再 exec：python 拿到默认 SIGTERM，kill 就能杀。
-  ( trap - HUP INT TERM PIPE QUIT; exec "$PYTHON_BIN" "$status_dir/server.py" "$STATUS_FILE" "$LOG_FILE" "$STATUS_PORT" ) >/dev/null 2>&1 &
+  ( trap - HUP INT TERM PIPE QUIT; exec "$PYTHON_BIN" "$status_dir/server.py" "$STATUS_FILE" "$LOG_FILE" "$STATUS_PORT" "$STATUS_TOKEN" ) >/dev/null 2>&1 &
   echo $! > "$STATUS_PIDFILE"
   STATUS_ENABLED=1
-  log "部署进度页已上线: http://${DISPLAY_IP}:${STATUS_PORT}/"
+  log "部署进度页已上线: http://${DISPLAY_IP}:${STATUS_PORT}/?token=${STATUS_TOKEN}"
 }
 
 stop_status_server() {
@@ -779,6 +800,36 @@ write_status running
 step caddy running "正在安装 Caddy（系统源 → COPR/Cloudsmith 官方源 → TUNA/GitHub 二进制兜底）…"
 CURL_OPTS="-fL --retry 3 --connect-timeout 10"
 
+sha256_ok() { # sha256_ok <file> <expected-lowercase>
+  local file="$1" expected="${2,,}" actual
+  [ -n "$expected" ] || return 1
+  actual=$(sha256sum "$file" 2>/dev/null | awk '{print tolower($1)}')
+  [ "$actual" = "$expected" ]
+}
+
+caddy_verify_archive() { # caddy_verify_archive <file> <version>
+  local file="$1" version="$2" sums expected name
+  if [ -n "$CADDY_SHA256" ]; then
+    if sha256_ok "$file" "$CADDY_SHA256"; then return 0; fi
+    warn "Caddy 校验失败（与 CADDY_SHA256 不匹配），拒绝使用该文件"
+    return 1
+  fi
+  name="caddy_${version}_linux_${CADDY_ARCH}.tar.gz"
+  sums=$(curl -fsSL --max-time 30 "https://github.com/caddyserver/caddy/releases/download/v${version}/caddy_${version}_checksums.txt" 2>/dev/null || true)
+  if [ -z "$sums" ]; then
+    warn "无法获取 Caddy 官方 checksums（网络受限），本次跳过校验；可用 CADDY_SHA256 固定哈希"
+    return 0
+  fi
+  expected=$(printf '%s\n' "$sums" | awk -v n="$name" '$2 == n || $2 == "*"n {print $1; exit}')
+  if [ -z "$expected" ]; then
+    warn "官方 checksums 中没有 $name，本次跳过校验"
+    return 0
+  fi
+  if sha256_ok "$file" "$expected"; then return 0; fi
+  warn "Caddy 校验失败：下载内容与官方 checksum 不一致"
+  return 1
+}
+
 caddy_binary_from_urls() {
   local version="$1"
   local tmpdir
@@ -791,7 +842,9 @@ caddy_binary_from_urls() {
   local url
   for url in "${urls[@]}"; do
     log "尝试下载 Caddy v${version}: $url"
-    if curl $CURL_OPTS --max-time 300 -o "$tmpdir/caddy.tar.gz" "$url" && tar -xzf "$tmpdir/caddy.tar.gz" -C "$tmpdir" caddy 2>/dev/null; then
+    if curl $CURL_OPTS --max-time 300 -o "$tmpdir/caddy.tar.gz" "$url" \
+       && caddy_verify_archive "$tmpdir/caddy.tar.gz" "$version" \
+       && tar -xzf "$tmpdir/caddy.tar.gz" -C "$tmpdir" caddy 2>/dev/null; then
       install -m 0755 "$tmpdir/caddy" /usr/local/bin/caddy
       rm -rf "$tmpdir"
       return 0
@@ -929,6 +982,14 @@ fetch_app() {
   local tmpdir
   tmpdir=$(mktemp -d)
   run "curl $CURL_OPTS --max-time 600 -o '$tmpdir/src.tar.gz' '$REPO_TARBALL'"
+  if [ -n "$REPO_SHA256" ]; then
+    if ! sha256_ok "$tmpdir/src.tar.gz" "$REPO_SHA256"; then
+      rm -rf "$tmpdir"
+      die "应用代码包 sha256 与 REPO_SHA256 不一致，已拒绝解压"
+    fi
+  else
+    warn "未设置 REPO_SHA256：无法校验代码包完整性（自定义源建议设置）"
+  fi
   run "mkdir -p '$INSTALL_DIR'"
   run "tar -xzf '$tmpdir/src.tar.gz' -C '$tmpdir'"
   if [ "$DRY_RUN" != "1" ]; then
