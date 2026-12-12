@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import List, Optional
 
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from . import common, db, media_store, security, turnstile
 from .image_types import is_display_image_mime
-from .limits import SlidingWindow
+from .shared_limits import SharedWindow
 
 router = APIRouter()
 
@@ -39,14 +40,8 @@ COMMENT_SETTING_KEYS = [
     "comments_rate_limit", "comments_rate_window_minutes",
 ]
 
-# 有界滑动窗口：key 有上限，不会因为被刷而无限吃内存。
-# max_events 必须大于后台允许的最大限流值（MAX_RATE_LIMIT），否则窗口被
-# 截断后永远达不到阈值；窗口按最长可选窗口构造，避免 24 小时限流被提前清空。
-_comment_hits = SlidingWindow(
-    window=MAX_RATE_WINDOW_MINUTES * 60,
-    max_keys=4096,
-    max_events=MAX_RATE_LIMIT + 8,
-)
+# 留言次数限流改为 SQLite 固定窗口：多 worker 时不会各算一份。
+_comment_hits = SharedWindow()
 
 _EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,120}$")
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -58,6 +53,13 @@ def _to_int(value, default: int, lo: int, hi: int) -> int:
     except (TypeError, ValueError):
         return default
     return max(lo, min(hi, number))
+
+
+# 单次留言图片总字节上限 + 每日全局 / 每 IP 字节配额。
+# 仅按「次数」限流时，一个 IP 每次 7×8MB 就能写几百 MB；这里把字节也封顶。
+COMMENT_TOTAL_BYTES = _to_int(os.environ.get("MYBLOG_COMMENT_TOTAL_MB"), 32, 1, 64) * 1024 * 1024
+COMMENT_DAILY_BYTES = _to_int(os.environ.get("MYBLOG_COMMENT_DAILY_MB"), 256, 1, 4096) * 1024 * 1024
+COMMENT_IP_DAILY_BYTES = _to_int(os.environ.get("MYBLOG_COMMENT_IP_DAILY_MB"), 64, 1, 1024) * 1024 * 1024
 
 
 def _settings() -> dict:
@@ -213,10 +215,73 @@ async def list_comments(page: int = 1, per_page: int = COMMENT_PAGE_SIZE):
     }
 
 
-def _delete_media_later(ids: list[int]) -> None:
+def _quota_scopes(ip: str) -> tuple[str, str]:
+    return "global", f"ip:{(ip or '')[:64]}"
+
+
+def _reserve_comment_quota(ip: str, amount: int) -> bool:
+    """原子预占留言图片字节；全局或单 IP 超额时返回 False。"""
+    amount = max(0, int(amount or 0))
+    if amount <= 0:
+        return True
+    day = security.today_str()
+    global_scope, ip_scope = _quota_scopes(ip)
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            "SELECT scope, bytes FROM comment_quota WHERE day = ? AND scope IN (?, ?)",
+            (day, global_scope, ip_scope),
+        ).fetchall()
+        used = {r["scope"]: int(r["bytes"] or 0) for r in rows}
+        if used.get(global_scope, 0) + amount > COMMENT_DAILY_BYTES:
+            conn.rollback()
+            return False
+        if used.get(ip_scope, 0) + amount > COMMENT_IP_DAILY_BYTES:
+            conn.rollback()
+            return False
+        for scope in (global_scope, ip_scope):
+            conn.execute(
+                "INSERT INTO comment_quota(scope, day, bytes) VALUES (?, ?, ?) "
+                "ON CONFLICT(scope, day) DO UPDATE SET bytes = bytes + excluded.bytes",
+                (scope, day, amount),
+            )
+        # 只保留最近一周，避免大量一次性 IP 让表无限增长。
+        conn.execute("DELETE FROM comment_quota WHERE day < date('now', '-8 day')")
+        conn.commit()
+    return True
+
+
+def _release_comment_quota(ip: str, amount: int) -> None:
+    amount = max(0, int(amount or 0))
+    if amount <= 0:
+        return
+    day = security.today_str()
+    with db.connect() as conn:
+        for scope in _quota_scopes(ip):
+            conn.execute(
+                "UPDATE comment_quota SET bytes = CASE WHEN bytes > ? THEN bytes - ? ELSE 0 END "
+                "WHERE scope = ? AND day = ?",
+                (amount, amount, scope, day),
+            )
+        conn.commit()
+
+
+def _estimated_upload_bytes(files: list[UploadFile]) -> int:
+    """按 UploadFile.size 预估；拿不到大小时按单文件上限保守估计。"""
+    total = 0
+    for upload in files:
+        try:
+            size = int(getattr(upload, "size", 0) or 0)
+        except (TypeError, ValueError):
+            size = 0
+        total += min(MAX_IMAGE_BYTES, size if size > 0 else MAX_IMAGE_BYTES)
+    return min(total, COMMENT_TOTAL_BYTES)
+
+
+async def _delete_media_later(ids: list[int]) -> None:
     for mid in sorted(set(ids)):
         try:
-            media_store.delete_media(mid)
+            await media_store.delete_media(mid)
         except Exception:
             # 清理失败不影响留言删除；媒体库不会再展示 purpose=comment 的孤儿。
             pass
@@ -255,17 +320,40 @@ async def create_comment(
                 detail=f"留言太频繁，请 {cfg['rate_window_minutes']} 分钟后再试",
             )
 
+    # 先按保守大小预占每日配额，避免并发请求在「检查 → 上传」之间把额度挤爆。
+    # UploadFile.size 不可用时按单文件上限估计；上传完成后再把多占的部分退回。
+    reserved = _estimated_upload_bytes(real_files)
+    if reserved and not _reserve_comment_quota(ip, reserved):
+        raise HTTPException(status_code=429, detail="今天的留言图片额度已用完，请明天再试或只发文字")
+    charged = reserved
     stored: list[int] = []
     try:
+        uploaded = 0
         for upload in real_files:
+            remaining = COMMENT_TOTAL_BYTES - uploaded
+            if remaining <= 0:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"一次留言的图片总大小不能超过 {COMMENT_TOTAL_BYTES // 1024 // 1024}MB",
+                )
             result = await media_store.store_upload(
                 upload, kind="library", image_only=True,
-                max_bytes=MAX_IMAGE_BYTES, purpose="comment",
+                max_bytes=min(MAX_IMAGE_BYTES, remaining), purpose="comment",
             )
+            size = int(result.get("size") or 0)
+            uploaded += size
+            if uploaded > COMMENT_TOTAL_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"一次留言的图片总大小不能超过 {COMMENT_TOTAL_BYTES // 1024 // 1024}MB",
+                )
             mid = common.safe_row_id(result.get("id"))
             if not mid:
                 raise HTTPException(status_code=500, detail="图片保存失败，请重试")
             stored.append(mid)
+        if charged > uploaded:
+            _release_comment_quota(ip, charged - uploaded)
+            charged = uploaded
         now = security.iso_now()
         # 默认脱敏；后台关闭「访客 IP 脱敏」后，新留言按完整 IP 保存，便于
         # 管理员处理垃圾留言。历史留言已经保存的是脱敏值，无法反向还原。
@@ -282,7 +370,9 @@ async def create_comment(
             comment_id = cur.lastrowid
             conn.commit()
     except BaseException:
-        _delete_media_later(stored)
+        if charged:
+            _release_comment_quota(ip, charged)
+        await _delete_media_later(stored)
         raise
     return {"ok": True, "id": comment_id, "images": stored}
 
@@ -399,7 +489,7 @@ async def delete_comment(comment_id: int, request: Request):
         images = _safe_images(row["images"])
         conn.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
         conn.commit()
-    _delete_media_later(images)
+    await _delete_media_later(images)
     return {"ok": True}
 
 
@@ -433,5 +523,5 @@ async def bulk_comments(payload: CommentBulkPayload, request: Request):
             )
         conn.commit()
     if action == "delete":
-        _delete_media_later(images)
+        await _delete_media_later(images)
     return {"ok": True, "affected": cur.rowcount, "action": action}

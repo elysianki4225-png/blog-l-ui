@@ -76,6 +76,26 @@ CREATE TABLE IF NOT EXISTS admin_login_log (
 );
 CREATE INDEX IF NOT EXISTS idx_admin_login_ts ON admin_login_log(ts);
 CREATE INDEX IF NOT EXISTS idx_admin_login_user ON admin_login_log(username, ts);
+-- 跨进程固定窗口限流（登录 / 留言 / Passkey begin）。
+-- 单进程内存限流在 uvicorn --workers > 1 时会被按进程放大，这里用 SQLite
+-- 做原子 UPSERT，保证多进程部署下仍然共享同一份计数。
+CREATE TABLE IF NOT EXISTS rate_limits (
+  base_key TEXT NOT NULL,
+  window_seconds INTEGER NOT NULL,
+  bucket INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  expires_at REAL NOT NULL,
+  PRIMARY KEY (base_key, window_seconds, bucket)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_exp ON rate_limits(expires_at);
+-- 匿名留言图片的每日字节配额（global + 每 IP），避免只按次数限流时
+-- 7 × 8MB 的请求把数据盘写满。
+CREATE TABLE IF NOT EXISTS comment_quota (
+  scope TEXT NOT NULL,
+  day TEXT NOT NULL,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, day)
+);
 CREATE TABLE IF NOT EXISTS posts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,

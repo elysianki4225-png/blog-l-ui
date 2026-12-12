@@ -19,6 +19,31 @@ FACTORY_USER = "root"
 FACTORY_PASSWORD = "12345678"
 
 
+def _fix_data_owner() -> None:
+    """把脚本以 root 写过的数据库/WAL 交还 myblog，避免服务变成只读。
+
+    myblog.service 以 User=myblog 运行，data/ 是 700；root 跑 sqlite 时可能
+    新建 root 所有的 -wal/-shm。这里只 chown，不改内容，失败也不影响脚本输出。
+    """
+    try:
+        import pwd
+        pw = pwd.getpwnam("myblog")
+    except (KeyError, ImportError):
+        return
+    data_dir = INSTALL_DIR / "data"
+    paths = [data_dir]
+    try:
+        paths.extend(data_dir.glob("blog.db*"))
+    except OSError:
+        pass
+    for path in paths:
+        try:
+            if path.exists():
+                os.chown(path, pw.pw_uid, pw.pw_gid)
+        except OSError:
+            pass
+
+
 def admin_host() -> str:
     """读安装时写入的 config.json，尽量给出管理后台地址提示"""
     try:
@@ -83,7 +108,7 @@ def factory_reset() -> int:
     return 0
 
 
-def main() -> int:
+def _main() -> int:
     args = sys.argv[1:]
     if args and args[0] in ("--factory-reset", "factory-reset", "--default"):
         return factory_reset()
@@ -123,6 +148,13 @@ def main() -> int:
         conn.commit()
     print(f"[+] 已重置账号 {row['username']} 的密码，并解除禁用 / 清空其登录会话。")
     return 0
+
+
+def main() -> int:
+    try:
+        return _main()
+    finally:
+        _fix_data_owner()
 
 
 if __name__ == "__main__":

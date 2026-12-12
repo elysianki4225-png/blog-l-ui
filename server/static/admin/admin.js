@@ -6462,7 +6462,10 @@ function renderXrayStatus(st) {
     box.className = 'xray-status';
     box.textContent = `状态：已安装 ${st.version || ''}，当前未运行${st.node ? ` · 已导入节点 ${st.node.protocol} ${st.node.host}:${st.node.port}` : ' · 还没导入节点'}`;
   }
-  $('#xrayInstallBox').hidden = !!st.installed;
+  // 安装 / 更新 / 卸载会运行外部二进制，后端只允许账号管理员操作；
+  // 副管理员仍可用「启动 / 停止 / 导入节点」，但不应看到会 403 的按钮。
+  const canManageXray = myCaps.has('accounts');
+  $('#xrayInstallBox').hidden = !!st.installed || !canManageXray;
   $('#xrayNodeBox').hidden = !st.installed;
   const latestHint = st.latest ? `当前官方最新：v${st.latest}` : '当前官方最新：安装时取 GitHub latest（也可以填镜像地址）';
   if ($('#xrayLatestHint')) $('#xrayLatestHint').textContent = latestHint;
@@ -6476,9 +6479,11 @@ function renderXrayStatus(st) {
   }
   if ($('#xrayUpdateBtn')) {
     const btn = $('#xrayUpdateBtn');
-    btn.disabled = !st.installed;
+    btn.hidden = !canManageXray;
+    btn.disabled = !st.installed || !canManageXray;
     btn.title = st.latest ? `重新下载官方 latest（v${st.latest}）` : '重新下载官方 latest';
   }
+  if ($('#xrayUninstallBtn')) $('#xrayUninstallBtn').hidden = !canManageXray;
   if (st.installed) {
     if (st.node && st.node.protocol) {
       const extra = [st.node.transport, st.node.security].filter(Boolean).join(' · ');

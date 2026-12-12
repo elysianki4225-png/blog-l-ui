@@ -6,6 +6,7 @@
 from typing import Optional
 
 import asyncio
+import logging
 import mimetypes
 import os
 import secrets
@@ -215,13 +216,51 @@ def _cleanup_media_files(data: dict) -> None:
     thumbs.drop_for_media(media_id)
 
 
-def delete_media(media_id: int) -> Optional[dict]:
-    """删除一条媒体索引、磁盘文件、代理缓存和缩略图；返回原记录。"""
+async def _delete_telegram_messages(data: dict, part_message_ids: list[int]) -> None:
+    """尽力删除媒体在 Telegram 存储频道里的消息（含分片）。
+
+    删除媒体索引是主操作，Telegram 删除失败不能反向阻止本地删除；
+    失败只记日志，避免把管理员卡在删不掉的状态。
+    """
+    if data.get("storage") != "telegram":
+        return
+    token = (common.get_setting("tg_bot_token", "") or "").strip()
+    chat_id = (common.get_setting("tg_chat_id", "") or "").strip()
+    if not token or not chat_id:
+        return
+    ids: list[int] = []
+    for raw in [data.get("tg_message_id"), *part_message_ids]:
+        try:
+            mid = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if mid > 0 and mid not in ids:
+            ids.append(mid)
+    if not ids:
+        return
+    try:
+        client = TelegramClient(token)
+    except TelegramError:
+        return
+    for mid in ids:
+        try:
+            await client.delete_message(chat_id, mid)
+        except TelegramError as e:
+            logging.getLogger("myblog").warning("删除 Telegram 媒体消息 %s 失败：%s", mid, e)
+
+
+async def delete_media(media_id: int) -> Optional[dict]:
+    """删除媒体索引、磁盘文件、缓存、缩略图，并尽力删除 Telegram 消息。"""
     media_id = int(media_id)
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
         if row is None:
             return None
+        part_message_ids = [
+            r["message_id"] for r in conn.execute(
+                "SELECT message_id FROM media_parts WHERE media_id = ?", (media_id,)
+            ).fetchall() if r["message_id"] is not None
+        ]
         # 文章封面只是普通引用；删媒体时先清空，避免首页一直请求 404 地址。
         conn.execute("UPDATE posts SET cover_media_id = NULL WHERE cover_media_id = ?", (media_id,))
         conn.execute("DELETE FROM media_parts WHERE media_id = ?", (media_id,))
@@ -229,4 +268,5 @@ def delete_media(media_id: int) -> Optional[dict]:
         conn.commit()
         data = dict(row)
     _cleanup_media_files(data)
+    await _delete_telegram_messages(data, part_message_ids)
     return data

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from . import ads, archive_sync, common, community, cors, db, public, security, site_guard, thumbs, turnstile
 from .image_types import DISPLAY_IMAGE_MIMES_SQL, display_image_url_ok
 from .config import CONFIG, PROXY_CACHE_DIR, safe_local_media_path
-from .limits import SlidingWindow
+from .shared_limits import SharedWindow
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
@@ -26,10 +26,11 @@ def _safe_int(value, default: int = 0) -> int:
     except (TypeError, ValueError):
         return default
 
-# ---------- 登录限流（进程内、固定上限 + 5 分钟滑动窗口） ----------
-# IP 来自请求头，扫描器可以伪造出大量不同来源；固定容量 + 过期扫描保证内存
-# 不随请求量增长，同时保留「同一 IP 5 分钟内最多 12 次」的既有语义。
-_login_attempts = SlidingWindow(window=300.0, max_keys=4096, max_events=64)
+# ---------- 登录限流（SQLite 固定窗口，跨进程共享） ----------
+# 不再放进程内：多 worker 时每个进程各算一份，登录阈值会被成倍放大。
+# 固定窗口在边界处可能瞬时放宽到 2 倍，作为防撞库闸门可以接受。
+_login_attempts = SharedWindow()
+LOGIN_ATTEMPT_WINDOW = 300.0
 LOGIN_ATTEMPT_LIMIT = 12
 
 # 整站备份的导入上限。导出没有 20MB 限制，旧实现却硬编码 20MB：
@@ -41,11 +42,11 @@ MAX_BACKUP_IMPORT_BYTES = MAX_BACKUP_IMPORT_MB * 1024 * 1024
 
 def _rate_limited(ip: str) -> bool:
     # 只读取，不记录：真正失败时由 _record_fail 记一次，避免一次请求算两次。
-    return _login_attempts.count(ip) >= LOGIN_ATTEMPT_LIMIT
+    return _login_attempts.count(ip, window=LOGIN_ATTEMPT_WINDOW) >= LOGIN_ATTEMPT_LIMIT
 
 
 def _record_fail(ip: str) -> None:
-    _login_attempts.hit(ip)
+    _login_attempts.hit(ip, window=LOGIN_ATTEMPT_WINDOW)
 
 
 def _clear_attempts(ip: str) -> None:
@@ -53,7 +54,7 @@ def _clear_attempts(ip: str) -> None:
 
 
 def _fail_count(ip: str) -> int:
-    return _login_attempts.count(ip)
+    return _login_attempts.count(ip, window=LOGIN_ATTEMPT_WINDOW)
 
 
 # ---------- 登录审计 + 账号级锁定 ----------
@@ -148,8 +149,16 @@ async def setup(payload: SetupPayload, request: Request, response: Response):
     if not _username_re.match(username):
         raise HTTPException(status_code=400, detail="用户名需为 2-32 位字母、数字、-_. 或中文")
     with db.connect() as conn:
-        existing = conn.execute("SELECT id FROM admin_users").fetchone()
-        if existing is not None:
+        # 必须在同一个写事务里「重查 + 插入 + 写 setup_done」，否则两个并发
+        # setup 会同时看到空表并各插入一个管理员（SQLite 只串行写，不串行
+        # 读后写）。BEGIN IMMEDIATE 立刻拿写锁，后续 SELECT 也在同一事务里。
+        conn.execute("BEGIN IMMEDIATE")
+        done = conn.execute(
+            "SELECT 1 FROM settings WHERE key = 'setup_done' AND value = '1'"
+        ).fetchone()
+        existing = conn.execute("SELECT id FROM admin_users LIMIT 1").fetchone()
+        if done is not None or existing is not None:
+            conn.rollback()
             raise HTTPException(status_code=409, detail="已存在管理员账号")
         pw_hash = security.hash_password(payload.password)
         cur = conn.execute(
@@ -157,8 +166,12 @@ async def setup(payload: SetupPayload, request: Request, response: Response):
             (username, pw_hash, security.iso_now()),
         )
         token, _ = common.make_session(conn, cur.lastrowid, common.ua_of(request), ip=common.client_ip(request))
+        conn.execute(
+            "INSERT INTO settings(key, value, updated_at) VALUES ('setup_done', '1', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (security.iso_now(),),
+        )
         conn.commit()
-    common.set_setting("setup_done", "1")
     _set_session_cookie(response, token, request)
     return {"ok": True, **common.user_payload({"username": username, "role": "admin"})}
 

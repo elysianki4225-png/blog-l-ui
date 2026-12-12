@@ -3,8 +3,20 @@
 set -euo pipefail
 
 INSTALL_DIR="${MYBLOG_HOME:-/opt/myblog}"
+INSTALL_DIR="$(realpath -m -- "$INSTALL_DIR" 2>/dev/null || printf '%s' "$INSTALL_DIR")"
 
 if [ "${EUID:-$(id -u)}" -ne 0 ]; then echo "[x] 请使用 root 运行"; exit 1; fi
+
+# 这是 root 的 rm -rf 目标：必须拒绝系统目录，也拒绝明显不是本项目的目录。
+# 仅靠调用方传对 MYBLOG_HOME 不够，环境变量写错一次就可能删掉 /opt。
+case "$INSTALL_DIR" in
+  ""|"/"|"/opt"|"/usr"|"/etc"|"/var"|"/home"|"/root"|"/tmp"|"/bin"|"/sbin")
+    echo "[x] 拒绝操作不安全的安装目录: $INSTALL_DIR" >&2; exit 1;;
+esac
+if [ ! -d "$INSTALL_DIR/server/app" ] && [ ! -f "$INSTALL_DIR/config.json" ]; then
+  echo "[x] 目标不像 myblog 安装目录（缺 server/app 与 config.json）: $INSTALL_DIR" >&2
+  exit 1
+fi
 
 KEEP_DATA=1
 PURGE=0
@@ -44,7 +56,7 @@ systemctl daemon-reload
 if [ "$KEEP_DATA" = "1" ]; then
   echo "[*] 已停止并删除服务。数据保留在 $INSTALL_DIR/data 与 $INSTALL_DIR/config.json"
 else
-  rm -rf "$INSTALL_DIR"
+  rm -rf -- "$INSTALL_DIR"
   echo "[*] 已删除 $INSTALL_DIR"
 fi
 
