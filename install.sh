@@ -245,8 +245,10 @@ case "$OS_ID" in
     esac;;
   rocky|rhel|centos|almalinux)
     case "$OS_VER" in
-      8*|8) PKG_FAMILY="dnf"; PYTHON_PREF="python3.11 python3";;
-      9*|9) PKG_FAMILY="dnf"; PYTHON_PREF="python3.12 python3.11 python3";;
+      # Rocky 8 默认 python3 是 3.6，必须装 AppStream 里的 python311 / python39；
+      # 包名有时是 python311、有时是 python3.11，两个都试一遍。
+      8*|8) PKG_FAMILY="dnf"; PYTHON_PREF="python311 python3.11 python39 python3";;
+      9*|9) PKG_FAMILY="dnf"; PYTHON_PREF="python3.12 python312 python3.11 python311 python3";;
       *) warn "$OS_ID $OS_VER 未经充分测试，将按 dnf 系处理"; PKG_FAMILY="dnf"; PYTHON_PREF="python3";;
     esac;;
   *)
@@ -316,7 +318,13 @@ detect_public_ip() {
     "https://myip.ipip.net"
   )
   for url in "${endpoints[@]}"; do
-    ip=$(curl -fs4 --max-time 6 "$url" 2>/dev/null | tr -d ' \n\r' || true)
+    if command -v curl >/dev/null 2>&1; then
+      ip=$(curl -fs4 --max-time 6 "$url" 2>/dev/null | tr -d ' \n\r' || true)
+    elif command -v wget >/dev/null 2>&1; then
+      ip=$(wget -q -4 -T 6 -O - "$url" 2>/dev/null | tr -d ' \n\r' || true)
+    else
+      ip=""
+    fi
     if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then echo "$ip"; return 0; fi
   done
   return 1
@@ -819,7 +827,17 @@ install_caddy() {
     CADDY_FROM_BINARY=0
     return 0
   fi
-  if command -v caddy >/dev/null 2>&1; then ok "Caddy 已存在: $(caddy version 2>/dev/null | head -1)"; return 0; fi
+  if command -v caddy >/dev/null 2>&1; then
+    ok "Caddy 已存在: $(caddy version 2>/dev/null | head -1)"
+    # 只装了二进制、没有 systemd 单元时，后面的 reload/restart 会直接失败；
+    # 标记成“二进制安装”，让后面的配置步骤补建 caddy.service。
+    if command -v systemctl >/dev/null 2>&1 && ! systemctl cat caddy.service >/dev/null 2>&1; then
+      warn "检测到 Caddy 但没有 caddy.service，稍后补建 systemd 服务"
+      CADDY_FROM_BINARY=1
+      CADDY_BIN="$(command -v caddy)"
+    fi
+    return 0
+  fi
   log "安装 Caddy……"
   if [ "$PKG_FAMILY" = "apt" ]; then
     if prun 420 'apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y caddy'; then
@@ -853,18 +871,35 @@ install_caddy() {
   fi
   # 二进制兜底：TUNA 清华镜像 → 官方 GitHub
   local version="${CADDY_VERSION:-}"
+  version="${version#v}"
   if [ -z "$version" ]; then
     version=$(curl $CURL_OPTS --max-time 20 https://api.github.com/repos/caddyserver/caddy/releases/latest 2>/dev/null | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v[0-9.]+"' | grep -oE '[0-9.]+' | head -1 || true)
   fi
-  version="${version:-2.11.9}"
+  # GitHub API 被墙时没有版本号可查；用一个确实存在的旧稳定版兜底，
+  # 宁可装旧版也不要拼出 404 的版本号。
+  version="${version:-2.10.0}"
   caddy_binary_from_urls "$version" || die "Caddy 安装失败。请手动安装后重跑本脚本：Rocky 见 https://docs.rockylinux.org/9/guides/web/caddy/ ，或设置 CADDY_VERSION 后重试"
   CADDY_FROM_BINARY=1
+  CADDY_BIN=/usr/local/bin/caddy
   ok "Caddy v${version} 已安装到 /usr/local/bin/caddy"
 }
 CADDY_FROM_BINARY=0
+CADDY_BIN=/usr/local/bin/caddy
+export CADDY_BIN
 install_caddy
 # 系统包自动拉起的 caddy 会占用 80 端口，先停掉（最终步骤统一拉起）
 if command -v systemctl >/dev/null 2>&1; then systemctl stop caddy >/dev/null 2>&1 || true; fi
+# 手工装二进制的人常常直接 `caddy run`，没有 service；systemctl 停不掉它，
+# 新的 caddy.service 启动时会抢不到 80/443。仅在确认没有 caddy.service 时
+# 结束这个独立进程，避免和随后补建的单元冲突。
+if [ "$DRY_RUN" != "1" ] && [ "$CADDY_FROM_BINARY" = "1" ] \
+   && command -v systemctl >/dev/null 2>&1 && ! systemctl cat caddy.service >/dev/null 2>&1 \
+   && command -v pgrep >/dev/null 2>&1 && pgrep -x caddy >/dev/null 2>&1; then
+  warn "检测到没有 systemd 单元的独立 Caddy 进程，先停止以释放 80/443"
+  pkill -TERM -x caddy 2>/dev/null || true
+  sleep 2
+  pkill -KILL -x caddy 2>/dev/null || true
+fi
 step caddy done "$(command -v caddy >/dev/null 2>&1 && caddy version 2>/dev/null | head -1 || echo '将安装 Caddy')"
 
 # ============================================================
@@ -1039,8 +1074,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
-ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecStart=${CADDY_BIN:-/usr/local/bin/caddy} run --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecReload=${CADDY_BIN:-/usr/local/bin/caddy} reload --config /etc/caddy/Caddyfile --adapter caddyfile
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576

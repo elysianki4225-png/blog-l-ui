@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import ads, archive_sync, common, community, cors, db, public, security, site_guard, thumbs, turnstile
+from .image_types import DISPLAY_IMAGE_MIMES_SQL, display_image_url_ok
 from .config import CONFIG, PROXY_CACHE_DIR, safe_local_media_path
 from .limits import SlidingWindow
 from .telegram import TelegramClient, TelegramError
@@ -348,6 +349,13 @@ def _safe_avatar_url(url: str) -> bool:
     return url.startswith("http://") or url.startswith("https://")
 
 
+def _media_mime_lookup(media_id: int):
+    """给 display_image_url_ok 用的 mime 查询；找不到返回 None。"""
+    with db.connect() as conn:
+        row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+    return row["mime"] if row else None
+
+
 class SettingsPayload(BaseModel):
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
@@ -432,7 +440,7 @@ def _mark_missing_ad_images(items: list) -> None:
         placeholders = ",".join("?" * len(set(ids)))
         for row in conn.execute(
             f"SELECT id FROM media WHERE id IN ({placeholders}) "
-            "AND mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'",
+            f"AND LOWER(mime) IN {DISPLAY_IMAGE_MIMES_SQL}",
             tuple(set(ids)),
         ).fetchall():
             good.add(int(row["id"]))
@@ -592,11 +600,18 @@ async def put_settings(payload: SettingsPayload, request: Request):
         url = payload.author_avatar.strip()[:500]
         if url and not _safe_avatar_url(url):
             raise HTTPException(status_code=400, detail="头像地址无效：请上传图片，或填写 /media/… 、/static/… 或 http(s) 链接")
+        # /media 里可能是 SVG / TIFF / HEIC：这些地址 <img> 显示不出来，不能存成头像。
+        if url and not display_image_url_ok(url, _media_mime_lookup):
+            raise HTTPException(status_code=400, detail="头像只支持浏览器能显示的位图（PNG / JPG / WebP / GIF / AVIF / BMP / ICO）")
         updates["author_avatar"] = url
     if payload.favicon_url is not None:
         url = payload.favicon_url.strip()[:500]
         if url and not _safe_avatar_url(url):
             raise HTTPException(status_code=400, detail="站点图标地址无效：请上传图片，或填写 /media/… 、/static/… 或 http(s) 链接")
+        # /favicon.ico 会把 /media/<id> 直接 302 过去；SVG 在 /media 是附件下载，
+        # 标签页只会得到裂图，所以这里必须挡掉。
+        if url and not display_image_url_ok(url, _media_mime_lookup):
+            raise HTTPException(status_code=400, detail="站点图标只支持 PNG / JPG / WebP / GIF / AVIF / ICO；SVG 可以填写外部 https:// 地址")
         updates["favicon_url"] = url
     if payload.author_frame is not None:
         frame = payload.author_frame.strip().lower()

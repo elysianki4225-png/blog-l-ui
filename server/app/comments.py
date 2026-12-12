@@ -16,6 +16,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from . import common, db, media_store, security, turnstile
+from .image_types import is_display_image_mime
 from .limits import SlidingWindow
 
 router = APIRouter()
@@ -38,8 +39,14 @@ COMMENT_SETTING_KEYS = [
     "comments_rate_limit", "comments_rate_window_minutes",
 ]
 
-# 有界滑动窗口：每个 IP 最多保留 64 个时间点，key 也有上限；不会因为被刷而无限吃内存。
-_comment_hits = SlidingWindow(window=DEFAULT_RATE_WINDOW_MINUTES * 60, max_keys=4096, max_events=64)
+# 有界滑动窗口：key 有上限，不会因为被刷而无限吃内存。
+# max_events 必须大于后台允许的最大限流值（MAX_RATE_LIMIT），否则窗口被
+# 截断后永远达不到阈值；窗口按最长可选窗口构造，避免 24 小时限流被提前清空。
+_comment_hits = SlidingWindow(
+    window=MAX_RATE_WINDOW_MINUTES * 60,
+    max_keys=4096,
+    max_events=MAX_RATE_LIMIT + 8,
+)
 
 _EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,120}$")
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -152,11 +159,10 @@ def _valid_image_ids(conn, ids: list[int]) -> set[int]:
     unique = list(dict.fromkeys(ids))[:900]
     placeholders = ",".join("?" * len(unique))
     rows = conn.execute(
-        f"SELECT id FROM media WHERE id IN ({placeholders}) "
-        "AND mime LIKE 'image/%' AND mime NOT LIKE 'image/svg%'",
+        f"SELECT id, mime FROM media WHERE id IN ({placeholders})",
         tuple(unique),
     ).fetchall()
-    return {int(r["id"]) for r in rows}
+    return {int(r["id"]) for r in rows if is_display_image_mime(r["mime"])}
 
 
 def _public_item(row, valid: set[int]) -> dict:

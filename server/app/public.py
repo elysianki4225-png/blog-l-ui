@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from . import ads, common, community, db, security, thumbs
 from .config import PROXY_CACHE_DIR, safe_local_media_path
+from .image_types import display_image_url_ok
 from .telegram import TelegramClient, TelegramError
 
 router = APIRouter()
@@ -345,6 +346,12 @@ def _safe_avatar_url(url: str) -> bool:
     return url.startswith("/media/") or url.startswith("/static/") or url.startswith("http://") or url.startswith("https://")
 
 
+def _media_mime_lookup(media_id: int):
+    with db.connect() as conn:
+        row = conn.execute("SELECT mime FROM media WHERE id = ?", (media_id,)).fetchone()
+    return row["mime"] if row else None
+
+
 # 内置装饰款已全部移除，只保留「无」；想要装饰用 custom（后台自己写 CSS）
 BUILTIN_FRAMES = {"none"}
 
@@ -414,6 +421,10 @@ def get_author_profile() -> dict:
     bio = (cfg["author_bio"] or "").strip()
     avatar = (cfg["author_avatar"] or "").strip()
     if avatar and not _safe_avatar_url(avatar):
+        avatar = ""
+    # 历史设置可能指向 SVG / TIFF 等 <img> 显示不出来的媒体，回退占位头像，
+    # 避免首页和关于页出现裂图。
+    if avatar and not display_image_url_ok(avatar, _media_mime_lookup):
         avatar = ""
     gender = normalize_gender(cfg["author_gender"])
     gender_custom = normalize_gender_custom(cfg["author_gender_custom"])

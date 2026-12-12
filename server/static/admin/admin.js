@@ -567,7 +567,8 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mobileNa
 if (MOBILE_NAV_QUERY) {
   const onNavViewport = () => {
     navResetSwipeStyles();
-    if (!isMobileNav()) closeMobileNav();
+    // 桌面↔手机来回切换都统一收起：否则从桌面缩到手机时 aria-hidden 仍是 false。
+    closeMobileNav();
   };
   if (MOBILE_NAV_QUERY.addEventListener) MOBILE_NAV_QUERY.addEventListener('change', onNavViewport);
   else if (MOBILE_NAV_QUERY.addListener) MOBILE_NAV_QUERY.addListener(onNavViewport);
@@ -1597,7 +1598,7 @@ if ($('#coverUploadBtn')) {
     const file = e.target.files && e.target.files[0];
     e.target.value = '';
     if (!file) return;
-    if (!/^image\//.test(file.type || '')) { snack('请选择图片文件'); return; }
+    if (!isDisplayImageFile(file)) { snack('请选择 PNG / JPG / WebP / GIF / AVIF 图片'); return; }
     if (file.size > 8 * 1024 * 1024) { snack('图片不要超过 8MB'); return; }
     const fd = new FormData();
     fd.append('file', file, file.name || 'cover.png');
@@ -1952,8 +1953,20 @@ function isAudioUpload(file) {
   return /^audio\//i.test(file.type || '') || /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|weba|webm)$/i.test(file.name || '');
 }
 
+// 浏览器 <img> 能稳定显示的位图；SVG 会被 /media 当附件下载，TIFF / HEIC
+// 等浏览器也不显示，插进正文只会变成裂图。
+const DISPLAY_IMAGE_TYPE_RE = /^image\/(?:png|apng|jpe?g|pjpeg|gif|webp|avif|bmp|x-ms-bmp|x-icon|vnd\.microsoft\.icon|ico)$/i;
+const DISPLAY_IMAGE_EXT_RE = /\.(?:png|apng|jpe?g|gif|webp|avif|bmp|ico)$/i;
+function isDisplayImageFile(file) {
+  if (!file) return false;
+  const type = String(file.type || '').toLowerCase();
+  if (DISPLAY_IMAGE_TYPE_RE.test(type)) return true;
+  // 部分手机相册选择器会给出空类型；只有这种情况才退回扩展名判断。
+  if (type && type !== 'application/octet-stream') return false;
+  return DISPLAY_IMAGE_EXT_RE.test(file.name || '');
+}
 function isImageUpload(file) {
-  return /^image\//i.test(file.type || '') || /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i.test(file.name || '');
+  return isDisplayImageFile(file);
 }
 
 function audioMarkdown(url, filename) {
@@ -2018,8 +2031,9 @@ function mediaThumbSrc(m) {
 }
 function mediaIsImage(m) {
   const mime = String((m && m.mime) || '');
-  // /media/ 对 SVG 强制附件下载，<img> 加载不了；显示成普通文件图标
-  return /^image\//i.test(mime) && !/svg/i.test(mime);
+  // 只给浏览器能显示的位图渲染缩略图；SVG 是附件下载，TIFF / HEIC 等
+  // <img> 也显示不了，统一显示成普通文件图标。
+  return /^image\/(?:png|apng|jpe?g|pjpeg|gif|webp|avif|bmp|x-ms-bmp|x-icon|vnd\.microsoft\.icon|ico)$/i.test(mime);
 }
 
 async function loadMedia(page) {
@@ -2647,10 +2661,7 @@ $('#albumAdminGrid')?.addEventListener('keydown', async (e) => {
 });
 
 function albumIsImageFile(file) {
-  if (!file) return false;
-  const type = String(file.type || '');
-  if (type.startsWith('image/')) return !/svg/i.test(type);
-  return /\.(png|jpe?g|webp|gif|avif)$/i.test(file.name || '');
+  return isDisplayImageFile(file);
 }
 
 function setAlbumUploadUI(active, text) {
@@ -4085,7 +4096,7 @@ $('#profileAvatarFile').addEventListener('change', async (e) => {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  if (!/^image\//.test(file.type || '')) { snack('请选择图片文件'); return; }
+  if (!isDisplayImageFile(file)) { snack('请选择 PNG / JPG / WebP / GIF / AVIF 图片'); return; }
   if (file.size > 8 * 1024 * 1024) { snack('图片不要超过 8MB'); return; }
   const label = document.querySelector('label[for="profileAvatarFile"]');
   const oldHTML = label.innerHTML;
@@ -4127,8 +4138,7 @@ $('#siteIconFile')?.addEventListener('change', async (e) => {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  const imageName = /\.(png|jpe?g|webp|gif|avif|ico|svg)$/i.test(file.name || '');
-  if (!/^image\//.test(file.type || '') && !imageName) { snack('请选择图片文件'); return; }
+  if (!isDisplayImageFile(file)) { snack('站点图标支持 PNG / JPG / WebP / GIF / AVIF / ICO'); return; }
   if (file.size > 2 * 1024 * 1024) { snack('站点图标不要超过 2MB'); return; }
   const label = document.querySelector('label[for="siteIconFile"]');
   const hint = $('#siteIconHint');

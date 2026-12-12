@@ -11,6 +11,18 @@
       .replace(/'/g, '&#39;');
   }
 
+  // renderInline 先把整段文本转义，链接 / 图片语法里的 URL 也变成了
+  // &amp; 这种实体。如果直接再 escapeHtml 一次，浏览器最终拿到的地址会是
+  // ?a=1&amp;b=2（多一个 &amp;），带查询参数的链接和图片就会 404。
+  function unescapeHtml(s) {
+    return String(s)
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, '&');
+  }
+
   function sanitizeUrl(url) {
     const u = String(url || '').trim();
     if (/^(https?:|mailto:)/i.test(u)) return u;
@@ -27,11 +39,12 @@
     s = s.replace(/`([^`\n]+)`/g, (_, c) => '<code>' + c + '</code>');
     // 图片 ![alt](src)
     s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, function (_, alt, src) {
-      return '<img class="md-img" alt="' + escapeHtml(alt) + '" src="' + escapeHtml(sanitizeUrl(src)) + '" loading="lazy">';
+      // alt 已经是转义过的文本，不能重复转义；URL 先还原实体再统一转义一次。
+      return '<img class="md-img" alt="' + alt + '" src="' + escapeHtml(sanitizeUrl(unescapeHtml(src))) + '" loading="lazy">';
     });
     // 链接 [text](href)
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, function (_, t, href) {
-      const u = escapeHtml(sanitizeUrl(href));
+      const u = escapeHtml(sanitizeUrl(unescapeHtml(href)));
       const ext = /^https?:/i.test(u) ? ' target="_blank" rel="noopener noreferrer nofollow"' : '';
       return '<a href="' + u + '"' + ext + '>' + t + '</a>';
     });
