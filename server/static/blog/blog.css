@@ -1897,12 +1897,38 @@ body.blog-body .side-message-item { border-bottom-color: var(--paper-line); colo
 body.blog-body .side-message-item b { color: var(--paper-ink); }
 body.blog-body .side-message-empty { color: var(--paper-faint); }
 
+.comment-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 232px;
+  gap: 20px;
+  align-items: start;
+}
 .comment-page-grid {
   display: grid;
   grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr);
   gap: 20px;
   align-items: start;
+  min-width: 0;
 }
+/* 友链和留言摘要只在留言板页面的侧栏里出现，不再占据全站左侧栏。 */
+.comment-side {
+  position: sticky;
+  top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.comment-side .side-block {
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+}
+.comment-side .side-block + .side-block {
+  padding-top: 14px;
+  border-top: 1px dashed color-mix(in srgb, var(--md-outline-variant) 62%, transparent);
+}
+.comment-side .side-block-head { margin-bottom: 8px; }
 .comment-panel {
   min-width: 0;
   padding: 22px 22px 20px;
@@ -2080,9 +2106,19 @@ body.blog-body .comment-avatar {
 body.blog-body .comment-reply { background: var(--paper-bg-warm); }
 
 @media (max-width: 1280px) {
+  .comment-layout { grid-template-columns: minmax(0, 1fr); }
   .comment-page-grid { grid-template-columns: minmax(0, 1fr); }
+  .comment-side {
+    position: static;
+    order: 2;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .comment-side .side-block + .side-block { padding-top: 0; border-top: 0; }
 }
 @media (max-width: 680px) {
+  .comment-side { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .comment-panel { padding: 17px 15px 16px; border-radius: 4px; }
   .comment-panel-head { padding-bottom: 12px; margin-bottom: 14px; }
   .comment-form-row { grid-template-columns: 1fr; gap: 0; }
