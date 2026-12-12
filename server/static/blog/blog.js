@@ -60,7 +60,8 @@ const searchClear = $('#searchClear');
 const pageSub = $('#pageSub');
 const albumView = $('#viewAlbum');
 const commentsView = $('#viewComments');
-const views = [listView, readerView, aboutView, albumView, commentsView];
+const friendsView = $('#viewFriends');
+const views = [listView, readerView, aboutView, friendsView, albumView, commentsView];
 
 /* ---------- 工具 ---------- */
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -191,15 +192,16 @@ function applyAboutProfile(about) {
 /* ---------- 友链 ---------- */
 let friendSignature = '';
 function renderFriends(items) {
-  const box = $('#sideFriends');
   const list = $('#friendList');
-  if (!box || !list) return;
+  const nav = $('#navFriends');
+  const empty = $('#friendsEmpty');
+  if (!list) return;
   const rows = Array.isArray(items) ? items : [];
   const sig = JSON.stringify(rows.map((f) => [f.id, f.name, f.url, f.description, f.avatar]));
   if (sig === friendSignature) return;
   friendSignature = sig;
   list.innerHTML = '';
-  if (!rows.length) { box.hidden = true; return; }
+  let rendered = 0;
   rows.forEach((f) => {
     const url = String(f.url || '');
     if (!/^https?:[/][/]/i.test(url)) return;
@@ -242,8 +244,10 @@ function renderFriends(items) {
     }
     a.append(avatar, info);
     list.appendChild(a);
+    rendered += 1;
   });
-  box.hidden = !list.childElementCount;
+  if (nav) nav.hidden = !rendered;
+  if (empty) empty.hidden = !!rendered;
 }
 
 /* ---------- 相册 ---------- */
@@ -1021,6 +1025,19 @@ function showAbout() {
   loadStats();
 }
 
+function showFriends() {
+  closeCommentGallery();
+  if (postAbort) { postAbort.abort(); postAbort = null; }
+  applyPostCustom('', '');
+  releaseReader();
+  showView(friendsView);
+  setActiveNav('navFriends');
+  document.title = '友链 · ' + state.siteTitle;
+  state.currentSlug = null;
+  loadStats();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 function showComments() {
   closeCommentGallery();
   if (postAbort) { postAbort.abort(); postAbort = null; }
@@ -1047,6 +1064,7 @@ function route() {
   const page = hash.match(/^#\/page\/(\d+)/);
   if (post) openPost(safeDecode(post[1]));
   else if (/^#\/about\/?$/.test(hash)) showAbout();
+  else if (/^#\/friends\/?$/.test(hash)) showFriends();
   else if (/^#\/comments\/?$/.test(hash)) showComments();
   else if (/^#\/album\/?$/.test(hash)) showAlbum();
   else if (tag) {
@@ -1178,6 +1196,11 @@ $('#navComments')?.addEventListener('click', () => {
   setDrawer(false);
   openCommentBoard();
 });
+$('#navFriends')?.addEventListener('click', () => {
+  setDrawer(false);
+  if (location.hash !== '#/friends') location.hash = '#/friends';
+  else showFriends();
+});
 $('#navAlbum')?.addEventListener('click', () => {
   setDrawer(false);
   if (location.hash !== '#/album') location.hash = '#/album';
@@ -1281,10 +1304,12 @@ function commentConfig(cfg) {
   if (Number.isFinite(windowMinutes)) {
     stateCfg.rate_window_minutes = Math.max(1, Math.min(1440, Math.trunc(windowMinutes)));
   }
-  const side = $('#sideMessages');
-  if (side) side.hidden = !stateCfg.enabled;
   const nav = $('#navComments');
   if (nav) nav.hidden = !stateCfg.enabled;
+  if (!stateCfg.enabled) {
+    const badge = $('#navCommentCount');
+    if (badge) badge.hidden = true;
+  }
   const hint = $('#commentImageHint');
   if (hint) hint.textContent = `最多 ${stateCfg.max_images} 张，每张不超过 8MB；留言里默认先展示 3 张`;
   const rate = $('#commentRateHint');
@@ -1302,24 +1327,11 @@ function commentConfig(cfg) {
   return stateCfg;
 }
 
-function commentSidebarHTML(items, total) {
-  if (!items.length) return '<p class="side-message-empty">还没有留言。写下第一句，让这里热闹起来。</p>';
-  return items.slice(0, 3).map((c) => {
-    const reply = c.reply ? '<em>回复</em>' : '';
-    return `<div class="side-message-item"><b>${esc(c.name)}</b><span>${esc(String(c.content || '').replace(/\s+/g, ' ').slice(0, 38))}</span>${reply}</div>`;
-  }).join('');
-}
-
-function renderCommentSidebar(items, total) {
-  const list = $('#sideMessageList');
-  const count = $('#sideMessageCount');
+function renderCommentBadge(total) {
   const badge = $('#navCommentCount');
-  if (list) list.innerHTML = commentSidebarHTML(items, total);
-  if (count) count.textContent = fmtNum(total);
-  if (badge) {
-    badge.textContent = fmtNum(total);
-    badge.hidden = !total;
-  }
+  if (!badge) return;
+  badge.textContent = fmtNum(total);
+  badge.hidden = !commentBoardState.config.enabled || !total;
 }
 
 function commentImagesHTML(c) {
@@ -1351,6 +1363,7 @@ function renderCommentBoard() {
   if (!list) return;
   const count = $('#commentBoardCount');
   if (count) count.textContent = `${fmtNum(commentBoardState.total)} 条`;
+  renderCommentBadge(commentBoardState.total);
   if (!commentBoardState.items.length) {
     list.innerHTML = '<div class="comment-board-empty">还没有公开留言，来坐第一排。</div>';
   } else {
@@ -1361,17 +1374,16 @@ function renderCommentBoard() {
 }
 
 async function loadCommentPreview() {
-  if (!$('#sideMessages')) return;
+  // 只用来尽早拿到留言开关 / 计数，决定侧栏「留言」入口是否显示；
+  // 留言正文由 loadCommentBoardPage 在进入留言页时加载。
   try {
-    const d = await api('/api/comments?page=1&per_page=3');
+    const d = await api('/api/comments?page=1&per_page=1');
     if (!d) return;
     commentConfig(d.config);
     commentBoardState.previewLoaded = true;
-    renderCommentSidebar(Array.isArray(d.items) ? d.items : [], Number(d.total) || 0);
+    renderCommentBadge(Number(d.total) || 0);
   } catch (e) {
-    // Turnstile 入口验证 / 网络失败时不把侧栏变成错误块；验证通过后 boot 会重新加载。
-    const side = $('#sideMessages');
-    if (side) side.hidden = true;
+    // Turnstile 入口验证 / 网络失败时保持入口隐藏，验证通过后 boot 会重新加载。
   }
 }
 
@@ -1395,7 +1407,6 @@ async function loadCommentBoardPage(page, append) {
     }
     commentBoardState.loaded = true;
     renderCommentBoard();
-    renderCommentSidebar(commentBoardState.items, commentBoardState.total);
   } catch (e) {
     if (seq === commentBoardState.req) {
       snack(e.message || '留言加载失败');
@@ -1593,8 +1604,6 @@ document.addEventListener('click', (e) => {
   if (ids.length) openCommentGallery(ids, btn.dataset.galleryIndex);
 });
 
-if ($('#openCommentBoard')) $('#openCommentBoard').addEventListener('click', openCommentBoard);
-if ($('#openCommentBoardAll')) $('#openCommentBoardAll').addEventListener('click', openCommentBoard);
 if ($('#commentMoreBtn')) $('#commentMoreBtn').addEventListener('click', () => {
   if (commentBoardState.page < commentBoardState.pages) loadCommentBoardPage(commentBoardState.page + 1, true);
 });
