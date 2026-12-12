@@ -1091,10 +1091,10 @@ def render_blog_index() -> HTMLResponse:
         "author": profile,
         "icp": icp,
         "announcement": announcement,
-        # 友链 / 相册摘要也首帧带上，侧栏不用等接口回来才出现
+        # 友链首帧带上；相册只带计数，侧栏「最近照片」已移除，不再生成预览。
         "friends": community.get_public_friends(limit=12),
         "albums": community.get_public_albums(),
-        "album": community.get_album_summary(),
+        "album": community.get_album_summary(preview=0),
         # 广告也首帧带上：不用等 /api/site/meta 回来才出现，减少“过一会才显示”
         "ads": public.get_ads(),
     }

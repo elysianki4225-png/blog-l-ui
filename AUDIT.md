@@ -610,3 +610,49 @@ server/app/admin_site.py
 server/app/common.py
 server/app/security.py
 ```
+
+---
+
+## 九、第三轮复核：相册相框与侧栏精简
+
+本轮复核范围是 PR #82 合并后的相册相框、侧栏「最近照片」移除，以及相关接口和文档。结论：未发现新的高危安全漏洞；修复 3 个文档 / 性能 / 维护问题，并补了一处可访问性细节。
+
+### 9.1 已修复
+
+| ID | 类型 | 问题 | 处理 |
+| --- | --- | --- | --- |
+| D-01 | 文档 | `README.md` 仍写着「侧边栏友链与『最近照片』」，但友链已是独立页面，最近照片块也已移除 | 改为「独立友链页与相册页」；同步更新 `main.py` 里的首帧注释 |
+| P-01 | 性能 | `/api/stats`、`/api/site/meta` 和 SSR 首帧仍调用 `get_album_summary()` 生成最多 6 条最近照片；前台已不再渲染这些数据，30 秒统计轮询会重复白查 | 三处改为 `get_album_summary(preview=0)`；`preview <= 0` 时只查总数，不再查照片列表 |
+| M-01 | 维护 | 侧栏块移除后，`.side-block` / `.side-block-head` 已无任何节点使用 | 删除对应死样式 |
+| A-14 | 可访问性 | 相册卡片同时把 caption 写进 `img.alt` 和下方 `.album-cap`，屏幕阅读器会重复读 | 有 caption 时 `img.alt = ''`，交给可见说明文字命名；无 caption 时保留「相册照片」 |
+
+P-01 的公开 JSON 仍保留 `album.preview` 字段（空数组），只减少查询和传输量，不改变字段结构。
+
+### 9.2 已知限制 / 本轮不处理
+
+- **相册图片布局抖动（低）**：`albumCard` 仍保留 `width=480 height=360` 作为加载前的占位比例，但相框已改为按图片原始比例展示。竖图或超宽图加载完成后高度会变化，可能产生轻微 CLS。彻底修复需要在上传时保存图片宽高并让接口返回，属于数据模型改动。
+- **不等高网格**：照片保留原始比例后，同一行卡片高度可能不同，行下方会留白。这是「不裁切照片」的设计取舍；若要整齐网格，需要统一裁切或改成瀑布流。
+- 前两轮记录的 A-01～A-13 仍按原结论保留，未在本轮重复处理。
+
+### 9.3 验证
+
+- `python3 -m compileall -q server/app` 通过。
+- `server/static` 下全部 JS `node --check` 通过。
+- `install.sh`、`scripts/*.sh` 的 `bash -n` 通过。
+- `blog.css` 经 PostCSS + selector parser 解析，无坏选择器。
+- `git diff --check` 通过。
+- FastAPI TestClient（临时空库 + 1 条相册照片）：`/api/stats` 与 `/api/site/meta` 均为 `200`，`album.count=1`、`album.preview=[]`；`/api/album` 仍返回 1 条照片；SSR 首帧 `__SITE_BOOT__` 中预览为空。
+- `get_album_summary(6)` 仍返回 1 条预览，兼容旧的预览调用；`get_album_summary(0)` 返回计数且不查照片列表。
+
+### 9.4 本轮修改文件
+
+```text
+AUDIT.md
+README.md
+server/app/community.py
+server/app/main.py
+server/app/public.py
+server/static/blog/blog.css
+server/static/blog/blog.js
+server/static/blog/index.html
+```
