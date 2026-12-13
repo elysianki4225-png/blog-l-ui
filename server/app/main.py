@@ -183,11 +183,11 @@ class CorsMiddleware:
         if not cfg.get("enabled"):
             await self.app(scope, receive, send)
             return
-        # 本站永远放行：Host、反代给的 X-Forwarded-Host、后台里配置的博客 / 管理域名都算
+        # 本站永远放行：Host 与后台里配置的博客 / 管理域名。
+        # 不能采信 X-Forwarded-Host：浏览器跨站请求可以自带这个头，把它算进
+        # 同源判断会让白名单 / 黑名单被一个伪造头绕过。反代把 Host 改写成内网
+        # 地址的场景由 cors.site_hosts()（配置里的两个域名）兜底。
         hosts = [headers.get("host", "")]
-        fwd = headers.get("x-forwarded-host", "")
-        if fwd:
-            hosts.append(fwd.split(",")[0].strip())
         hosts.extend(cors.site_hosts())
         if any(cors.same_origin(origin, h) for h in hosts if h):
             await self.app(scope, receive, send)
