@@ -149,16 +149,24 @@ def _match(pattern: str, origin: str) -> bool:
     if o_parts is None:
         return False
     if p_parts is None:
-        # 只写了域名：不挑协议，比 host（含端口）
-        return pattern == o_parts.netloc.lower()
+        # 只写了域名：不挑协议，比 host（含端口）。裸 wildcard 也是
+        # parse_origins 支持的输入形式（例如 *.example.com），但仍只匹配
+        # 子域，不包含根域。
+        host = o_parts.netloc.lower()
+        if pattern.startswith("*."):
+            suffix = pattern[1:]
+            return host.endswith(suffix) and len(host) > len(suffix)
+        return pattern == host
     if p_parts.scheme != o_parts.scheme:
         return False
     p_host = p_parts.netloc.lower()
     o_host = o_parts.netloc.lower()
     if p_host.startswith("*."):
+        # A wildcard subdomain must not implicitly grant the apex domain. Keep
+        # the match boundary explicit so `*.example.com` allows `a.example.com`
+        # but not `example.com` or `badexample.com`.
         suffix = p_host[1:]  # ".example.com"
-        base = p_host[2:]
-        return o_host == base or o_host.endswith(suffix)
+        return o_host.endswith(suffix) and len(o_host) > len(suffix)
     return p_host == o_host
 
 
