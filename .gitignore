@@ -3,5 +3,6 @@ __pycache__/
 data/
 .env
 venv/
+.venv-audit/
 .DS_Store
 server/static/build/

@@ -472,21 +472,23 @@ def get_announcement(s: Optional[dict] = None, conn=None) -> dict:
 
 @router.get("/api/stats")
 async def public_stats():
+    # 单连接复用：统计 3 条查询 + 站点资料批量读设置，不再每个 getter 各开一条连接
     with db.connect() as conn:
         total = conn.execute("SELECT value FROM counters WHERE key = 'total_visits'").fetchone()
         today = conn.execute("SELECT visits FROM stats_daily WHERE day = ?", (security.today_str(),)).fetchone()
         posts = conn.execute("SELECT COUNT(*) AS c FROM posts WHERE status = 'published'").fetchone()
-    return {
-        "total_visits": _safe_count(total["value"]) if total else 0,
-        "today_visits": _safe_count(today["visits"]) if today else 0,
-        "total_posts": posts["c"] if posts else 0,
-        "site_title": get_site_title(),
-        "author": get_author_profile(),
-        "announcement": get_announcement(),
-        "friends": community.get_public_friends(),
-        "albums": community.get_public_albums(),
-        "album": community.get_album_summary(preview=0),
-    }
+        settings = common.get_settings_dict(HOME_SETTING_KEYS, conn=conn)
+        return {
+            "total_visits": _safe_count(total["value"]) if total else 0,
+            "today_visits": _safe_count(today["visits"]) if today else 0,
+            "total_posts": posts["c"] if posts else 0,
+            "site_title": get_site_title(settings),
+            "author": get_author_profile(settings, conn),
+            "announcement": get_announcement(settings, conn),
+            "friends": community.get_public_friends(conn=conn),
+            "albums": community.get_public_albums(conn=conn),
+            "album": community.get_album_summary(preview=0, conn=conn),
+        }
 
 
 def get_site_title(settings: Optional[dict] = None, conn=None) -> str:
@@ -590,17 +592,23 @@ def get_home_boot_data() -> dict:
 
 @router.get("/api/site/meta")
 async def site_meta():
-    """前台启动时抓一次：备案信息、广告配置、管理员资料（用于首屏之后的兜底刷新）。"""
-    return {
-        "site_title": get_site_title(),
-        "icp": get_icp(),
-        "ads": get_ads(),
-        "author": get_author_profile(),
-        "announcement": get_announcement(),
-        "friends": community.get_public_friends(),
-        "albums": community.get_public_albums(),
-        "album": community.get_album_summary(preview=0),
-    }
+    """前台启动时抓一次：备案信息、广告配置、管理员资料（用于首屏之后的兜底刷新）。
+
+    和 get_home_boot_data 一样：一次连接、一次批量读设置。原先每个 getter 各开
+    一条连接（每条都要重放 7 条 PRAGMA），一次页面加载最多 8 次连接建立。
+    """
+    with db.connect() as conn:
+        settings = common.get_settings_dict(HOME_SETTING_KEYS, conn=conn)
+        return {
+            "site_title": get_site_title(settings),
+            "icp": get_icp(settings, conn),
+            "ads": get_ads(settings, conn),
+            "author": get_author_profile(settings, conn),
+            "announcement": get_announcement(settings, conn),
+            "friends": community.get_public_friends(conn=conn),
+            "albums": community.get_public_albums(conn=conn),
+            "album": community.get_album_summary(preview=0, conn=conn),
+        }
 
 
 @router.get("/api/posts")
