@@ -109,14 +109,15 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
         tg_file_id = tg_unique = None
         tg_message_id = None
         sent_parts = None
+        remote_client = None
         use_tg = pref in ("telegram", "auto") and tg_ready
 
         if use_tg and size <= MAX_BOT_DOWNLOAD:
             content = Path(tmp_path).read_bytes()
             try:
-                client = TelegramClient(s["tg_bot_token"])
+                remote_client = TelegramClient(s["tg_bot_token"])
                 tg_file_id, tg_unique, storage, tg_message_id, tg_size = await upload_to_storage(
-                    client, s["tg_chat_id"], filename, content, mime
+                    remote_client, s["tg_chat_id"], filename, content, mime
                 )
                 size = tg_size
             except TelegramError as e:
@@ -132,8 +133,8 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
                            "或先把文件压缩到 20MB 以内；或者在 设置 → 媒体存储位置 中改选“始终用服务器磁盘”。",
                 )
             try:
-                client = TelegramClient(s["tg_bot_token"])
-                sent_parts = await parts_mod.send_parts(client, s["tg_chat_id"], filename, tmp_path, size)
+                remote_client = TelegramClient(s["tg_bot_token"])
+                sent_parts = await parts_mod.send_parts(remote_client, s["tg_chat_id"], filename, tmp_path, size)
                 storage = "telegram"
             except TelegramError as e:
                 raise HTTPException(
@@ -178,6 +179,22 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
                     local_file.unlink(missing_ok=True)
                 except OSError:
                     pass
+            # Telegram accepted the upload before the local index transaction. If that
+            # transaction fails, remove the remote message(s) best-effort so retries do
+            # not leave unreferenced files accumulating in the storage chat.
+            if remote_client is not None and storage == "telegram":
+                message_ids = [tg_message_id]
+                if sent_parts:
+                    message_ids.extend(part.get("message_id") for part in sent_parts)
+                for message_id in message_ids:
+                    try:
+                        if message_id is not None:
+                            await remote_client.delete_message(s["tg_chat_id"], int(message_id))
+                    except Exception:
+                        logging.getLogger("myblog").warning(
+                            "数据库写入失败后清理 Telegram 媒体消息失败（message_id=%s）",
+                            message_id, exc_info=True,
+                        )
             raise
         if (mime or "").lower().startswith("image/"):
             try:

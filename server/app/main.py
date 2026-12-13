@@ -103,22 +103,48 @@ def _origin_ok(scope) -> bool:
     if not raw:
         return True
     try:
-        host = (urlparse(raw).netloc or "").lower()
-    except Exception:
+        parsed = urlparse(raw)
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https") or parsed.username or parsed.password:
+            return False
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except (TypeError, ValueError):
         return False
-    host = host.split(":")[0]
-    req_host = (headers.get("host", "").split(":")[0] or "").lower()
-    if host == req_host:
+    if not host:
+        return False
+
+    # Origin equality includes scheme and effective port, not just hostname. Cookies
+    # are not port-scoped, so treating https://admin.example:8443 as the same origin
+    # as https://admin.example would let a service on the alternate port forge writes.
+    req_host_raw = (headers.get("host", "") or "").strip()
+    try:
+        req_parts = urlparse("//" + req_host_raw)
+        req_host = (req_parts.hostname or "").lower().rstrip(".")
+        req_port = req_parts.port
+    except ValueError:
+        return False
+    forwarded_proto = (headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+    req_scheme = forwarded_proto if forwarded_proto in ("http", "https") else (scope.get("scheme") or "http").lower()
+    req_effective_port = req_port or (443 if req_scheme == "https" else 80)
+    if host == req_host and scheme == req_scheme and port == req_effective_port:
         return True
-    # 只有反代把 Host 改成回环地址时才退回配置里的域名；
-    # 不能无条件把 blog / admin 两个域名都当成自己的 Origin：
-    # 那样博客域名上一旦出现 XSS，就能带着管理域名下的 cookie
-    # 直接提交后台写请求，CSRF 兜底形同虚设。
+
+    # 只有反代把 Host 改成回环地址时才退回配置里的域名；仍按配置的外部
+    # TLS 模式与端口精确匹配，不能把博客域名或另一个端口当成管理员 Origin。
     if req_host in ("127.0.0.1", "localhost", "::1"):
-        for key in ("blog_host", "admin_host"):
-            value = (CONFIG.get(key) or "").lower().split(":")[0]
-            if value and host == value:
-                return True
+        try:
+            cfg = site_config.load()
+            # This helper is only used for admin pages and /api/admin writes. A
+            # blog-domain Origin must never be accepted as a fallback for admin CSRF.
+            domain = cfg.admin
+            if domain.host == host:
+                external_scheme = "http" if domain.tls_mode == "off" else "https"
+                external_port = domain.http_port if external_scheme == "http" else domain.https_port
+                if scheme == external_scheme and port == external_port:
+                    return True
+        except Exception:
+            pass
     return False
 
 

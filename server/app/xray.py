@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -61,7 +62,10 @@ _ARCH = {
     "mips64el": "mips64le",
 }
 
-_LOCK = threading.Lock()
+# install() awaits network I/O while serialized. A threading.Lock held across await
+# would block the event loop when a second request contends, preventing the first
+# install from resuming and deadlocking the entire ASGI worker.
+_INSTALL_LOCK = asyncio.Lock()
 
 
 def _private(path: Path) -> None:
@@ -260,7 +264,7 @@ def _port_free(port: int) -> bool:
 
 async def install(url: str = "") -> dict:
     """下载 Xray 官方压缩包并解压到 data/xray/。只有点了「安装 / 更新」才会执行。"""
-    with _LOCK:
+    async with _INSTALL_LOCK:
         target = download_url(url)
         if not re.match(r"^https://", target, re.I):
             raise XrayError("下载地址必须是 https:// 开头的链接")

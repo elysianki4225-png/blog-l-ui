@@ -63,9 +63,15 @@ if [ -z "${MYBLOG_REEXECED:-}" ] && [ ! -f "${0:-}" ]; then
 fi
 
 REPO_TARBALL="${REPO_TARBALL:-https://codeload.github.com/elysianki4225-png/blog-l-ui/tar.gz/refs/heads/main}"
+if [[ ! "$REPO_TARBALL" =~ ^https://[A-Za-z0-9._:/?\&=%+@-]+$ ]]; then
+  printf '[x] REPO_TARBALL 只接受安全字符组成的 HTTPS URL\n' >&2
+  exit 1
+fi
 REPO_SHA256="${REPO_SHA256:-}"
 CADDY_SHA256="${CADDY_SHA256:-}"
 INSTALL_DIR="${MYBLOG_HOME:-/opt/myblog}"
+printf -v INSTALL_DIR_Q '%q' "$INSTALL_DIR"
+printf -v REPO_TARBALL_Q '%q' "$REPO_TARBALL"
 APP_PORT="${MYBLOG_PORT:-8080}"
 STATUS_PORT="${MYBLOG_STATUS_PORT:-80}"
 DRY_RUN="${MYBLOG_DRY_RUN:-0}"
@@ -222,6 +228,32 @@ die() {
   fi
   exit 1
 }
+
+# Values below are embedded in Caddy/systemd config and bash -c command strings.
+# Validate directive-bearing scalars and restrict the install path to a safe syntax.
+if [[ ! "$APP_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$APP_PORT < 1 || 10#$APP_PORT > 65535 )); then
+  die "MYBLOG_PORT 必须是 1–65535 的整数"
+fi
+if [[ ! "$STATUS_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$STATUS_PORT > 65535 )); then
+  die "MYBLOG_STATUS_PORT 必须是 0–65535 的整数（0 表示关闭进度页）"
+fi
+APP_PORT=$((10#$APP_PORT))
+STATUS_PORT=$((10#$STATUS_PORT))
+if [[ ! "$INSTALL_DIR" =~ ^/[A-Za-z0-9_./-]+$ ]]; then
+  die "MYBLOG_HOME 必须是安全字符组成的绝对路径（仅允许字母、数字、_ . / -）"
+fi
+INSTALL_DIR=$(realpath -m -- "$INSTALL_DIR" 2>/dev/null) || die "无法规范化 MYBLOG_HOME"
+printf -v INSTALL_DIR_Q '%q' "$INSTALL_DIR"
+case "$INSTALL_DIR" in
+  /|/opt|/usr|/etc|/var|/home|/root|/tmp|/bin|/sbin|/lib|/lib64)
+    die "拒绝把 MYBLOG_HOME 指向系统目录：$INSTALL_DIR";;
+esac
+if [[ -n "$REPO_SHA256" && ! "$REPO_SHA256" =~ ^[A-Fa-f0-9]{64}$ ]]; then
+  die "REPO_SHA256 必须是 64 位十六进制 SHA-256"
+fi
+if [[ -n "$CADDY_SHA256" && ! "$CADDY_SHA256" =~ ^[A-Fa-f0-9]{64}$ ]]; then
+  die "CADDY_SHA256 必须是 64 位十六进制 SHA-256"
+fi
 
 run()  { if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] %s\n' "$*"; else bash -c "$*"; fi; }
 prun() { local t="$1"; shift; if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] %s\n' "$*"; return 0; else timeout "$t" bash -c "$*"; fi; }
@@ -386,7 +418,7 @@ else
   ADMIN_HOST="$ADMIN_DOMAIN"
 fi
 
-DOMAIN_RE='^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$'
+DOMAIN_RE='^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$'
 [[ "$BLOG_HOST" =~ $DOMAIN_RE ]] || die "博客域名格式不正确: $BLOG_HOST"
 [[ "$ADMIN_HOST" =~ $DOMAIN_RE ]] || die "管理域名格式不正确: $ADMIN_HOST"
 [ "$BLOG_HOST" != "$ADMIN_HOST" ] || die "博客域名与管理域名不能相同（需要分开部署两个证书）"
@@ -409,6 +441,15 @@ fi
 LE_EMAIL="${LE_EMAIL:-}"
 if [ -z "$LE_EMAIL" ]; then
   LE_EMAIL=$(read_input "Let's Encrypt 通知邮箱（可留空）: " "")
+fi
+if [ -n "$LE_EMAIL" ] && [[ ! "$LE_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+  die "LE_EMAIL 格式不正确，只接受标准邮箱地址"
+fi
+if [ -n "${ZEROSSL_EAB_KID:-}" ] && [[ ! "$ZEROSSL_EAB_KID" =~ ^[A-Za-z0-9_-]{1,200}$ ]]; then
+  die "ZEROSSL_EAB_KID 格式不正确"
+fi
+if [ -n "${ZEROSSL_EAB_HMAC_KEY:-}" ] && [[ ! "$ZEROSSL_EAB_HMAC_KEY" =~ ^[A-Za-z0-9_+/=-]{1,500}$ ]]; then
+  die "ZEROSSL_EAB_HMAC_KEY 格式不正确"
 fi
 TG_BOT_TOKEN="${TG_BOT_TOKEN:-}"
 TG_CHAT_ID="${TG_CHAT_ID:-}"
@@ -973,7 +1014,7 @@ fetch_app() {
       log "安装目录就是脚本目录，保留现有代码（跳过自我复制）"
       return 0
     fi
-    run "mkdir -p '$INSTALL_DIR'"
+    run "mkdir -p $INSTALL_DIR_Q"
     if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] tar 复制 %s → %s\n' "$SCRIPT_DIR" "$INSTALL_DIR"; return 0; fi
     ( cd "$SCRIPT_DIR" && tar --exclude='./.git' --exclude='./data' --exclude='./venv' -cf - . ) | tar -xf - -C "$INSTALL_DIR"
     return 0
@@ -981,7 +1022,7 @@ fetch_app() {
   log "下载应用代码: $REPO_TARBALL"
   local tmpdir
   tmpdir=$(mktemp -d)
-  run "curl $CURL_OPTS --max-time 600 -o '$tmpdir/src.tar.gz' '$REPO_TARBALL'"
+  run "curl $CURL_OPTS --max-time 600 -o '$tmpdir/src.tar.gz' $REPO_TARBALL_Q"
   if [ -n "$REPO_SHA256" ]; then
     if ! sha256_ok "$tmpdir/src.tar.gz" "$REPO_SHA256"; then
       rm -rf "$tmpdir"
@@ -990,7 +1031,7 @@ fetch_app() {
   else
     warn "未设置 REPO_SHA256：无法校验代码包完整性（自定义源建议设置）"
   fi
-  run "mkdir -p '$INSTALL_DIR'"
+  run "mkdir -p $INSTALL_DIR_Q"
   run "tar -xzf '$tmpdir/src.tar.gz' -C '$tmpdir'"
   if [ "$DRY_RUN" != "1" ]; then
     local src
@@ -1008,8 +1049,10 @@ step app done "代码已就位: $INSTALL_DIR"
 # ============================================================
 step venv running "正在创建虚拟环境并安装依赖…"
 log "创建虚拟环境并安装 Python 依赖……"
-run "rm -rf '$INSTALL_DIR/venv'"
-run "'$PYTHON_BIN' -m venv '$INSTALL_DIR/venv'"
+printf -v VENV_DIR_Q '%q' "$INSTALL_DIR/venv"
+printf -v PYTHON_BIN_Q '%q' "$PYTHON_BIN"
+run "rm -rf $VENV_DIR_Q"
+run "$PYTHON_BIN_Q -m venv $VENV_DIR_Q"
 # Rocky/RHEL 的 ensurepip 可能被禁用（虚拟环境创建成功但缺 pip）→ 补齐或给出确切修复办法
 if [ "$DRY_RUN" != "1" ] && [ ! -x "$INSTALL_DIR/venv/bin/pip" ]; then
   warn "虚拟环境缺少 pip（Rocky/RHEL 的 ensurepip 可能未启用），尝试补齐……"
@@ -1023,9 +1066,12 @@ if [ "$DRY_RUN" != "1" ] && [ ! -x "$INSTALL_DIR/venv/bin/pip" ]; then
   ok "pip 已在虚拟环境中启用"
 fi
 PIP_INDEX="${PIP_INDEX_URL:-https://pypi.org/simple}"
-if ! prun 600 "'$INSTALL_DIR/venv/bin/pip' install --disable-pip-version-check --no-input -i '$PIP_INDEX' -r '$INSTALL_DIR/server/requirements.txt'"; then
+printf -v PIP_INDEX_Q '%q' "$PIP_INDEX"
+printf -v PIP_BIN_Q '%q' "$INSTALL_DIR/venv/bin/pip"
+printf -v REQUIREMENTS_Q '%q' "$INSTALL_DIR/server/requirements.txt"
+if ! prun 600 "$PIP_BIN_Q install --disable-pip-version-check --no-input -i $PIP_INDEX_Q -r $REQUIREMENTS_Q"; then
   warn "官方 PyPI 安装失败，回退清华镜像……"
-  prun 600 "'$INSTALL_DIR/venv/bin/pip' install --disable-pip-version-check --no-input -i https://pypi.tuna.tsinghua.edu.cn/simple -r '$INSTALL_DIR/server/requirements.txt'" || die "Python 依赖安装失败（可设置 PIP_INDEX_URL 指定镜像）"
+  prun 600 "$PIP_BIN_Q install --disable-pip-version-check --no-input -i https://pypi.tuna.tsinghua.edu.cn/simple -r $REQUIREMENTS_Q" || die "Python 依赖安装失败（可设置 PIP_INDEX_URL 指定镜像）"
 fi
 step venv done "依赖安装完成"
 
@@ -1034,9 +1080,10 @@ step venv done "依赖安装完成"
 # ============================================================
 step config running "正在写入站点配置与 Caddyfile…"
 if ! id myblog >/dev/null 2>&1; then run "useradd --system --no-create-home --shell /sbin/nologin myblog || useradd --system --no-create-home --shell /usr/sbin/nologin myblog"; fi
-run "mkdir -p '$INSTALL_DIR/data'"
-run "chown -R myblog:myblog '$INSTALL_DIR/data'"
-run "chmod 700 '$INSTALL_DIR/data'"
+printf -v DATA_DIR_Q '%q' "$INSTALL_DIR/data"
+run "mkdir -p $DATA_DIR_Q"
+run "chown -R myblog:myblog $DATA_DIR_Q"
+run "chmod 700 $DATA_DIR_Q"
 
 log "写入站点配置……"
 if [ "$DRY_RUN" != "1" ]; then

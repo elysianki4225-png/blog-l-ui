@@ -88,6 +88,9 @@ def _consume_challenge(conn, challenge: bytes, purpose: str, user_id: Optional[i
     ).fetchone()
     if row is not None:
         conn.execute("DELETE FROM passkey_challenges WHERE challenge = ?", (key,))
+        # Consume before credential validation; a validation exception rolls back the
+        # surrounding transaction, so this must commit or failed attempts restore it.
+        conn.commit()
     if row is None:
         raise PasskeyError("挑战已失效或已被使用，请重新操作")
     if row["purpose"] != purpose:
