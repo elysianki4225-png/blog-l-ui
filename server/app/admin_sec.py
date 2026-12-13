@@ -363,7 +363,8 @@ class AccountUpdatePayload(BaseModel):
 async def update_account(user_id: int, payload: AccountUpdatePayload, request: Request):
     actor = common.require_full_admin(request)
     with db.connect() as conn:
-        row = conn.execute("SELECT id, role FROM admin_users WHERE id = ?", (user_id,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT id, role, disabled FROM admin_users WHERE id = ?", (user_id,)).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="账号不存在")
         if actor["id"] == user_id and payload.disabled:
@@ -372,17 +373,20 @@ async def update_account(user_id: int, payload: AccountUpdatePayload, request: R
         if payload.role in common.ROLES:
             if user_id == actor["id"] and payload.role != "admin":
                 raise HTTPException(status_code=400, detail="不能把自己降级（避免把自己锁在门外）")
-            if row["role"] == "admin" and payload.role != "admin":
-                admins = conn.execute(
-                    "SELECT COUNT(*) AS c FROM admin_users WHERE role='admin' AND disabled=0"
-                ).fetchone()["c"]
-                if admins <= 1:
-                    raise HTTPException(status_code=400, detail="至少需要保留一个可用的管理员账号")
             updates.append("role = ?")
             params.append(payload.role)
         if payload.disabled is not None:
             updates.append("disabled = ?")
             params.append(1 if payload.disabled else 0)
+        resulting_role = payload.role if payload.role in common.ROLES else row["role"]
+        resulting_disabled = int(payload.disabled) if payload.disabled is not None else int(row["disabled"])
+        if (row["role"] == "admin" and not row["disabled"]
+                and (resulting_role != "admin" or resulting_disabled)):
+            active_admins = conn.execute(
+                "SELECT COUNT(*) FROM admin_users WHERE role = 'admin' AND disabled = 0"
+            ).fetchone()[0]
+            if active_admins <= 1:
+                raise HTTPException(status_code=400, detail="至少需要保留一个可用的管理员账号")
         password_changed = False
         if payload.password:
             updates.append("password_hash = ?")
@@ -412,10 +416,11 @@ async def delete_account(user_id: int, request: Request):
     if actor["id"] == user_id:
         raise HTTPException(status_code=400, detail="不能删除自己")
     with db.connect() as conn:
-        row = conn.execute("SELECT role FROM admin_users WHERE id = ?", (user_id,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT role, disabled FROM admin_users WHERE id = ?", (user_id,)).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="账号不存在")
-        if row["role"] == "admin":
+        if row["role"] == "admin" and not row["disabled"]:
             admins = conn.execute("SELECT COUNT(*) AS c FROM admin_users WHERE role='admin' AND disabled=0").fetchone()["c"]
             if admins <= 1:
                 raise HTTPException(status_code=400, detail="至少需要保留一个可用的管理员账号")
@@ -437,8 +442,9 @@ async def bulk_action_accounts(payload: BulkActionPayload, request: Request):
         raise HTTPException(status_code=400, detail="不支持的批量操作")
     results = []
     with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         for uid in dict.fromkeys(payload.ids):
-            row = conn.execute("SELECT id, username, role FROM admin_users WHERE id = ?", (uid,)).fetchone()
+            row = conn.execute("SELECT id, username, role, disabled FROM admin_users WHERE id = ?", (uid,)).fetchone()
             if row is None:
                 results.append({"id": uid, "ok": False, "detail": "不存在"})
                 continue
@@ -446,6 +452,14 @@ async def bulk_action_accounts(payload: BulkActionPayload, request: Request):
                 results.append({"id": uid, "username": row["username"], "ok": False, "detail": "不能对自己执行该操作"})
                 continue
             if action == "disable":
+                if row["role"] == "admin" and not row["disabled"]:
+                    active_admins = conn.execute(
+                        "SELECT COUNT(*) FROM admin_users WHERE role = 'admin' AND disabled = 0"
+                    ).fetchone()[0]
+                    if active_admins <= 1:
+                        results.append({"id": uid, "username": row["username"], "ok": False,
+                                        "detail": "至少保留一个可用管理员"})
+                        continue
                 conn.execute("UPDATE admin_users SET disabled = 1 WHERE id = ?", (uid,))
                 conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
                 results.append({"id": uid, "username": row["username"], "ok": True})
@@ -453,7 +467,7 @@ async def bulk_action_accounts(payload: BulkActionPayload, request: Request):
                 conn.execute("UPDATE admin_users SET disabled = 0 WHERE id = ?", (uid,))
                 results.append({"id": uid, "username": row["username"], "ok": True})
             elif action == "delete":
-                if row["role"] == "admin":
+                if row["role"] == "admin" and not row["disabled"]:
                     admins = conn.execute("SELECT COUNT(*) AS c FROM admin_users WHERE role='admin' AND disabled=0").fetchone()["c"]
                     if admins <= 1:
                         results.append({"id": uid, "username": row["username"], "ok": False, "detail": "至少保留一个管理员"})

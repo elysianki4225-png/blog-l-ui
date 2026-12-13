@@ -169,14 +169,28 @@ class TelegramClient:
 
     async def download_file(self, file_path: str) -> bytes:
         url = f"{API}/file/bot{self.token}/{file_path}"
+        limit = MAX_BOT_DOWNLOAD + 1024
         try:
+            chunks: list[bytes] = []
+            received = 0
             async with self._client(httpx.Timeout(60.0, connect=10.0)) as client:
-                resp = await client.get(url)
-            if resp.status_code != 200:
-                raise TelegramError(f"下载文件失败（HTTP {resp.status_code}）")
-            if len(resp.content) > MAX_BOT_DOWNLOAD + 1024:
-                raise TelegramError("文件超过 Telegram Bot API 20MB 下载上限")
-            return resp.content
+                async with client.stream("GET", url) as resp:
+                    if resp.status_code != 200:
+                        raise TelegramError(f"下载文件失败（HTTP {resp.status_code}）")
+                    try:
+                        announced = int(resp.headers.get("content-length") or 0)
+                    except (TypeError, ValueError):
+                        announced = 0
+                    if announced > limit:
+                        raise TelegramError("文件超过 Telegram Bot API 20MB 下载上限")
+                    async for chunk in resp.aiter_bytes(256 * 1024):
+                        received += len(chunk)
+                        # Do not use resp.content here: a malformed or chunked response
+                        # could otherwise consume arbitrary memory before the size check.
+                        if received > limit:
+                            raise TelegramError("文件超过 Telegram Bot API 20MB 下载上限")
+                        chunks.append(chunk)
+            return b"".join(chunks)
         except httpx.HTTPError as e:
             raise TelegramError(f"连接 Telegram 下载失败：{self._safe_error(e)}") from e
 

@@ -253,32 +253,46 @@ async def _migrate_one_local_to_tg(client, chat_id: str, row: dict) -> int:
         raise RuntimeError("Telegram 未绑定")
     if job.cancel_requested:
         raise _Cancelled()
+    sent_parts = []
+    message_id = None
     if size <= MAX_BOT_DOWNLOAD:
         content = src.read_bytes()
         fid, unique, _kind, message_id, actual_size = await upload_to_storage(
             client, chat_id, filename, content, mime
         )
-        with db.connect() as conn:
-            conn.execute(
-                "UPDATE media SET storage = 'telegram', tg_file_id = ?, tg_file_unique_id = ?, "
-                "tg_message_id = ?, local_path = NULL, size = ? WHERE id = ?",
-                (fid, unique, message_id, actual_size, row["id"]),
-            )
-            conn.commit()
     else:
         sent_parts = await parts_mod.send_parts(client, chat_id, filename, str(src), size)
         actual_size = sum(int(p["size"] or 0) for p in sent_parts)
+    try:
         with db.connect() as conn:
-            conn.execute(
-                "UPDATE media SET storage = 'telegram', tg_file_id = NULL, tg_file_unique_id = NULL, "
-                "tg_message_id = NULL, local_path = NULL, size = ? WHERE id = ?",
-                (actual_size, row["id"]),
-            )
-            conn.executemany(
-                "INSERT OR REPLACE INTO media_parts(media_id, seq, tg_file_id, tg_file_unique_id, size, message_id) VALUES (?, ?, ?, ?, ?, ?)",
-                [(row["id"], p["seq"], p["file_id"], p["unique_id"], p["size"], p.get("message_id")) for p in sent_parts],
-            )
+            if size <= MAX_BOT_DOWNLOAD:
+                conn.execute(
+                    "UPDATE media SET storage = 'telegram', tg_file_id = ?, tg_file_unique_id = ?, "
+                    "tg_message_id = ?, local_path = NULL, size = ? WHERE id = ?",
+                    (fid, unique, message_id, actual_size, row["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE media SET storage = 'telegram', tg_file_id = NULL, tg_file_unique_id = NULL, "
+                    "tg_message_id = NULL, local_path = NULL, size = ? WHERE id = ?",
+                    (actual_size, row["id"]),
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO media_parts(media_id, seq, tg_file_id, tg_file_unique_id, size, message_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    [(row["id"], p["seq"], p["file_id"], p["unique_id"], p["size"], p.get("message_id")) for p in sent_parts],
+                )
             conn.commit()
+    except BaseException:
+        # Keep the local source as the authoritative copy if the index transaction
+        # failed, and remove the already-uploaded target to avoid an orphan in Telegram.
+        ids = [message_id] + [part.get("message_id") for part in sent_parts]
+        for mid in ids:
+            try:
+                if mid is not None:
+                    await client.delete_message(chat_id, int(mid))
+            except Exception:
+                pass
+        raise
     # 提交成功后才删来源侧文件
     try:
         src.unlink(missing_ok=True)
@@ -345,19 +359,28 @@ async def _migrate_one_tg_to_local(client, chat_id: str, row: dict) -> int:
         except (TypeError, ValueError):
             return None
 
-    with db.connect() as conn:
-        part_rows = conn.execute("SELECT message_id FROM media_parts WHERE media_id = ?", (row["id"],)).fetchall()
-        message_ids = [mid for r in part_rows if (mid := _msg_id(r["message_id"]))]
-        own_msg_id = _msg_id(row.get("tg_message_id"))
-        if own_msg_id:
-            message_ids.append(own_msg_id)
-        conn.execute("DELETE FROM media_parts WHERE media_id = ?", (row["id"],))
-        conn.execute(
-            "UPDATE media SET storage = 'local', local_path = ?, size = ?, tg_file_id = NULL, "
-            "tg_file_unique_id = NULL, tg_message_id = NULL WHERE id = ?",
-            (str(final), written, row["id"]),
-        )
-        conn.commit()
+    try:
+        with db.connect() as conn:
+            part_rows = conn.execute("SELECT message_id FROM media_parts WHERE media_id = ?", (row["id"],)).fetchall()
+            message_ids = [mid for r in part_rows if (mid := _msg_id(r["message_id"]))]
+            own_msg_id = _msg_id(row.get("tg_message_id"))
+            if own_msg_id:
+                message_ids.append(own_msg_id)
+            conn.execute("DELETE FROM media_parts WHERE media_id = ?", (row["id"],))
+            conn.execute(
+                "UPDATE media SET storage = 'local', local_path = ?, size = ?, tg_file_id = NULL, "
+                "tg_file_unique_id = NULL, tg_message_id = NULL WHERE id = ?",
+                (str(final), written, row["id"]),
+            )
+            conn.commit()
+    except BaseException:
+        # The database still points at Telegram, so remove the unreferenced local copy;
+        # the source Telegram messages are deliberately untouched on failure.
+        try:
+            final.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     _drop_proxy_cache(row["id"])
     # 来源侧（TG）删除：尽力而为，失败不影响迁移结果，但如实汇报
     for message_id in message_ids:
