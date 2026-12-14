@@ -9,12 +9,21 @@ DB_PATH = DATA_DIR / "blog.db"
 _lock = threading.RLock()
 
 
-class _ClosingConnection(sqlite3.Connection):
-    """with db.connect() as conn: 结束时顺手把连接关掉。
+# 连接池：每条线程复用同一个连接，避免每条请求都开/关连接并重复执行 11 条 PRAGMA。
+# 单进程部署下，事件循环线程只会有 1 条常驻连接（所有同步 DB 调用都在这条线程上
+# 串行执行，不会并发使用同一条连接）；to_thread 落到的工作线程各自有自己的连接。
+# 这样首页请求的连接数从 ~6 降到 0（热身后），同时 SQLite 页缓存 / mmap 只占一份，
+# 不会随并发请求数线性膨胀。
+_local = threading.local()
 
-    sqlite3 自带的上下文管理器只提交/回滚、不关连接，短连接场景下页面缓存、
-    WAL 映射会一直占着内存——小内存 VPS 上跑一会儿 RSS 就能涨到几百 MB。
-    """
+
+class _PooledConnection(sqlite3.Connection):
+    """with db.connect() as conn: 结束时提交/回滚，但**不关闭**——连接回到线程本地池复用。"""
+
+    def __enter__(self):
+        if getattr(self, "_pooled", True):
+            _local.active_contexts = getattr(_local, "active_contexts", 0) + 1
+        return self
 
     def __exit__(self, exc_type, exc, tb):
         try:
@@ -23,12 +32,25 @@ class _ClosingConnection(sqlite3.Connection):
             else:
                 self.rollback()
         finally:
-            self.close()
+            if getattr(self, "_pooled", True):
+                _local.active_contexts = max(0, getattr(_local, "active_contexts", 1) - 1)
+            else:
+                self.close()
         return False
 
+    def close(self):
+        # 兼容少数显式 close 的导出路径：真正关闭时同步清掉线程池引用，
+        # 下次 connect() 会自动创建新连接，而不是返回已关闭连接。
+        try:
+            super().close()
+        finally:
+            if getattr(_local, "conn", None) is self:
+                del _local.conn
 
-def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=15, factory=_ClosingConnection)
+
+def _new_connection(pooled: bool = True) -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=15, factory=_PooledConnection)
+    conn._pooled = pooled
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
@@ -39,6 +61,19 @@ def connect() -> sqlite3.Connection:
     conn.execute("PRAGMA temp_store=MEMORY")
     conn.execute("PRAGMA mmap_size=33554432")
     conn.execute("PRAGMA wal_autocheckpoint=512")
+    return conn
+
+
+def connect() -> sqlite3.Connection:
+    """返回当前线程复用的 SQLite 连接；嵌套调用分配临时连接保持旧隔离语义。"""
+    # 旧版 connect() 每次都提供独立连接。外层连接处于 with 块时，内层
+    # conn = db.connect() 不能复用同一事务，否则内层 commit/rollback 会改写外层行为。
+    if getattr(_local, "active_contexts", 0):
+        return _new_connection(pooled=False)
+    conn = getattr(_local, "conn", None)
+    if conn is None:
+        conn = _new_connection()
+        _local.conn = conn
     return conn
 
 

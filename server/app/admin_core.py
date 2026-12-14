@@ -1296,6 +1296,8 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
         except Exception as e:
             conn.rollback()
             raise HTTPException(status_code=400, detail=f"导入失败，已回滚（快照：{snapshot}）：{e}") from e
+    if restored_keys:
+        common.invalidate_settings_cache()
     security.invalidate_blocklist()
     # 旧媒体 id 在新备份里可能对应另一张图 / 另一段视频；{id}_parts 缓存和缩略图
     # 都按 id 命名，不清理会继续把旧文件当新文件返回。这里只清缓存，不动 localmedia。
@@ -1704,6 +1706,7 @@ async def reset_settings(payload: ResetPayload, request: Request):
             f"DELETE FROM settings WHERE key IN ({','.join('?' * len(keys))})", keys
         )
         conn.commit()
+    common.invalidate_settings_cache()
     turnstile.invalidate_cache()
     site_guard.invalidate_cache()
     return {"ok": True, "scope": scope, "cleared": keys}
