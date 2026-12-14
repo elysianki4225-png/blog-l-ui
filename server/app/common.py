@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 import ipaddress
 import re
+import threading
+import time
 from typing import Optional
 
 from fastapi import HTTPException, Request
@@ -294,6 +296,28 @@ def set_setting(key: str, value: str) -> None:
     set_settings({key: value})
 
 
+# 设置读取缓存：后台多个中间件（Turnstile / SiteGuard / RiskGuard / 首页首屏）每条
+# 请求都会读一批 settings；缓存 5s 可把首页请求的设置连接数从约 3 降到 0（热身后）。
+# 写入走 set_settings，会立即失效，保证后台改设置即时生效。
+_SETTING_CACHE: "dict[tuple, tuple[dict, float]]" = {}
+_SETTING_CACHE_LOCK = threading.Lock()
+_SETTING_CACHE_VERSION = 0
+_SETTING_CACHE_TTL = 5.0
+
+
+def invalidate_settings_cache() -> None:
+    """设置由非 set_settings 的事务写入时显式调用，保证缓存即时失效。"""
+    global _SETTING_CACHE_VERSION
+    with _SETTING_CACHE_LOCK:
+        _SETTING_CACHE_VERSION += 1
+        _SETTING_CACHE.clear()
+
+
+def settings_cache_version() -> int:
+    with _SETTING_CACHE_LOCK:
+        return _SETTING_CACHE_VERSION
+
+
 def set_settings(values: dict[str, str]) -> None:
     """一次事务写入多项设置；广告配置这种「要么全生效、要么全不生效」的场景用。"""
     if not values:
@@ -306,6 +330,8 @@ def set_settings(values: dict[str, str]) -> None:
             [(key, str(value), now) for key, value in values.items()],
         )
         conn.commit()
+    # 写入后立即失效缓存，后台改设置不依赖 5s TTL；版本号也防止并发旧读回填缓存。
+    invalidate_settings_cache()
 
 
 def get_settings_dict(keys: list[str], conn=None) -> dict:
@@ -313,15 +339,33 @@ def get_settings_dict(keys: list[str], conn=None) -> dict:
     # 允许复用调用方连接，首页首屏可在同一连接中批量读取设置与站点资料。
     if not keys:
         return {}
-    if conn is None:
+    # 调用方已持有连接（同一事务内）时不做缓存，直接读，避免读到过期快照。
+    if conn is not None:
+        return _read_settings_dict(keys, conn)
+    now = time.time()
+    ck = tuple(sorted(keys))
+    with _SETTING_CACHE_LOCK:
+        cached = _SETTING_CACHE.get(ck)
+        version = _SETTING_CACHE_VERSION
+        if cached is not None and now - cached[1] < _SETTING_CACHE_TTL:
+            return dict(cached[0])
+    result = _read_settings_dict(keys, None)
+    with _SETTING_CACHE_LOCK:
+        if version == _SETTING_CACHE_VERSION:
+            _SETTING_CACHE[ck] = (result, now)
+    return dict(result)
+
+
+def _read_settings_dict(keys: list[str], conn=None) -> dict:
+    if conn is not None:
+        rows = conn.execute(
+            f"SELECT key, value FROM settings WHERE key IN ({','.join('?' * len(keys))})", keys
+        ).fetchall()
+    else:
         with db.connect() as owned:
             rows = owned.execute(
                 f"SELECT key, value FROM settings WHERE key IN ({','.join('?' * len(keys))})", keys
             ).fetchall()
-    else:
-        rows = conn.execute(
-            f"SELECT key, value FROM settings WHERE key IN ({','.join('?' * len(keys))})", keys
-        ).fetchall()
     found = {r["key"]: r["value"] for r in rows}
     return {k: found.get(k, "") for k in keys}
 

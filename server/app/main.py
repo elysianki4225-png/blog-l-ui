@@ -3,12 +3,14 @@
 """
 from typing import Optional
 import asyncio
+import collections
 import hashlib
 import html as _html
 import json
 import logging
 import mimetypes
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -352,6 +354,107 @@ class CacheControlMiddleware:
         await self.app(scope, receive, send_wrapper)
 
 
+# ---------- 访客日志异步批量落库 ----------
+# 每次博客页面浏览原本都在请求路径上同步写 visit_log + 日计数器 + geo 聚合，在 SQLite
+# 单写者锁下会把所有请求串行化（实测并发吞吐不升反降）。这里把写入缓冲到内存队列，
+# 由后台循环每 2 秒在线程池批量提交一次；队列超过阈值时也在线程池触发刷盘，
+# 保证即便后台循环没起来（例如未触发 lifespan 的测试）也不会在请求线程同步写库。
+_visit_queue: "collections.deque" = collections.deque()
+_visit_queue_lock = threading.Lock()
+_VISIT_FLUSH_THRESHOLD = 500
+
+
+def _enqueue_visit(rec: dict) -> None:
+    with _visit_queue_lock:
+        _visit_queue.append(rec)
+        over = len(_visit_queue) >= _VISIT_FLUSH_THRESHOLD
+        if over:
+            batch = list(_visit_queue)
+            _visit_queue.clear()
+        else:
+            batch = None
+    if over:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            # 无运行中的事件循环时只可能出现在同步运维/测试调用里，兜底保证数据落库。
+            _flush_visits(batch)
+        else:
+            _spawn_background(asyncio.to_thread(_flush_visits, batch))
+
+
+def _flush_visits(batch: "list | None" = None) -> None:
+    if batch is None:
+        with _visit_queue_lock:
+            batch = list(_visit_queue)
+            _visit_queue.clear()
+    if not batch:
+        return
+    try:
+        with db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany(
+                "INSERT INTO visit_log(ts, day, ip_raw, ip_mask, ip_tag, ua, path, score, malicious, reasons) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(r["now"], r["day"], r["ip"], r["ip_mask"], r["ip_tag"], r["ua"],
+                  r["path"], r["score"], r["malicious"], r["reasons"]) for r in batch],
+            )
+            per_day: dict[str, int] = {}
+            for r in batch:
+                if r["is_page_view"]:
+                    per_day[r["day"]] = per_day.get(r["day"], 0) + 1
+            for day, n in per_day.items():
+                db.bump_daily_counter(conn, day, n)
+            for r in batch:
+                try:
+                    geo.bump_for_logged_visit(conn, r["day"], r["ip"], bool(r["malicious"]))
+                except Exception:
+                    pass
+            conn.commit()
+    except Exception:
+        # 与原实现「单次写失败只影响该次日志，之后请求继续写」一致，同时把批次放回队首重试。
+        # 避免临时 SQLITE_BUSY / 磁盘抖动直接永久丢弃整批访问记录。
+        with _visit_queue_lock:
+            _visit_queue.extendleft(reversed(batch))
+        logging.getLogger("myblog").exception("批量写入访客日志失败；已保留队列等待重试")
+
+
+async def _visit_flush_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            break
+        await asyncio.to_thread(_flush_visits)
+
+
+def _process_auto_block(ip: str, now: str, malicious: int) -> None:
+    """自动封禁的配置读取、画像检查与 SQLite 写入均在线程池执行。"""
+    if common.get_setting("auto_block", "0") != "1":
+        return
+    verdict = security.assess_ip(ip)
+    # 可疑 IP 顺手补查机房 / 代理画像；本次判定先用已有缓存，
+    # 下一次判定就能把机房特征算进去。脚本探测 / 大量 4xx 不一定
+    # 达到单请求的 malicious 阈值，所以这里用聚合信号触发。
+    if (malicious or verdict.get("sensitive") or verdict.get("script")
+            or verdict.get("errors", 0) >= 3):
+        try:
+            geo.request_profile(ip)
+        except Exception:
+            pass
+    if verdict.get("block"):
+        cidr = security.normalize_ip_or_cidr(ip)
+        if cidr:
+            with db.connect() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO ip_blocks(cidr, reason, created_at, created_by) "
+                    "VALUES (?, ?, ?, 'auto')",
+                    (cidr, security.auto_block_reason(verdict), now),
+                )
+                conn.commit()
+            security.invalidate_blocklist()
+
+
 class VisitGuardMiddleware:
     """纯 ASGI 中间件：IP 封禁拦截 + 访客日志（仅博客域名），含恶意评分；留存时长由后台设置。
     不依赖 BaseHTTPMiddleware，内存占用低、无响应体缓冲。"""
@@ -421,45 +524,26 @@ class VisitGuardMiddleware:
         is_page_view = (method == "GET" and (path == "/" or path.startswith("/post/"))
                         and status_code == 200)
         try:
-            with db.connect() as conn:
-                conn.execute(
-                    "INSERT INTO visit_log(ts, day, ip_raw, ip_mask, ip_tag, ua, path, score, malicious, reasons) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (now, day, ip, ip_mask, tag, ua, path[:200], score, malicious, "; ".join(reasons)[:200]),
-                )
-                if is_page_view:
-                    db.bump_daily_counter(conn, day, 1)
-                try:
-                    geo.bump_for_logged_visit(conn, day, ip, bool(malicious))
-                except Exception:
-                    pass
-                conn.commit()
-            # 3) 智能自动封禁：按 IP 维度聚合最近 15 分钟的访问，而不是单请求评分。
-            #    进程内先数请求（便宜），达到最少请求数才查库；同一 IP 最多 5 秒判一次。
+            # 访客日志改为缓冲后由后台循环批量落库（见 _visit_flush_loop），
+            # 避免每次页面浏览都在请求路径上同步写 SQLite，把并发请求串行化在单写者锁上。
+            _enqueue_visit({
+                "now": now,
+                "day": day,
+                "ip": ip,
+                "ip_mask": ip_mask,
+                "ip_tag": tag,
+                "ua": ua,
+                "path": path[:200],
+                "score": score,
+                "malicious": malicious,
+                "reasons": "; ".join(reasons)[:200],
+                "is_page_view": is_page_view,
+            })
+                # 3) 智能自动封禁：按 IP 维度聚合最近 15 分钟的访问，而不是单请求评分。
+            #    进程内先数请求（便宜），达到最少请求数才触发一次线程池判定；同一 IP 最多 5 秒判一次。
             #    开关默认关闭；本机 / 内网永远不参与。
             if not is_self and security.auto_block_due(ip):
-                if common.get_setting("auto_block", "0") == "1":
-                    verdict = security.assess_ip(ip)
-                    # 可疑 IP 顺手补查机房 / 代理画像；本次判定先用已有缓存，
-                    # 下一次判定就能把机房特征算进去。脚本探测 / 大量 4xx 不一定
-                    # 达到单请求的 malicious 阈值，所以这里用聚合信号触发。
-                    if (malicious or verdict.get("sensitive") or verdict.get("script")
-                            or verdict.get("errors", 0) >= 3):
-                        try:
-                            geo.request_profile(ip)
-                        except Exception:
-                            pass
-                    if verdict.get("block"):
-                        cidr = security.normalize_ip_or_cidr(ip)
-                        if cidr:
-                            with db.connect() as conn:
-                                conn.execute(
-                                    "INSERT OR IGNORE INTO ip_blocks(cidr, reason, created_at, created_by) "
-                                    "VALUES (?, ?, ?, 'auto')",
-                                    (cidr, security.auto_block_reason(verdict), now),
-                                )
-                                conn.commit()
-                            security.invalidate_blocklist()
+                await asyncio.to_thread(_process_auto_block, ip, now, malicious)
         except Exception:
             pass  # 日志失败绝不影响博客可用性
 
@@ -973,12 +1057,18 @@ def create_app() -> FastAPI:
         _spawn_background(_geo_loop())
         _spawn_background(_archive_loop())
         _spawn_background(_config_loop())
+        _spawn_background(_visit_flush_loop())
         # 可选 Xray：上次开着的会接着跑（默认没装就不会做任何事）
         _spawn_background(asyncio.to_thread(xray.autostart))
 
     @app.on_event("shutdown")
     async def _shutdown() -> None:
         """退出时取消后台循环，避免测试 / 热重载时残留任务与连接。"""
+        # 先把缓冲的访客日志落库，再取消后台任务。
+        try:
+            await asyncio.to_thread(_flush_visits)
+        except Exception:
+            pass
         tasks = list(_BACKGROUND_TASKS)
         for task in tasks:
             task.cancel()
@@ -1146,6 +1236,9 @@ def serve_spa(full_path: str, request: Request):
 
 
 _blog_tpl = {"mtime": 0.0, "text": ""}
+_HOME_HTML_CACHE_TTL = 2.0
+_home_html_cache = {"expires": 0.0, "template_mtime": 0.0, "settings_version": -1, "page": ""}
+_home_html_cache_lock = threading.Lock()
 
 
 def _blog_template() -> str:
@@ -1190,6 +1283,15 @@ def render_blog_index() -> HTMLResponse:
     tpl = _blog_template()
     if not tpl:
         return HTMLResponse("<h1>前端资源缺失</h1>", status_code=500)
+    template_mtime = _blog_tpl["mtime"]
+    settings_version = common.settings_cache_version()
+    now_mono = time.monotonic()
+    with _home_html_cache_lock:
+        cached_page = _home_html_cache["page"]
+        if (cached_page and now_mono < _home_html_cache["expires"]
+                and template_mtime == _home_html_cache["template_mtime"]
+                and settings_version == _home_html_cache["settings_version"]):
+            return HTMLResponse(cached_page, headers={"Cache-Control": "no-cache"})
     home = public.get_home_boot_data()
     profile = home["author"]
     icp = home["icp"]
@@ -1278,6 +1380,12 @@ def render_blog_index() -> HTMLResponse:
             page,
             count=1,
         )
+    # 页面首帧注入数据带短 TTL：保留后台修改后的快速可见性，同时避免热点首页反复读库和渲染。
+    with _home_html_cache_lock:
+        _home_html_cache["page"] = page
+        _home_html_cache["expires"] = time.monotonic() + _HOME_HTML_CACHE_TTL
+        _home_html_cache["template_mtime"] = template_mtime
+        _home_html_cache["settings_version"] = settings_version
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
