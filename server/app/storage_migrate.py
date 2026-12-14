@@ -469,7 +469,8 @@ async def _export_entries():
     # 单独保留 posts.json / media-index.json 是为了兼容旧的迁移工具。
     from . import admin_core
     try:
-        backup_bytes = admin_core.build_backup_payload()
+        # 大站整库序列化放线程池：导出流不该把事件循环卡住
+        backup_bytes = await asyncio.to_thread(admin_core.build_backup_payload)
     except Exception as e:
         raise RuntimeError(f"生成整站备份失败，已中止导出：{e}") from e
     yield ("myblog-export/backup.json", len(backup_bytes), time.time(), _chunk_bytes(backup_bytes))

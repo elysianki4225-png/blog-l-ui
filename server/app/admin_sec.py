@@ -84,16 +84,25 @@ async def change_password(payload: ChangePasswordPayload, request: Request):
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="账号不存在")
-        if not security.verify_password(payload.old_password, row["password_hash"]):
-            raise HTTPException(status_code=400, detail="当前密码不正确")
+    # PBKDF2 很贵（校验旧密码 + 生成新哈希 ~0.4s）：放线程池跑，别在事件循环上
+    # 卡整个后台；也别拿着写事务算哈希。
+    ok = await asyncio.to_thread(security.verify_password, payload.old_password, row["password_hash"])
+    if not ok:
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+    new_hash = await asyncio.to_thread(security.hash_password, payload.new_password)
+    # 同名 cookie 可能有多条影子条目：全部当作「当前会话」保留
+    keep = {security.session_token_hash(t) for t in common.session_tokens(request)}
+    with db.connect() as conn:
         conn.execute(
             "UPDATE admin_users SET password_hash = ? WHERE id = ?",
-            (security.hash_password(payload.new_password), row["id"]),
+            (new_hash, row["id"]),
         )
         # 其他设备/浏览器的会话全部作废，当前会话保留
-        token = request.cookies.get(common.COOKIE_NAME, "")
-        th = security.session_token_hash(token) if token else ""
-        conn.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (row["id"], th))
+        marks = ",".join("?" for _ in keep) or "''"
+        conn.execute(
+            f"DELETE FROM sessions WHERE user_id = ? AND token_hash NOT IN ({marks})",
+            [row["id"], *sorted(keep)],
+        )
         conn.commit()
     return {"ok": True}
 
@@ -293,12 +302,16 @@ async def create_account(payload: AccountPayload, request: Request):
         raise HTTPException(status_code=400, detail="用户名需为 2-32 位字母、数字、-_. 或中文")
     role = payload.role if payload.role in common.ROLES else "editor"
     password = payload.password or _gen_password()
+    # PBKDF2 先在线程池里算好，再进写事务（检查 + 插入原子，同 setup）
+    pw_hash = await asyncio.to_thread(security.hash_password, password)
     with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM admin_users WHERE username = ?", (username,)).fetchone():
+            conn.rollback()
             raise HTTPException(status_code=409, detail="用户名已存在")
         conn.execute(
             "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, ?, 0, ?)",
-            (username, security.hash_password(password), role, security.iso_now()),
+            (username, pw_hash, role, security.iso_now()),
         )
         conn.commit()
     return {"ok": True, "username": username, "password": None if payload.password else password}
@@ -315,38 +328,51 @@ async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
     """批量建号：每行一个用户名，或 用户名:密码；缺省密码时自动生成随机密码。"""
     common.require_full_admin(request)
     role = payload.role if payload.role in common.ROLES else "editor"
-    created, skipped, invalid = [], [], []
+    # 先解析全部条目，再在线程池里批量算好 PBKDF2（每条 ~0.2s，几百行就是分钟级）：
+    # 既不能在事件循环上逐条算，也不能拿着写事务逐条算。
+    prepared: list = []  # (username, password, gen)
+    invalid: list = []
+    for raw in payload.text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if ":" in line:
+            username, password = line.split(":", 1)
+            username, password = username.strip(), password.strip()
+        elif "：" in line:
+            username, password = line.split("：", 1)
+            username, password = username.strip(), password.strip()
+        else:
+            username, password = line, (payload.default_password or "")
+        if not _valid_username(username):
+            invalid.append(line)
+            continue
+        # 批量建号也必须遵守和单个建号一样的密码长度限制：以前这里只校验
+        # 用户名，`用户名:x` 会绕过 MIN_PASSWORD_LEN 建出 1 位密码的账号。
+        if password and not (common.MIN_PASSWORD_LEN <= len(password) <= 256):
+            invalid.append(line)
+            continue
+        gen = None
+        if not password:
+            password = _gen_password()
+            gen = password
+        prepared.append((username, password, gen))
+
+    def _hash_all():
+        return [(u, security.hash_password(p), p, g) for u, p, g in prepared]
+
+    hashed = await asyncio.to_thread(_hash_all)
+    created, skipped = [], []
     with db.connect() as conn:
-        for raw in payload.text.splitlines():
-            line = raw.split("#", 1)[0].strip()
-            if not line:
-                continue
-            if ":" in line:
-                username, password = line.split(":", 1)
-                username, password = username.strip(), password.strip()
-            elif "：" in line:
-                username, password = line.split("：", 1)
-                username, password = username.strip(), password.strip()
-            else:
-                username, password = line, (payload.default_password or "")
-            if not _valid_username(username):
-                invalid.append(line)
-                continue
-            # 批量建号也必须遵守和单个建号一样的密码长度限制：以前这里只校验
-            # 用户名，`用户名:x` 会绕过 MIN_PASSWORD_LEN 建出 1 位密码的账号。
-            if password and not (common.MIN_PASSWORD_LEN <= len(password) <= 256):
-                invalid.append(line)
-                continue
+        # 检查 + 插入必须在一个写事务里：并发建号 / 重复导入不能绕过同名检查
+        conn.execute("BEGIN IMMEDIATE")
+        for username, pw_hash, password, gen in hashed:
             if conn.execute("SELECT 1 FROM admin_users WHERE username = ?", (username,)).fetchone():
                 skipped.append(username)
                 continue
-            gen = None
-            if not password:
-                password = _gen_password()
-                gen = password
             conn.execute(
                 "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, ?, 0, ?)",
-                (username, security.hash_password(password), role, security.iso_now()),
+                (username, pw_hash, role, security.iso_now()),
             )
             created.append({"username": username, "password": gen or password})
         conn.commit()
@@ -362,6 +388,8 @@ class AccountUpdatePayload(BaseModel):
 @router.put("/accounts/{user_id}")
 async def update_account(user_id: int, payload: AccountUpdatePayload, request: Request):
     actor = common.require_full_admin(request)
+    # PBKDF2 先在线程池里算好，别拿着 BEGIN IMMEDIATE 写锁做 ~0.2s 的哈希
+    pw_hash = await asyncio.to_thread(security.hash_password, payload.password) if payload.password else None
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT id, role, disabled FROM admin_users WHERE id = ?", (user_id,)).fetchone()
@@ -390,7 +418,7 @@ async def update_account(user_id: int, payload: AccountUpdatePayload, request: R
         password_changed = False
         if payload.password:
             updates.append("password_hash = ?")
-            params.append(security.hash_password(payload.password))
+            params.append(pw_hash)
             password_changed = True
         if updates:
             params.append(user_id)
@@ -399,12 +427,14 @@ async def update_account(user_id: int, payload: AccountUpdatePayload, request: R
                 conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             elif password_changed:
                 # 改密码必须让旧会话失效，否则拿到过 cookie 的人还能继续用；
-                # 管理员改自己的密码时保留当前这条会话，避免刚保存就被踢回登录页。
-                token = request.cookies.get(common.COOKIE_NAME, "")
-                keep = security.session_token_hash(token) if (token and user_id == actor["id"]) else ""
+                # 管理员改自己的密码时保留当前会话（含同名影子 cookie 对应的会话），
+                # 避免刚保存就被踢回登录页。
+                keep = ({security.session_token_hash(t) for t in common.session_tokens(request)}
+                        if user_id == actor["id"] else set())
+                marks = ",".join("?" for _ in keep) or "''"
                 conn.execute(
-                    "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
-                    (user_id, keep),
+                    f"DELETE FROM sessions WHERE user_id = ? AND token_hash NOT IN ({marks})",
+                    [user_id, *sorted(keep)],
                 )
             conn.commit()
     return {"ok": True}
@@ -488,8 +518,8 @@ async def bulk_action_accounts(payload: BulkActionPayload, request: Request):
                 conn.execute("DELETE FROM admin_users WHERE id = ?", (uid,))
                 results.append({"id": uid, "username": row["username"], "ok": True})
             elif action == "reset_password":
-                new_pw = _gen_password()
-                conn.execute("UPDATE admin_users SET password_hash = ? WHERE id = ?", (security.hash_password(new_pw), uid))
+                new_pw, new_hash = reset_pw[uid]
+                conn.execute("UPDATE admin_users SET password_hash = ? WHERE id = ?", (new_hash, uid))
                 conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
                 results.append({"id": uid, "username": row["username"], "ok": True, "password": new_pw})
         conn.commit()
