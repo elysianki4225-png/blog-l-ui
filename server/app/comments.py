@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -318,8 +319,10 @@ async def create_comment(
     # 内置敏感词库（后台两套独立开关）。放在最前面：不落库、不占配额、
     # 也不再走人机验证的出站请求。回复只回一条与原因无关的通用失败信息 ——
     # 博客留言区保持原样，不出现任何「敏感词」字样（产品要求）。
-    if sensitive_words.hit(
-        clean_name, clean_content, overseas=cfg["sw_overseas"], cn=cfg["sw_cn"]
+    # 大词库 + 长留言的匹配是纯 CPU 工作，丢进线程池避免卡住事件循环。
+    if await asyncio.to_thread(
+        sensitive_words.hit, clean_name, clean_content,
+        overseas=cfg["sw_overseas"], cn=cfg["sw_cn"],
     ):
         raise HTTPException(status_code=400, detail="留言发送失败，请稍后再试")
     real_files = [f for f in (images or []) if f is not None and (f.filename or "").strip()]
