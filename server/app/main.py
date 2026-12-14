@@ -906,13 +906,31 @@ class TurnstileMiddleware:
         is_api = self._under(path, self.GATED_PREFIXES)
         admin_host = _host_scope(headers.get("host", "")) == "admin"
         # 后台页面 / 后台接口，以及后台域名上的同源静态与媒体资源直接放行；
-        # HTML 页面仍需验证，公开数据 API 也不能因 Host 是管理域名就跳过验证。
+        # 独立管理域名的面板入口是该域名根路径（及其 SPA 子路由），不能只认 /admin。
+        # 公开数据 API 仍不豁免，避免通过管理域名读取绕过访客入口验证。
         admin_page = path == "/admin" or path.startswith("/admin/")
         admin_api = self._under(path, ("/api/admin",))
+        admin_frontend_page = admin_host and method in ("GET", "HEAD") and not (
+            self._under(path, ("/api", "/static", "/media")) or path in self.SKIP_HTML_EXACT
+        )
         admin_asset = admin_host and method in ("GET", "HEAD") and (
             self._under(path, ("/static", "/media")) or path in self.SKIP_HTML_EXACT
         )
-        if admin_page or admin_api or admin_asset:
+        # 登录端点属于 admin API，但配置了登录 Turnstile 且密钥缺失时必须在
+        # admin_api 通用放行前 fail-closed；原本放在下方的检查会被 admin_api 提前
+        # return 永远跳过。只对这个端点额外读取配置，不给普通后台 API 增加开销。
+        if path == "/api/admin/login":
+            try:
+                login_cfg = turnstile.config()
+            except Exception:
+                logging.getLogger("myblog").exception("读取登录 Turnstile 配置失败，暂按 fail-closed 处理")
+                await _send_json(send, 503, {"detail": "后台登录人机验证配置暂时不可用，请稍后重试"})
+                return
+            if login_cfg["login"] and not login_cfg["configured"]:
+                await _send_json(send, 503, {"detail": "后台登录人机验证已开启，但 Site Key / Secret Key 未配置，请先完成站点设置"})
+                return
+
+        if admin_page or admin_api or admin_frontend_page or admin_asset:
             await self.app(scope, receive, send)
             return
 
@@ -933,9 +951,6 @@ class TurnstileMiddleware:
             # 不能把「读不到配置」当成「没开启」：否则数据库抖动会短暂绕过入口验证。
             logging.getLogger("myblog").exception("读取 Turnstile 配置失败，暂按 fail-closed 处理")
             await _send_json(send, 503, {"detail": "人机验证配置暂时不可用，请稍后重试"})
-            return
-        if cfg["login"] and path == "/api/admin/login" and not cfg["configured"]:
-            await _send_json(send, 503, {"detail": "后台登录人机验证已开启，但 Site Key / Secret Key 未配置，请先完成站点设置"})
             return
         if not cfg["enabled"] or turnstile.has_blog_pass_cookie(headers.get("cookie", "")):
             await self.app(scope, receive, send)
