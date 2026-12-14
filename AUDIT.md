@@ -859,3 +859,50 @@ server/app/security.py
 server/app/site_guard.py
 server/static/admin/index.html
 ```
+
+## 十三、第三轮沙箱实测：管理域名绕过闸门修复（2026-12-14）
+
+本轮在既往结论（无可远程利用的认证绕过 / SQL 注入 / 路径穿越 / 存储型 XSS）之上，用隔离 venv + FastAPI TestClient / ASGI scope 直测做了 9 轮沙箱实测（认证、权限、CSRF、SQL 注入、路径穿越、XSS、上传、备份导入、限流、性能、安全头），累计 230+ 项检查，并跑 `bandit`、`pip-audit`、Python/JS/Shell 语法检查。静态扫描无新问题（`pip-audit` 无已知漏洞；bandit 告警逐项复核仍为既有判定，见 SECURITY_REVIEW 的 B501/B324/B608 结论）。新确认 2 个缺陷并已修复：
+
+### 13.1 F-1（中）：管理域名 / Host 头绕过封禁、维护模式与风控闸门
+
+**现象**：`VisitGuardMiddleware`（IP 封禁）、`SiteGuardMiddleware`（维护模式 + 防扒站）、`RiskGuardMiddleware`（扫描器 / 预览抓取）都以「请求 Host 判定为后台域名」为由整体放行全部路径。攻击者直接访问管理域名（或直连源站自设 `Host: admin.<域名>`）即可：
+
+- 被封 IP 继续读取 `/api/posts`、`/api/search`、`/api/tags`、`/api/stats`、`/api/site/meta`、`/api/comments`、`/api/albums` 等全部公开数据接口，还能 `POST /api/comments` 继续发留言（封禁形同虚设）；
+- 维护模式开启期间照常读取博客全部内容接口（维护页只是前台装饰）；
+- 扫描器 / 镜像工具（sqlmap、HTTrack 等）绕过 RiskGuard 与防扒站批量抓取。
+
+**根因**：三道闸门把「管理域名」当成整体豁免，而 `TurnstileMiddleware` 的类注释早已明确正确策略——「后台页面和 /api/admin 不拦；但后台域名上的公开数据接口仍受入口验证，避免用 Host 头或管理域名绕过验证直接读文章 / 标签 / 统计」。四套策略不一致，Turnstile 之外的三道闸门留了绕行通道。
+
+**修复**（`server/app/main.py`）：新增 `_public_data_api(path)`——`/api/` 下除 `/api/admin`、`/api/turnstile` 之外的公开数据接口在**任何域名**上都受各闸门约束；管理域名只豁免后台操作面（面板页面、`/static`、`/media`、后台与人机验证接口），与 Turnstile 的后台域名资产策略完全一致：
+
+- 封禁：被封 IP 在管理域名上公开数据接口 403，面板 / `/api/admin` / 静态 / 媒体保持可达（自救解封链路不变，含博客域名 `/admin` 307 跳转）；
+- 维护模式：管理域名公开数据接口返回 503；面板 / 静态 / 媒体可用（后台媒体库需要），熔断时管理员能进后台关掉；
+- 风控 / 防扒站：扫描器与镜像工具在管理域名上访问公开数据接口同样 403；面板页与静态 / 媒体不拦；搜索引擎放行策略不变。
+
+**已知取舍**：`/media/<id>` 在管理域名上对被封 IP 仍可读（后台媒体库依赖同源媒体资源；与 Turnstile 的后台域名 `/media` 豁免一致）。拿到媒体需先知道 ID（ID 来自已被拦截的公开接口），残余风险低，接受为运维可用性让步。
+
+### 13.2 F-2（低）：`_host_scope` 单域名前缀误判
+
+**现象**：`_host_scope()` 在未配置博客域名时用 `host.startswith("admin")` 判定后台，`adminx.example.com`、`administrator.example.com` 等任意主机名会被误判为后台域名，进而跳过三道闸门（F-1 修复前还会把后台面板页面暴露在任意主机名下）。配置了 `admin_host` 但未配置 `blog_host` 时同样误判。
+
+**修复**：配置了任一域名时一律精确匹配，不做前缀猜测；两个域名都未配置（开发 / 端口直连）时只把 `admin.` 子域当后台入口。攻击者再伪造 `Host: adminx.*` 会按博客侧正常受闸门约束。
+
+### 13.3 复核结清的既往疑问
+
+- **首页 boot JSON 含原始字符串**：`window.__SITE_BOOT__` 由 `json.dumps(...).replace("</", "<\\/")` 生成，`</script>` 无法逃逸（HTML 注释序列在 `</` 全量转义下也无法闭合脚本）；前端 `applySiteInfo` 全部经 `textContent` 消费，头像 URL 经 `_safe_avatar_url` + 显示图片 MIME 白名单校验。判定：非漏洞。
+- **`site_config.save` 后 `CONFIG` 不同步**：设计如此。`data/site_config.json` 是 desired state，root 助手应用成功后才写 `config.json`，进程按 mtime 热加载（每请求 + 3s 循环）。测试断言前提不成立，非漏洞。
+- **`admin_site.py` TLS `verify=False`**：`_check_through_caddy` 只连固定的 `127.0.0.1:<port>` 本机 Caddy（internal/origin 模式证书本就可能不被系统信任），`_pinned_healthcheck` 只连预解析固定的 IP 且只读状态行，目标不可由请求参数控制。维持 SECURITY_REVIEW 既有判定，非漏洞。
+- **`/static/../` 归一化后落 SPA 兜底返回 200**：请求路径在进入路由前被客户端/协议栈归一化成 `/app/main.py` 之类，落入 SPA 兜底返回首页 HTML；`_safe_join` 对真正的穿越请求（如 `%2e%2e`）返回 404，无源码泄露。信息级，不改。
+- **测试数据陷阱（记录以免误报）**：`203.0.113.x` 等 RFC 5737 文档地址被 Python `is_private` 归为内网，`is_self_ip` 直接跳过，用它测封禁永远不会命中；`python-httpx` 默认 UA 命中防扒站的 `httpx/` 抓取工具词，裸 TestClient/httpx 请求会被防扒站先拦。沙箱测试须用公网 IP + 显式浏览器 UA。
+
+### 13.4 回归验证
+
+新增回归套件（60 项，全部通过）：F-1/F-2 修复有效性（封禁 / 维护 / 风控 / 防扒站 × 博客 / 管理域名 × 公开接口 / 面板 / 静态 / 媒体矩阵，含被封 IP 自救解封链路、Turnstile 策略一致性）+ 核心功能冒烟（setup、登录、文章 CRUD、公开列表 / 详情 / 搜索、留言、仪表盘、CSRF 跨站 Origin 403、媒体、备份导出、Passkey、首页 SSR、管理域名面板渲染）。既往 7 套审计脚本全部重跑，差异仅两类：① 断言「绕过存在」的用例按预期翻转（修复生效）；② 既有测试数据 / 前提问题（13.3 所列）与修复前 A/B 完全一致，无新增回归。`compileall` / `node --check` / `bash -n` / `git diff --check` 通过。
+
+### 13.5 本轮修改文件
+
+```text
+AUDIT.md
+server/app/main.py
+```

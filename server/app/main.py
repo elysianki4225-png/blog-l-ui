@@ -41,9 +41,26 @@ def _host_scope(host: str) -> str:
         return "admin"
     if blog_host and host == blog_host:
         return "blog"
-    if host.startswith("admin") and not blog_host:
+    # 两个域名都没配置（开发 / 端口直连）时，只把 admin. 开头的子域当后台入口。
+    # 不能用 startswith("admin")：adminx.example.com、administrator.example.com
+    # 会被误判成后台域名，进而跳过博客侧的封禁 / 维护 / 风控闸门，还会把后台
+    # 面板页面暴露在任意主机名下。配置了任一域名时一律精确匹配，不做前缀猜测。
+    if not admin_host and not blog_host and host.startswith("admin."):
         return "admin"
     return "blog"
+
+
+def _public_data_api(path: str) -> bool:
+    """/api 下的公开数据接口（文章 / 搜索 / 标签 / 统计 / 留言 / 相册 / 友链等）。
+
+    这些接口在任何域名上都要受封禁 / 维护 / 风控 / Turnstile 约束——管理域名
+    只是后台操作面（面板页面、静态与媒体资源、/api/admin、/api/turnstile），
+    不能成为绕过博客侧闸门读内容、发留言的通道。TurnstileMiddleware 早已按
+    这个策略执行（见其类注释），本函数让封禁 / 维护 / 风控闸门与其保持一致。
+    """
+    return path.startswith("/api/") and not (
+        path.startswith("/api/admin") or path.startswith("/api/turnstile")
+    )
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -482,11 +499,15 @@ class VisitGuardMiddleware:
         scope_kind = _host_scope(host)
         ip = _client_ip(scope, headers)
 
-        # 1) IP 封禁（博客侧生效；admin 域名与 /api/admin 保持可达用于自救解封）
+        # 1) IP 封禁（博客侧生效；/api/admin 与 /admin 应急入口保持可达用于自救解封）。
         # 本机 / 内网地址直接放行：否则自检、Caddy 健康检查或误封会把自己锁在门外。
+        # 管理域名上的后台操作面（面板页面 / 静态 / 媒体）同样放行，误封自己的管理员
+        # 仍能登录解封；但公开数据接口在任何域名上都要拦——被封 IP 不能借管理域名
+        # 继续读文章、搜内容或发留言。
         is_self = security.is_self_ip(ip)
         admin_surface = any(path == p or path.startswith(p + "/") for p in self.ADMIN_PATHS)
-        if (not is_self and scope_kind != "admin" and not admin_surface
+        if (not is_self and not admin_surface
+                and (scope_kind != "admin" or _public_data_api(path))
                 and security.ip_is_blocked(ip, db.connect)):
             body = BLOCKED_PAGE.encode("utf-8")
             await send({
@@ -627,7 +648,8 @@ def _log_blocked(ip: str, headers: dict, path: str, reason: str) -> None:
 class SiteGuardMiddleware:
     """博客侧总闸：先看维护模式，再做防扒站（搜索引擎 / 互联网档案馆放行）。
 
-    管理域名、/admin、/api/admin 永远放行，保证熔断时管理员还能进后台关掉。
+    /admin、/api/admin 与管理域名上的后台操作面（面板 / 静态 / 媒体）永远放行，
+    保证熔断时管理员还能进后台关掉；公开数据接口在任何域名上都受闸门约束。
     """
 
     SKIP_PATHS = ("/healthz",)
@@ -653,12 +675,18 @@ class SiteGuardMiddleware:
         # 维护模式必须放行，否则开启人机验证后管理员会被锁在登录页外面。
         turnstile_api = path.startswith("/api/turnstile/")
         admin_surface = (
-            host_scope == "admin" or path == "/admin" or path.startswith("/admin/")
+            path == "/admin" or path.startswith("/admin/")
             or path.startswith("/api/admin") or turnstile_api
         )
         # 同机部署时后台也走 /static/shared，维护模式下要保证后台还能正常显示
         admin_asset = path.startswith("/static/admin/") or path.startswith("/static/shared/")
         if admin_surface or path in self.SKIP_PATHS:
+            await self.app(scope, receive, send)
+            return
+        # 管理域名是后台操作面：面板页面 / 静态 / 媒体资源不受维护模式与防扒站
+        # 影响，保证熔断时管理员还能进后台关掉。但公开数据接口必须继续受闸门
+        # 约束，不能借管理域名读走博客内容（与 Turnstile 的后台域名策略一致）。
+        if host_scope == "admin" and not _public_data_api(path):
             await self.app(scope, receive, send)
             return
 
@@ -750,8 +778,12 @@ class RiskGuardMiddleware:
             except Exception:
                 continue
         if (path.startswith(self.SKIP_PREFIXES)
-                or path == "/admin" or path.startswith("/admin/")
-                or _host_scope(headers.get("host", "")) == "admin"):
+                or path == "/admin" or path.startswith("/admin/")):
+            await self.app(scope, receive, send)
+            return
+        # 管理域名上的后台操作面（面板页面 / 静态 / 媒体）不拦；公开数据接口
+        # 照常受扫描器 / 预览抓取拦截，不能借管理域名绕过（与 Turnstile 策略一致）。
+        if _host_scope(headers.get("host", "")) == "admin" and not _public_data_api(path):
             await self.app(scope, receive, send)
             return
 
