@@ -575,6 +575,14 @@
             <div class="lbl"><b>Cloudflare Turnstile 验证</b><span id="commentsTurnstileHint">需要先在「安全与登录」配置全局 Turnstile</span></div>
             <label class="switch"><input type="checkbox" id="commentsTurnstile"><span class="switch-track"></span><span class="switch-thumb"></span></label>
           </div>
+          <div class="setting-row">
+            <div class="lbl"><b>海外法规敏感词库</b><span>内置词库（恐怖主义 / 儿童剥削 / 仇恨欺诈等海外法律风险词），命中即拒绝该条留言；访客只会看到一条通用失败提示，看不到具体原因，两套词库可同时开启</span></div>
+            <label class="switch"><input type="checkbox" id="commentsSwOverseas"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+          </div>
+          <div class="setting-row">
+            <div class="lbl"><b>中国大陆敏感词库</b><span>内置词库（政治敏感 / 暴恐色情 / 赌博毒品等中国大陆合规词），命中即拒绝该条留言；访客只会看到一条通用失败提示，看不到具体原因，两套词库可同时开启</span></div>
+            <label class="switch"><input type="checkbox" id="commentsSwCn"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+          </div>
           <div class="comment-rate-fields">
             <div class="field">
               <label for="commentsRateLimit">频率限制：每个 IP 允许的留言条数</label>

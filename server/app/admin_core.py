@@ -421,6 +421,9 @@ class SettingsPayload(BaseModel):
     comments_turnstile: Optional[bool] = None
     comments_rate_limit: Optional[int] = None
     comments_rate_window_minutes: Optional[int] = None
+    # 两套内置留言敏感词库（海外法规 / 中国大陆），独立开关。
+    comments_sw_overseas: Optional[bool] = None
+    comments_sw_cn: Optional[bool] = None
     # ---- 备案信息（中国大陆部署时显示在页脚） ----
     icp_enabled: Optional[bool] = None
     icp_number: Optional[str] = None
@@ -490,6 +493,7 @@ async def get_settings(request: Request):
         "tg_bot_token", "tg_chat_id", "auto_backup", "proxy_cache_mb", "auto_block",
         "ip_mask_enabled", "site_title", "setup_done", "media_storage",
         "comments_enabled", "comments_turnstile", "comments_rate_limit", "comments_rate_window_minutes",
+        "comments_sw_overseas", "comments_sw_cn",
         "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
         "author_frame", "author_frame_css",
         "about_bio", "about_email", "about_website", "about_social",
@@ -550,6 +554,8 @@ async def get_settings(request: Request):
         "comments_turnstile": (s["comments_turnstile"] or "0") == "1",
         "comments_rate_limit": max(0, min(100, _safe_int(s["comments_rate_limit"] or 5, 5))),
         "comments_rate_window_minutes": max(1, min(1440, _safe_int(s["comments_rate_window_minutes"] or 10, 10))),
+        "comments_sw_overseas": (s["comments_sw_overseas"] or "0") == "1",
+        "comments_sw_cn": (s["comments_sw_cn"] or "0") == "1",
         "icp_enabled": s["icp_enabled"] == "1",
         "icp_number": s["icp_number"] or "",
         "announcement_enabled": s["announcement_enabled"] == "1",
@@ -708,7 +714,12 @@ async def put_settings(payload: SettingsPayload, request: Request):
             raise HTTPException(status_code=400, detail="media_storage 必须是 auto / telegram / local")
         updates["media_storage"] = pref
     # ---- 侧边栏留言板 ----
-    for field, key in (("comments_enabled", "comments_enabled"), ("comments_turnstile", "comments_turnstile")):
+    for field, key in (
+        ("comments_enabled", "comments_enabled"),
+        ("comments_turnstile", "comments_turnstile"),
+        ("comments_sw_overseas", "comments_sw_overseas"),
+        ("comments_sw_cn", "comments_sw_cn"),
+    ):
         value = getattr(payload, field)
         if value is not None:
             updates[key] = "1" if value else "0"
@@ -896,6 +907,8 @@ def build_backup_payload() -> bytes:
         # 这些键没有任何密钥，漏掉会让整站备份恢复后留言配置静默回默认值。
         "comments_enabled", "comments_turnstile",
         "comments_rate_limit", "comments_rate_window_minutes",
+        # 两套敏感词库开关同样随整站备份走；默认关，空值恢复成 0 即可。
+        "comments_sw_overseas", "comments_sw_cn",
         "antiscrape_enabled", "archive_enabled", "archive_interval_hours",
         "log_retention_hours", "maintenance_enabled", "maintenance_message",
         # 备案号和跨域属于站点行为；整站备份漏掉它们的话，换机恢复后页脚
@@ -1341,6 +1354,7 @@ SETTINGS_EXPORT_KEYS = [
     "log_retention_hours", "maintenance_enabled", "maintenance_message",
     "comments_enabled", "comments_turnstile",
     "comments_rate_limit", "comments_rate_window_minutes",
+    "comments_sw_overseas", "comments_sw_cn",
     "cors_enabled", "cors_mode", "cors_origins",
     "xray_download_url", "xray_autostart",
 ]
@@ -1350,6 +1364,7 @@ _SETTINGS_SWITCHES = {
     "xray_autostart", "icp_enabled", "ads_enabled", "adblock_block", "cors_enabled",
     "antiscrape_enabled", "archive_enabled", "maintenance_enabled", "announcement_enabled",
     "comments_enabled", "comments_turnstile",
+    "comments_sw_overseas", "comments_sw_cn",
 }
 
 
