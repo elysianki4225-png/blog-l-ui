@@ -8,6 +8,8 @@
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, HTTPException, Request, Response
 
+import asyncio
+
 from . import common, db, passkeys, security
 from .shared_limits import SharedWindow
 from .passkeys import PasskeyError
@@ -110,14 +112,20 @@ async def password_finish(payload: PasswordFinishPayload, request: Request):
         passkeys.authentication_finish(request, payload.credential, "password", user_id=user["id"])
     except PasskeyError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    # PBKDF2 很贵：放线程池算，别在事件循环上卡整个后台
+    new_hash = await asyncio.to_thread(security.hash_password, payload.new_password)
+    # 同名 cookie 可能有多条影子条目：全部当作「当前会话」保留
+    keep = {security.session_token_hash(t) for t in common.session_tokens(request)}
     with db.connect() as conn:
         conn.execute(
             "UPDATE admin_users SET password_hash = ? WHERE id = ?",
-            (security.hash_password(payload.new_password), user["id"]),
+            (new_hash, user["id"]),
         )
         # 作废其他设备的会话，当前会话保留（与“修改我的密码”一致）
-        token = request.cookies.get(COOKIE_NAME, "")
-        th = security.session_token_hash(token) if token else ""
-        conn.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user["id"], th))
+        marks = ",".join("?" for _ in keep) or "''"
+        conn.execute(
+            f"DELETE FROM sessions WHERE user_id = ? AND token_hash NOT IN ({marks})",
+            [user["id"], *sorted(keep)],
+        )
         conn.commit()
     return {"ok": True}

@@ -1601,7 +1601,8 @@ async def import_settings(request: Request, confirm: int = 0, file: UploadFile =
 @router.get("/backup/download")
 async def backup_download(request: Request):
     common.require_cap(request, "backup")
-    payload = build_backup_payload()
+    # 大站的备份 JSON 可能有几十 MB：序列化放线程池，别在事件循环上卡全站
+    payload = await asyncio.to_thread(build_backup_payload)
     filename = f"myblog-backup-{security.today_str()}.json"
     return Response(
         content=payload,
@@ -1616,7 +1617,8 @@ async def backup_to_telegram(request: Request):
     s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
     if not (s["tg_bot_token"] and s["tg_chat_id"]):
         raise HTTPException(status_code=400, detail="请先在设置中绑定 Telegram Bot 与存储会话")
-    payload = build_backup_payload()
+    # 同上：大站备份序列化放线程池
+    payload = await asyncio.to_thread(build_backup_payload)
     filename = f"myblog-backup-{security.today_str()}.json"
     client = TelegramClient(s["tg_bot_token"])
     try:
@@ -1643,7 +1645,8 @@ async def import_backup(request: Request, confirm: int = 0, file: UploadFile = F
         raise HTTPException(status_code=400, detail="文件是空的，换一个再试")
     if len(raw) > MAX_BACKUP_IMPORT_BYTES:
         raise HTTPException(status_code=400, detail=f"备份文件太大（上限 {MAX_BACKUP_IMPORT_MB}MB）")
-    return restore_from_bundle(raw, allow_post_js=common.has_cap(user, "accounts"))
+    # 解析 + 快照 + 整库替换放线程池：64MB 恢复可能要跑几十秒，不能卡住事件循环
+    return await asyncio.to_thread(restore_from_bundle, raw, common.has_cap(user, "accounts"))
 
 
 @router.post("/import/tg")
@@ -1673,7 +1676,8 @@ async def import_from_telegram(request: Request, confirm: int = 0):
         raise HTTPException(status_code=502, detail="Telegram 返回的文件信息不完整")
     if len(raw) > MAX_BACKUP_IMPORT_BYTES:
         raise HTTPException(status_code=400, detail=f"Telegram 上的备份文件超过 {MAX_BACKUP_IMPORT_MB}MB，无法导入")
-    return restore_from_bundle(raw, allow_post_js=common.has_cap(user, "accounts"))
+    # 同上：解析 + 恢复放线程池
+    return await asyncio.to_thread(restore_from_bundle, raw, common.has_cap(user, "accounts"))
 
 
 # ---------- 恢复默认设置 ----------

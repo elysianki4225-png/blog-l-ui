@@ -1,5 +1,6 @@
 """管理后台 API（二）：文章 CRUD（FTS 秒搜索）、媒体上传（Telegram 落盘）"""
 from typing import List, Optional
+import asyncio
 import logging
 import re
 import secrets
@@ -202,7 +203,8 @@ async def _maybe_auto_backup(request: Request, title: str) -> Optional[str]:
             if not claimed:
                 return None
             from .admin_core import build_backup_payload
-            payload = build_backup_payload()
+            # 大站整库序列化放线程池，别在事件循环上卡发布请求
+            payload = await asyncio.to_thread(build_backup_payload)
             client = TelegramClient(s["tg_bot_token"])
             fname = f"auto-backup-{security.today_str()}.json"
             await client.send_document_bytes(s["tg_chat_id"], fname, payload, "application/json",

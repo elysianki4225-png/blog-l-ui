@@ -906,3 +906,53 @@ server/static/admin/index.html
 AUDIT.md
 server/app/main.py
 ```
+
+## 十四、全仓复查：事件循环阻塞与建号竞态专项（2026-12-14）
+
+本轮在既往 13 轮结论（无可远程利用的认证绕过 / SQL 注入 / 路径穿越 / 存储型 XSS）之上做全仓复查，工具面：`compileall` / `node --check`（全部 JS）/ `bash -n`（全部脚本）全绿；`ruff --select F82,B` 无未定义名（F82=0），B 系告警均为 B904/B008 风格项；`bandit` 95 条与既往判定一致（B501/B324/B608/B603 维持 SECURITY_REVIEW 结论）；`pip-audit` 无已知漏洞。手工复查覆盖 `thumbs`（解码炸弹 64MB/60Mpx 双上限+并发信号量）、`media_store`（流式落盘+大小闸+MIME 归一）、`telegram`（token/代理密码打码）、`frontend_export`、`admin_cf`、`geo`（urlopen 仅固定 ipapi.co 主机、线程池内）、`xray`（subprocess 参数数组、sleep 均在 `_xray_call`/to_thread 内）、前端 `innerHTML` 注入点（blog.js/admin.js 全部 `esc()` 或纯数字）、ReDoS 嵌套量词（0 处）、重定向目标（favicon=白名单设置值、`/admin` 跳转=固定 admin_base 拼接，无开放重定向）。新确认缺陷 5 项，全部修复：
+
+### 14.1 G-1（中）：批量重置密码仍持写锁逐个 PBKDF2（PR#100 修复回归）
+
+PR#100 为 `bulk_action_accounts` 加了「事务外批量预计算哈希」，但因同一文件的并行编辑竞态，循环体的替换丢失：预计算成了死代码（`reset_pw` 建好没人用），循环里仍是 `security.hash_password(new_pw)` 逐个计算——最多 1000 账号 ≈ 200 秒 `BEGIN IMMEDIATE` 写锁 + 事件循环假死的原始缺陷仍在。本轮补上循环体替换（`new_pw, new_hash = reset_pw[uid]`），并实测 20 账号批量重置 1.4s、事件循环不再阻塞。
+
+### 14.2 G-2（中）：PBKDF2 全面移出事件循环
+
+登录 / setup / 批量重置之外，还有 5 处 PBKDF2（每处 ~0.2s/次）在 async handler 里同步执行，撞库脚本或大站批量操作会把整个后台冻住：
+
+| 位置 | 原状 | 修复 |
+| --- | --- | --- |
+| `admin_sec.change_password` | 校验旧密码 + 生成新哈希 ~0.4s 全在事件循环 | 两次 `asyncio.to_thread`；校验失败不白算新哈希 |
+| `admin_sec.create_account` | 建号哈希在事件循环 | 哈希先算好再进写事务 |
+| `admin_sec.create_accounts_bulk` | **逐行**哈希（100KB 文本 ≈ 数百行 = 分钟级冻结） | 解析→线程池批量哈希→写事务只做检查+插入 |
+| `admin_sec.update_account` | 哈希在 `BEGIN IMMEDIATE` 写锁内 | 哈希先于事务 |
+| `admin_passkeys.password_finish` | 重置密码哈希在事件循环 | `asyncio.to_thread` |
+
+同批修复：`build_backup_payload()`（整库 JSON 序列化，大站几十 MB）与 `restore_from_bundle()`（64MB 解析 + 快照 + 整库替换）从 4 个调用点（备份下载 / 发 TG / 自动备份 / 迁移导出流 / 两个导入接口）全部移入线程池——原先导入一份 64MB 备份会把全站冻结数十秒。
+
+### 14.3 G-3（低）：同名建号竞态
+
+`create_account` / `create_accounts_bulk` 的「查重 + 插入」原先没有事务包裹：并发建同名账号时两个请求都可能通过查重，其一以 IntegrityError 500 收场（或绕过查重）。现按 setup（P1-1）的同款方案加 `BEGIN IMMEDIATE`，检查+插入原子。并发实测 6 线程建同名账号：1×200 + 5×409。
+
+### 14.4 G-4（低）：改密 / 重置密码的会话保留漏影子 cookie
+
+`change_password` / `update_account` / `password_finish` 的「保留当前会话」只认单个 cookie 值：浏览器带同名影子 cookie 时会把「当前会话」误删（表现：改完密码立刻被踢回登录页）。统一改为 `common.session_tokens()` 全量保留。
+
+### 14.5 结清的上轮待办与误报
+
+- 上轮记录的「媒体 MD5 标签 `check_file()` 每 5 秒全量重算」：**代码中不存在**（记忆误报，全仓检索无 `check_file`/MD5 去重逻辑），撤销该待办。
+- 其余低优先待办维持 SECURITY_REVIEW 5.3/5.4 既有取舍（`post_js` 沙箱、媒体签名 URL、相册全表 COUNT、change-password 单次哈希——最后一项本轮已修）。
+
+### 14.6 回归验证
+
+4 套沙箱回归全绿：`test_regress.py` 64 项（PR#100 基线重建）、`test_login_fixes.py` 22 项（DNS 不阻塞 / 影子 cookie / 第二次登录）、`test_r14_fixes.py` 33 项（本轮修复验证 + 15 组边界模糊无 5xx）、`test_r14_race.py` 9 项（并发 setup / 并发同名建号 / 并发改密登录）。`compileall` / `node --check` / `bash -n` 通过。
+
+### 14.7 本轮修改文件
+
+```text
+AUDIT.md
+server/app/admin_core.py
+server/app/admin_passkeys.py
+server/app/admin_posts.py
+server/app/admin_sec.py
+server/app/storage_migrate.py
+```
