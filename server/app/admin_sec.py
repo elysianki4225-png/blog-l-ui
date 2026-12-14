@@ -441,6 +441,19 @@ async def bulk_action_accounts(payload: BulkActionPayload, request: Request):
     if action not in ("disable", "enable", "delete", "reset_password"):
         raise HTTPException(status_code=400, detail="不支持的批量操作")
     results = []
+    # reset_password 的 PBKDF2 很贵（每账号 ~0.2s）：先在事务外、在线程池里批量
+    # 算好哈希，别拿着 BEGIN IMMEDIATE 写锁逐个算——1000 个账号 ≈ 200 秒写锁
+    # 外加事件循环假死，整个后台「没反应」。
+    reset_pw: dict[int, tuple[str, str]] = {}
+    if action == "reset_password":
+        def _hash_all() -> dict[int, tuple[str, str]]:
+            out: dict[int, tuple[str, str]] = {}
+            for uid in dict.fromkeys(payload.ids):
+                pw = _gen_password()
+                out[uid] = (pw, security.hash_password(pw))
+            return out
+
+        reset_pw = await asyncio.to_thread(_hash_all)
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         for uid in dict.fromkeys(payload.ids):

@@ -1,5 +1,6 @@
 """管理后台 API（一）：状态/首次设置/登录/仪表盘/站点与 Telegram 设置/备份到 Telegram"""
 from typing import Optional
+import asyncio
 import json
 import os
 import re
@@ -148,6 +149,9 @@ async def setup(payload: SetupPayload, request: Request, response: Response):
     username = payload.username.strip()
     if not _username_re.match(username):
         raise HTTPException(status_code=400, detail="用户名需为 2-32 位字母、数字、-_. 或中文")
+    # PBKDF2（21 万轮）是纯 CPU 操作：放线程池跑，别在事件循环上卡整个进程；
+    # 也算在写事务之外——拿着 BEGIN IMMEDIATE 的写锁去等哈希会让其它写入全部排队。
+    pw_hash = await asyncio.to_thread(security.hash_password, payload.password)
     with db.connect() as conn:
         # 必须在同一个写事务里「重查 + 插入 + 写 setup_done」，否则两个并发
         # setup 会同时看到空表并各插入一个管理员（SQLite 只串行写，不串行
@@ -160,7 +164,6 @@ async def setup(payload: SetupPayload, request: Request, response: Response):
         if done is not None or existing is not None:
             conn.rollback()
             raise HTTPException(status_code=409, detail="已存在管理员账号")
-        pw_hash = security.hash_password(payload.password)
         cur = conn.execute(
             "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, 'admin', 0, ?)",
             (username, pw_hash, security.iso_now()),
@@ -213,8 +216,9 @@ async def login(payload: LoginPayload, request: Request, response: Response):
         ).fetchone()
         # 用户名不存在时也跑一次同等成本的 PBKDF2，避免用响应时间判断
         # 哪个管理员账号存在（原先 `row is None or ...` 会直接短路）。
+        # 同样放线程池：撞库脚本批量打登录接口时不能把事件循环卡死。
         stored_hash = row["password_hash"] if row is not None else security.dummy_password_hash()
-        password_ok = security.verify_password(payload.password, stored_hash)
+        password_ok = await asyncio.to_thread(security.verify_password, payload.password, stored_hash)
         if row is None or not password_ok:
             _record_fail(ip)
             _audit_login(username, ip, ua, False, "用户名或密码错误")
@@ -252,10 +256,18 @@ def _cookie_secure(request: Request) -> bool:
 
 def _set_session_cookie(response: Response, token: str, request: Request,
                         remember: bool = False) -> None:
+    secure = _cookie_secure(request)
+    # 先清掉「另一形态」的旧 cookie：浏览器把同名 Secure / 非 Secure cookie
+    # 当成两个条目（cookie shadowing），只覆盖当前形态会留下一个失效的旧会话
+    # cookie 抢在前面，表现为「登录成功又立刻弹回登录页」。删除在前、写入在后，
+    # 浏览器按顺序处理，最终留下的就是本次的新会话。
+    response.delete_cookie(
+        common.COOKIE_NAME, path="/", secure=not secure, httponly=True, samesite="lax",
+    )
     kwargs = dict(
         httponly=True,
         samesite="lax",
-        secure=_cookie_secure(request),
+        secure=secure,
         path="/",
     )
     if remember:
@@ -267,18 +279,24 @@ def _set_session_cookie(response: Response, token: str, request: Request,
 
 @router.post("/logout")
 async def logout(request: Request, response: Response):
-    token = request.cookies.get(common.COOKIE_NAME, "")
-    if token:
+    # 同名 cookie 可能有多条影子条目，逐个把对应的会话都清掉
+    tokens = common.session_tokens(request)
+    if tokens:
         with db.connect() as conn:
-            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (security.session_token_hash(token),))
+            for token in tokens:
+                conn.execute("DELETE FROM sessions WHERE token_hash = ?", (security.session_token_hash(token),))
             conn.commit()
-    response.delete_cookie(
-        common.COOKIE_NAME,
-        path="/",
-        secure=_cookie_secure(request),
-        httponly=True,
-        samesite="lax",
-    )
+    # 两种形态都删一遍：浏览器可能同时存着同名的 Secure / 非 Secure 条目
+    # （cookie shadowing），只删一种会留下失效旧 cookie 抢在前面，
+    # 下次登录后所有请求都按旧 token 判 401。
+    for secure in (False, True):
+        response.delete_cookie(
+            common.COOKIE_NAME,
+            path="/",
+            secure=secure,
+            httponly=True,
+            samesite="lax",
+        )
     return {"ok": True}
 
 

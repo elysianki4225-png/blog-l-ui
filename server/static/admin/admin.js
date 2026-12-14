@@ -353,6 +353,9 @@ function resetTransientUI() {
   if (dbox) dbox.innerHTML = '';
   const picker = $('#coverPicker');
   if (picker) picker.hidden = true;
+  // 相册选择器是全屏遮罩（.picker-scrim，z-index 300），漏清会把登录页整个盖住：
+  // 会话过期时它里面的媒体请求 401 → 回到登录页，但遮罩还活着 → 「第二次登录没反应」。
+  closeAlbumPicker();
   const migrate = $('#migrateScrim');
   if (migrate) migrate.hidden = true;
   const upload = $('#uploadProgress');
@@ -886,6 +889,10 @@ $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const errEl = $('#loginError');
   errEl.textContent = '';
+  // 提交期间按钮立刻进入忙碌态：一是给「点了没反应」一个可见反馈，
+  // 二是挡住连点 / 回车连发造成的重复登录（会一次创建多个会话）。
+  const btn = $('#loginForm button[type="submit"]');
+  const done = setButtonBusy(btn, '登录中…');
   try {
     const payload = {
       username: $('#loginUser').value.trim(),
@@ -906,6 +913,8 @@ $('#loginForm').addEventListener('submit', async (e) => {
       loginTsToken = '';
       showLoginTurnstile();
     }
+  } finally {
+    done();
   }
 });
 $('#logoutBtn').addEventListener('click', async () => {
