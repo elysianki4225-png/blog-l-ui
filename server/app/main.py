@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from starlette.datastructures import Headers, MutableHeaders
 from urllib.parse import urlparse
 
-from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, comments, common, community, cors, db, geo, media_store, public, security, site_config, site_guard, turnstile, xray
+from . import admin_cf, admin_core, admin_health, admin_net, admin_passkeys, admin_posts, admin_sec, admin_site, admin_storage, archive_sync, cloudflare, comments, common, community, cors, db, geo, media_store, public, request_limits, security, site_config, site_guard, turnstile, xray
 from .config import CONFIG, DEV_MODE, refresh as refresh_config
 from .image_types import is_display_image_mime
 from .limits import ExpiringSet
@@ -1031,6 +1031,8 @@ def create_app() -> FastAPI:
     app.add_middleware(RiskGuardMiddleware)
     app.add_middleware(SiteGuardMiddleware)
     app.add_middleware(CorsMiddleware)
+    # 必须放在中间件栈最外层：在 FastAPI 解析 File/UploadFile 之前限制请求流。
+    app.add_middleware(request_limits.RequestBodyLimitMiddleware)
 
     app.include_router(public.router)
     app.include_router(community.router)
