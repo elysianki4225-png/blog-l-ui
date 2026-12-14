@@ -329,6 +329,8 @@ function showPasswordsDialog(title, entries) {
 /* ---------- 视图切换 ---------- */
 const views = { loading: $('#viewLoading'), setup: $('#viewSetup'), login: $('#viewLogin'), app: $('#viewApp') };
 let bootSessionDone = false;
+let activeLoginCleanup = null;
+let loginAttemptSeq = 0;
 function showView(name) {
   Object.entries(views).forEach(([k, el]) => { el.hidden = k !== name; });
   if (name !== 'loading') bootSessionDone = true;
@@ -363,6 +365,11 @@ function resetTransientUI() {
   closeMobileNav();
   navResetSwipeStyles();
   navClickGuardUntil = 0;
+  // 主题面板由 shared/theme.js 管理，不属于后台 dialogScrim；会话过期时它若仍打开，
+  // z-index 高于登录卡片，会让登录按钮看得见却收不到点击。
+  const themeDialog = $('.theme-dialog-scrim');
+  if (themeDialog) themeDialog.hidden = true;
+  document.body.classList.remove('theme-dialog-open', 'nav-open');
 }
 // 站点名保存后，刷新时 /status 一到就写回标题和侧栏品牌；
 // 否则后台会一直显示 HTML 里的初始「我的博客」，要等进入设置页才恢复。
@@ -376,11 +383,22 @@ function applySiteBrand(title) {
   if (input && !input.matches(':focus')) input.value = name;
 }
 function enterLogin(msg) {
+  // 中断旧会话期间遗留的登录忙碌态；旧请求的 finally 通过序号校验不会覆盖新提交状态。
+  loginAttemptSeq += 1;
+  if (activeLoginCleanup) {
+    activeLoginCleanup();
+    activeLoginCleanup = null;
+  }
   resetTransientUI();
   const err = $('#loginError');
   if (err) err.textContent = '';
   const pass = $('#loginPass');
   if (pass) pass.value = '';
+  const ts = $('#loginTs');
+  const tsHint = $('#loginTsHint');
+  if (ts) ts.hidden = true;
+  if (tsHint) tsHint.hidden = true;
+  loginTsToken = '';
   showView('login');
   if (msg) snack(msg);
 }
@@ -887,12 +905,15 @@ function showLoginTurnstile() {
 
 $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (activeLoginCleanup) return; // 按钮之外的回车提交也不能并发创建会话
   const errEl = $('#loginError');
   errEl.textContent = '';
-  // 提交期间按钮立刻进入忙碌态：一是给「点了没反应」一个可见反馈，
-  // 二是挡住连点 / 回车连发造成的重复登录（会一次创建多个会话）。
+  // 提交期间按钮立刻进入忙碌态并在 finally 恢复；enterLogin 也能主动清理，
+  // 避免异常导航/旧请求让下一次打开登录页时按钮一直 disabled。
   const btn = $('#loginForm button[type="submit"]');
+  const attempt = ++loginAttemptSeq;
   const done = setButtonBusy(btn, '登录中…');
+  activeLoginCleanup = done;
   try {
     const payload = {
       username: $('#loginUser').value.trim(),
@@ -901,6 +922,7 @@ $('#loginForm').addEventListener('submit', async (e) => {
     };
     if (loginTsToken) payload.turnstile_token = loginTsToken;
     const user = await api('/api/admin/login', { method: 'POST', body: payload });
+    if (attempt !== loginAttemptSeq) return; // 丢弃已被重新进入登录页的旧请求结果
     loginTsToken = '';
     const box = $('#loginTs');
     if (box) box.hidden = true;
@@ -908,13 +930,17 @@ $('#loginForm').addEventListener('submit', async (e) => {
     if (hint) hint.hidden = true;
     enterApp(user);
   } catch (err) {
+    if (attempt !== loginAttemptSeq) return;
     errEl.textContent = err.message;
     if (err.status === 428) {
       loginTsToken = '';
       showLoginTurnstile();
     }
   } finally {
-    done();
+    if (attempt === loginAttemptSeq && activeLoginCleanup === done) {
+      done();
+      activeLoginCleanup = null;
+    }
   }
 });
 $('#logoutBtn').addEventListener('click', async () => {

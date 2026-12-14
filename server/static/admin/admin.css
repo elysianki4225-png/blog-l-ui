@@ -18,6 +18,9 @@
 .auth-card .sub { color: var(--md-on-surface-variant); font-size: 13px; margin: 8px 0 22px; }
 .auth-card form { display: flex; flex-direction: column; gap: 16px; text-align: left; }
 .auth-card .btn { justify-content: center; min-height: 48px; font-size: 15px; }
+/* SVG 放在独立的定尺寸 flex 槽里，不受 inline baseline / 中文字体行盒影响而上下偏移。 */
+.auth-card .btn .login-icon { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; flex: none; line-height: 0; }
+.auth-card .btn .login-icon .icon { display: block; vertical-align: initial; }
 .auth-extra { margin-top: 16px; font-size: 12px; color: var(--md-on-surface-variant); }
 
 /* —— 应用骨架 —— */
