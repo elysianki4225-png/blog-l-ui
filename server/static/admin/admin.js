@@ -3240,6 +3240,9 @@ function fillCommentSettings(s) {
   if (!s) return;
   if ($('#commentsEnabled')) $('#commentsEnabled').checked = commentSettingsEnabledValue(s);
   if ($('#commentsTurnstile')) $('#commentsTurnstile').checked = commentSettingsTurnstileValue(s);
+  // 两套敏感词库：新键缺失（老备份恢复）时按默认「关」显示。
+  if ($('#commentsSwOverseas')) $('#commentsSwOverseas').checked = !!s.comments_sw_overseas;
+  if ($('#commentsSwCn')) $('#commentsSwCn').checked = !!s.comments_sw_cn;
   if ($('#commentsRateLimit')) $('#commentsRateLimit').value = s.comments_rate_limit !== undefined ? s.comments_rate_limit : (s.rate_limit ?? 5);
   if ($('#commentsRateWindow')) $('#commentsRateWindow').value = s.comments_rate_window_minutes !== undefined ? s.comments_rate_window_minutes : (s.rate_window_minutes ?? 10);
   const ready = s.turnstile_ready !== undefined
@@ -3543,6 +3546,8 @@ if ($('#commentsSettingsSaveBtn')) $('#commentsSettingsSaveBtn').addEventListene
       body: {
         comments_enabled: !!$('#commentsEnabled').checked,
         comments_turnstile: !!$('#commentsTurnstile').checked,
+        comments_sw_overseas: !!$('#commentsSwOverseas').checked,
+        comments_sw_cn: !!$('#commentsSwCn').checked,
         comments_rate_limit: rateLimit,
         comments_rate_window_minutes: rateWindow,
       },

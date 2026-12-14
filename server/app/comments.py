@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -17,7 +18,7 @@ from typing import List, Optional
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from . import common, db, media_store, security, turnstile
+from . import common, db, media_store, security, sensitive_words, turnstile
 from .config import DATA_DIR
 from .image_types import is_display_image_mime
 from .shared_limits import SharedWindow
@@ -40,6 +41,8 @@ MAX_RATE_WINDOW_MINUTES = 1440
 COMMENT_SETTING_KEYS = [
     "comments_enabled", "comments_turnstile",
     "comments_rate_limit", "comments_rate_window_minutes",
+    # 两套内置敏感词库（海外法规 / 中国大陆），独立开关，默认都不开。
+    "comments_sw_overseas", "comments_sw_cn",
 ]
 
 # 留言次数限流改为 SQLite 固定窗口：多 worker 时不会各算一份。
@@ -85,6 +88,9 @@ def _settings() -> dict:
         "rate_window_minutes": _to_int(
             s["comments_rate_window_minutes"], DEFAULT_RATE_WINDOW_MINUTES, 1, MAX_RATE_WINDOW_MINUTES
         ),
+        # 词库开关只给后台用；public_config 不透出，博客侧看不到任何相关字样。
+        "sw_overseas": (s["comments_sw_overseas"] or "0") == "1",
+        "sw_cn": (s["comments_sw_cn"] or "0") == "1",
     }
 
 
@@ -109,6 +115,8 @@ def _admin_settings() -> dict:
         "turnstile_ready": cfg["turnstile_ready"],
         "rate_limit": cfg["rate_limit"],
         "rate_window_minutes": cfg["rate_window_minutes"],
+        "comments_sw_overseas": cfg["sw_overseas"],
+        "comments_sw_cn": cfg["sw_cn"],
         "max_images": MAX_IMAGES,
     }
 
@@ -308,6 +316,15 @@ async def create_comment(
     clean_name = _clean_name(name)
     clean_email = _clean_email(email)
     clean_content = _clean_content(content)
+    # 内置敏感词库（后台两套独立开关）。放在最前面：不落库、不占配额、
+    # 也不再走人机验证的出站请求。回复只回一条与原因无关的通用失败信息 ——
+    # 博客留言区保持原样，不出现任何「敏感词」字样（产品要求）。
+    # 大词库 + 长留言的匹配是纯 CPU 工作，丢进线程池避免卡住事件循环。
+    if await asyncio.to_thread(
+        sensitive_words.hit, clean_name, clean_content,
+        overseas=cfg["sw_overseas"], cn=cfg["sw_cn"],
+    ):
+        raise HTTPException(status_code=400, detail="留言发送失败，请稍后再试")
     real_files = [f for f in (images or []) if f is not None and (f.filename or "").strip()]
     if len(real_files) > MAX_IMAGES:
         raise HTTPException(status_code=400, detail=f"一次最多上传 {MAX_IMAGES} 张图片")
