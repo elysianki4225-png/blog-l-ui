@@ -6,6 +6,7 @@ import asyncio
 import collections
 import hashlib
 import html as _html
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -111,6 +112,41 @@ ADMIN_CSP = (
 )
 
 
+def _trusted_cloudflare_scheme(scope, headers: Headers) -> str:
+    """从经验证的 Cloudflare 代理请求读取访客协议（Flexible 模式会用到）。
+
+    Cloudflare Flexible 会以 HTTP 回源，即使浏览器到 Cloudflare 的连接是 HTTPS；
+    Caddy 因此把 X-Forwarded-Proto 设为 http。只在代理链末端确实是 Cloudflare
+    网段、且 CF-Connecting-IP / CF-Visitor 格式有效时才采信外部协议，避免客户端
+    直接伪造这些头来绕过 CSRF 同源校验。
+    """
+    client = scope.get("client")
+    peer = str(client[0] if isinstance(client, (list, tuple)) else client or "").strip()
+    xff = (headers.get("x-forwarded-for", "") or "").split(",")
+    last_hop = xff[-1].strip() if xff else ""
+    try:
+        peer_is_loopback = ipaddress.ip_address(peer).is_loopback
+    except ValueError:
+        peer_is_loopback = False
+    # XFF is only trustworthy here when the direct peer is our local Caddy; otherwise
+    # accept a peer already rewritten by Uvicorn only if that peer is itself Cloudflare.
+    through_cloudflare = common._is_cf_ip(peer) or (
+        peer_is_loopback and common._is_cf_ip(last_hop)
+    )
+    if not through_cloudflare:
+        return ""
+
+    # CF-Connecting-IP is expected on proxied requests; require a valid IP as an
+    # additional sanity check before trusting CF-Visitor's scheme field.
+    try:
+        ipaddress.ip_address((headers.get("cf-connecting-ip", "") or "").strip())
+        visitor = json.loads(headers.get("cf-visitor", "") or "")
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return ""
+    scheme = visitor.get("scheme") if isinstance(visitor, dict) else ""
+    return scheme.lower() if scheme in ("http", "https") else ""
+
+
 def _origin_ok(scope) -> bool:
     """CSRF 兜底：带 Origin/Referer 的写请求必须是自己的域名。
 
@@ -145,6 +181,13 @@ def _origin_ok(scope) -> bool:
         return False
     forwarded_proto = (headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
     req_scheme = forwarded_proto if forwarded_proto in ("http", "https") else (scope.get("scheme") or "http").lower()
+    if host == req_host and scheme != req_scheme:
+        # Cloudflare Flexible：浏览器是 HTTPS，Cloudflare 到 Caddy / 应用却是 HTTP。
+        # 仅对已由代理链 IP 验证的 Cloudflare 请求采信 CF-Visitor，普通请求仍按
+        # 实际 scheme 严格校验，不能通过伪造 X-Forwarded-Proto / CF 头绕过 CSRF。
+        cf_scheme = _trusted_cloudflare_scheme(scope, headers)
+        if cf_scheme == scheme:
+            req_scheme = cf_scheme
     req_effective_port = req_port or (443 if req_scheme == "https" else 80)
     if host == req_host and scheme == req_scheme and port == req_effective_port:
         return True
