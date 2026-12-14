@@ -175,7 +175,11 @@ _SELF_ENV = "MYBLOG_SELF_IPS"
 
 
 def _iface_ips() -> set[str]:
-    """枚举本机网卡地址。VPS 的公网 IP 常常直接配在 eth0 上，必须算作「自己」。"""
+    """枚举本机网卡地址。VPS 的公网 IP 常常直接配在 eth0 上，必须算作「自己」。
+
+    只做有界的本机系统调用（ioctl / 读 /proc / 环境变量），绝不做 DNS——
+    主机名解析放在 _hostname_ips() 里由后台线程执行，见 self_ips()。
+    """
     out: set[str] = {"127.0.0.1", "::1"}
     # IPv4：ioctl(SIOCGIFADDR)，不依赖 psutil / ip 命令
     try:
@@ -199,13 +203,6 @@ def _iface_ips() -> set[str]:
                     out.add(socket.inet_ntop(socket.AF_INET6, bytes.fromhex(raw)))
     except Exception:
         pass
-    # 主机名解析兜底（部分系统的主网卡只体现在 hostname 里）
-    try:
-        for _family, _type, _proto, _canon, sockaddr in socket.getaddrinfo(socket.gethostname(), None):
-            if sockaddr and sockaddr[0]:
-                out.add(str(sockaddr[0]).split("%", 1)[0])
-    except Exception:
-        pass
     for item in (os.environ.get(_SELF_ENV) or "").replace(";", ",").split(","):
         item = item.strip()
         if item:
@@ -213,6 +210,22 @@ def _iface_ips() -> set[str]:
                 out.add(str(ipaddress.ip_address(item)))
             except ValueError:
                 continue
+    return out
+
+
+def _hostname_ips() -> set[str]:
+    """主机名解析兜底（部分系统的主网卡只体现在 hostname 里）。
+
+    只在后台刷新线程里调用：getaddrinfo 走系统解析器，坏 DNS / 不可达的
+    resolver 会让它卡 5–20 秒，绝不能在请求路径上同步执行。
+    """
+    out: set[str] = set()
+    try:
+        for _family, _type, _proto, _canon, sockaddr in socket.getaddrinfo(socket.gethostname(), None):
+            if sockaddr and sockaddr[0]:
+                out.add(str(sockaddr[0]).split("%", 1)[0])
+    except Exception:
+        pass
     return out
 
 
@@ -235,17 +248,61 @@ def _setting_ips() -> set[str]:
 
 
 def self_ips() -> set[str]:
-    """本机地址 + 显式登记的公网出口 IP（缓存 5 分钟，避免每个请求都枚举网卡）。"""
+    """本机地址 + 显式登记的公网出口 IP（后台线程每 5 分钟刷新一次）。
+
+    请求路径上只读快照，绝不阻塞：旧实现每 5 分钟在请求里同步做一次
+    getaddrinfo（主机名解析），resolver 不可达时会把整个 uvicorn 进程
+    卡住 5–20 秒——表现为「全新安装后要点好几次才有反应」。现在过期时
+    立即返回旧快照并让后台线程补一次完整枚举（含主机名解析）。
+    """
     now = time.time()
     with _self_lock:
-        if _self_cache["ips"] and now - _self_cache["at"] < _SELF_TTL:
-            return set(_self_cache["ips"])
-    ips = _iface_ips() | _setting_ips()
+        cached = set(_self_cache["ips"])
+        at = _self_cache["at"]
+    if cached and now - at < _SELF_TTL:
+        return cached
+    # 过期：先用有界的本机系统调用即时补一拍（微秒级），并排队完整刷新。
+    # 完全冷启动时这一拍就足以覆盖 eth0 公网 IP / 回环 / 环境变量。
+    if not cached:
+        with _self_lock:
+            if not _self_cache["ips"]:
+                _self_cache["ips"] = _iface_ips() | _setting_ips()
+                _self_cache["at"] = now
+            cached = set(_self_cache["ips"])
+    _schedule_self_refresh()
+    return cached
+
+
+_self_refresh_scheduled = False
+
+
+def _schedule_self_refresh() -> None:
+    """排队一次完整刷新（含 DNS）；同一时间最多一个后台线程，不堆积。"""
+    global _self_refresh_scheduled
     with _self_lock:
-        ips |= set(_self_extra)
-        _self_cache["ips"] = set(ips)
-        _self_cache["at"] = now
-    return ips
+        if _self_refresh_scheduled:
+            return
+        _self_refresh_scheduled = True
+
+    def _run() -> None:
+        global _self_refresh_scheduled
+        try:
+            ips = _iface_ips() | _setting_ips() | _hostname_ips()
+            with _self_lock:
+                ips |= set(_self_extra)
+                _self_cache["ips"] = set(ips)
+                _self_cache["at"] = time.time()
+        except Exception:
+            pass
+        finally:
+            with _self_lock:
+                _self_refresh_scheduled = False
+
+    try:
+        threading.Thread(target=_run, name="self-ips-refresh", daemon=True).start()
+    except Exception:
+        with _self_lock:
+            _self_refresh_scheduled = False
 
 
 def remember_self_ip(ip: str) -> None:

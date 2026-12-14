@@ -471,32 +471,61 @@ def make_session(conn, user_id: int, ua: str, days: int = 7, ip: str = "") -> tu
 
 
 def current_admin(request: Request) -> dict:
-    token = request.cookies.get(COOKIE_NAME, "")
-    if not token:
+    tokens = session_tokens(request)
+    if not tokens:
         raise HTTPException(status_code=401, detail="未登录")
-    th = security.session_token_hash(token)
+    # 同名 cookie 可能有多条（Secure / 非 Secure 影子条目），逐个找有效会话，
+    # 避免失效旧 token 排在前面把正常登录误判成 401（「登录后又弹回登录页」）。
+    last_detail = "会话不存在，请重新登录"
     with db.connect() as conn:
-        row = conn.execute(
-            "SELECT s.expires_at, u.id, u.username, u.role, u.disabled "
-            "FROM sessions s JOIN admin_users u ON u.id = s.user_id WHERE s.token_hash = ?",
-            (th,),
-        ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=401, detail="会话不存在，请重新登录")
-    if row["disabled"]:
-        raise HTTPException(status_code=403, detail="该账号已被禁用")
-    try:
-        exp = datetime.strptime(row["expires_at"], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError):
-        # 手工改库 / 旧数据里出现坏时间时不要冒 500；直接当过期会话清掉
-        exp = datetime.fromtimestamp(0, tz=timezone.utc)
-    if exp < datetime.now(timezone.utc):
-        with db.connect() as conn:
-            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (th,))
-            conn.commit()
-        raise HTTPException(status_code=401, detail="会话已过期，请重新登录")
-    role = row["role"] if row["role"] in ROLE_CAPS else "viewer"
-    return {"id": row["id"], "username": row["username"], "role": role, "caps": sorted(ROLE_CAPS[role])}
+        for token in tokens:
+            th = security.session_token_hash(token)
+            row = conn.execute(
+                "SELECT s.expires_at, u.id, u.username, u.role, u.disabled "
+                "FROM sessions s JOIN admin_users u ON u.id = s.user_id WHERE s.token_hash = ?",
+                (th,),
+            ).fetchone()
+            if row is None:
+                continue
+            try:
+                exp = datetime.strptime(row["expires_at"], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                # 手工改库 / 旧数据里出现坏时间时不要冒 500；直接当过期会话清掉
+                exp = datetime.fromtimestamp(0, tz=timezone.utc)
+            if exp < datetime.now(timezone.utc):
+                conn.execute("DELETE FROM sessions WHERE token_hash = ?", (th,))
+                conn.commit()
+                last_detail = "会话已过期，请重新登录"
+                continue
+            if row["disabled"]:
+                last_detail = "该账号已被禁用"
+                continue
+            role = row["role"] if row["role"] in ROLE_CAPS else "viewer"
+            return {"id": row["id"], "username": row["username"], "role": role, "caps": sorted(ROLE_CAPS[role])}
+    if last_detail == "该账号已被禁用":
+        raise HTTPException(status_code=403, detail=last_detail)
+    raise HTTPException(status_code=401, detail=last_detail)
+
+
+_COOKIE_TOKEN_RE = re.compile(r"(?:^|;\s*)myblog_session=(\"[^\"]*\"|[^;]*)")
+
+
+def session_tokens(request: Request) -> list[str]:
+    """按出现顺序返回 Cookie 头里全部 myblog_session 值（去重、去引号）。
+
+    浏览器把同名的 Secure / 非 Secure cookie 当成两个条目（cookie shadowing），
+    Cookie 头里就可能出现两个 myblog_session。只取第一个时，失效的旧 token
+    排在前面就会把正常登录误判成未登录。
+    """
+    raw = request.headers.get("cookie", "") or ""
+    out: list[str] = []
+    for m in _COOKIE_TOKEN_RE.finditer(raw):
+        value = (m.group(1) or "").strip()
+        if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        if value and value not in out:
+            out.append(value)
+    return out
 
 
 def user_payload(user: dict) -> dict:
