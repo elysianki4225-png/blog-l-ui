@@ -1454,7 +1454,7 @@ def render_blog_index() -> HTMLResponse:
     favicon_url = (home.get("favicon_url") or "").strip()
     if favicon_url.startswith(("/media/", "/static/", "http://", "https://")):
         # 仍走 /favicon.ico，媒体被删时后端会退回默认图标；版本号只用来破缓存
-        ver = hashlib.sha1(favicon_url.encode("utf-8")).hexdigest()[:10]
+        ver = hashlib.sha1(favicon_url.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
         page = page.replace(
             '<link rel="icon" href="/favicon.ico">',
             f'<link rel="icon" href="/favicon.ico?v={ver}">',
