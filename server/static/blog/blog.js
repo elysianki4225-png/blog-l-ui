@@ -20,6 +20,8 @@ const state = {
   currentSlug: null,
   siteTitle: '我的博客',
   authorName: '晚风写信',
+  authorAvatar: '/static/shared/avatar-placeholder.jpg',
+  authorFrame: { id: 'none', css: '' },
 };
 
 const DEFAULT_NAME = '晚风写信';
@@ -447,7 +449,11 @@ function applySiteInfo(s) {
     setAllText('[data-site-name]', s.site_title);
   }
   const author = s.author || {};
+  const previousAuthorName = state.authorName;
+  const previousAuthorAvatar = state.authorAvatar;
+  const previousAuthorFrame = JSON.stringify(state.authorFrame);
   state.authorName = (author.name || DEFAULT_NAME).trim() || DEFAULT_NAME;
+  state.authorFrame = author.frame || { id: 'none', css: '' };
   const bio = (author.bio || '').trim() || DEFAULT_BIO;
   setText('authorName', state.authorName);
   setText('authorBio', bio);
@@ -464,6 +470,7 @@ function applySiteInfo(s) {
   // 静态托管（Cloudflare Pages）时，头像在后端 /media，必须换成 API 地址
   const mediaMatch = avatarRaw.match(/^\/media\/(\d+)(?:[?#].*)?$/);
   const avatar = mediaMatch ? mediaURL(mediaMatch[1]) : avatarRaw;
+  state.authorAvatar = avatar;
   ['authorAvatar', 'aboutAvatar'].forEach((id) => {
     const img = document.getElementById(id);
     if (!img) return;
@@ -473,6 +480,11 @@ function applySiteInfo(s) {
       img.src = avatar;
     }
   });
+  if (commentBoardState.items.length && (
+    previousAuthorName !== state.authorName
+    || previousAuthorAvatar !== state.authorAvatar
+    || previousAuthorFrame !== JSON.stringify(state.authorFrame)
+  )) renderCommentBoard();
   applyAboutProfile(author.about);
   if (Array.isArray(s.friends)) renderFriends(s.friends);
   if (Array.isArray(s.albums)) renderAlbumFilters(s.albums, s.album && s.album.count);
@@ -1215,7 +1227,7 @@ document.addEventListener('keydown', (e) => {
 
 
 /* ---------- 留言板 ---------- */
-// 80 × 80 = 6400 种组合；都是温和的中文昵称，不像随机字母那么生硬。
+// 200 × 224 = 44,800 种组合；昵称保持温和自然，避免随机字母的生硬感。
 const COMMENT_NAME_A = [
   '温柔的', '安静的', '晚风里的', '清晨的', '爱做梦的', '爱写信的', '慢吞吞的', '亮晶晶的',
   '软乎乎的', '毛茸茸的', '懒洋洋的', '迷糊糊的', '不着急的', '会发光的', '藏心事的', '走夜路的',
@@ -1226,7 +1238,22 @@ const COMMENT_NAME_A = [
   '爱看日落的', '爱逛公园的', '爱捡石头的', '爱吹晚风的', '爱淋小雨的', '爱晒太阳的', '爱听老歌的', '爱写明信片的',
   '住在巷口的', '住在河边的', '住在树下的', '住在灯塔旁的', '喜欢秋天的', '喜欢冬天的', '喜欢夏天的', '喜欢春天的',
   '会做布丁的', '会折纸鹤的', '会修钟表的', '会种向日葵的', '会讲故事的', '会拍星星的', '会烤面包的', '会煮奶茶的',
-  '喜欢橘子的', '喜欢柠檬的', '喜欢海盐的', '喜欢木头的', '喜欢旧书的', '喜欢邮票的', '喜欢风铃的', '喜欢纸飞机的'
+  '喜欢橘子的', '喜欢柠檬的', '喜欢海盐的', '喜欢木头的', '喜欢旧书的', '喜欢邮票的', '喜欢风铃的', '喜欢纸飞机的',
+  '捧着热可可的', '背着旧相机的', '住在云端的', '来自远方的', '沿着海岸走的', '走过四季的', '收藏明信片的', '把梦写进信里的',
+  '在窗边发呆的', '认真生活的', '慢慢长大的', '喜欢看烟火的', '喜欢听海浪的', '喜欢闻花香的', '喜欢收集故事的', '喜欢做手账的',
+  '在山间散步的', '在雨中漫步的', '在月光下读书的', '在清风里醒来的', '在街角等人的', '在海边看船的', '在湖边喂鸭的', '在林间迷路的',
+  '从春天出发的', '从夏天归来的', '把晚霞装进口袋的', '把星光别在衣襟上的', '把烦恼吹远的', '把快乐分享的', '把日常过成诗的', '把温暖藏起来的',
+  '会写小诗的', '会讲冷笑话的', '会做手工的', '会弹尤克里里的', '会吹口琴的', '会煮一碗面的', '会烤曲奇的', '会画小漫画的',
+  '喜欢逛旧书店的', '喜欢坐慢车的', '喜欢走小路的', '喜欢看老电影的', '喜欢听雨声的', '喜欢看萤火虫的', '喜欢追彩虹的', '喜欢等流星的',
+  '带着好奇心的', '带着一身阳光的', '带着柔软心事的', '带着远行地图的', '带着风的问候的', '带着一点倔强的', '带着满袋糖果的', '带着小小愿望的',
+  '爱在清晨散步的', '爱在黄昏看海的', '爱在深夜写字的', '爱在周末赖床的', '爱在厨房忙碌的', '爱在山顶看日出的', '爱在河畔听风的', '爱在雨后闻泥土的',
+  '喜欢蓝色天空的', '喜欢绿色森林的', '喜欢金色麦田的', '喜欢银色月光的', '喜欢橙色晚霞的', '喜欢紫色花海的', '喜欢白色云朵的', '喜欢彩色气球的',
+  '从小镇来的', '从海岛来的', '从山谷来的', '从森林来的', '从星球来的', '从梦里醒来的', '从故事里走来的', '从远方寄信来的',
+  '住在老街深处的', '住在海风经过的', '住在云朵背面的', '住在月亮附近的', '住在松林旁边的', '住在小河对岸的', '住在花园角落的', '住在有猫的屋里的',
+  '守着一盏灯的', '守着秘密花园的', '守着旧唱片的', '守着一封信的', '守着小小梦想的', '守着窗前绿植的', '守着晚风等你的', '守着四季更迭的',
+  '不赶时间的', '不怕路远的', '不忘初衷的', '不太会告别的', '偶尔迷路的', '偶尔浪漫的', '偶尔勇敢的', '偶尔发光的',
+  '愿意倾听的', '愿意等待的', '愿意拥抱世界的', '愿意把心打开的', '总会遇见美好的', '总在认真生活的', '总把日子过甜的', '总给自己加油的',
+  '从不停止好奇的', '对世界充满善意的', '在平凡里找惊喜的', '在微光里看见希望的', '把温柔留给自己的', '把好运分给大家的', '把心愿交给风的', '把快乐留在今天的'
 ];
 const COMMENT_NAME_B = [
   '云朵', '晚风', '月亮', '星星', '小鹿', '鲸鱼', '海豚', '猫',
@@ -1238,7 +1265,25 @@ const COMMENT_NAME_B = [
   '棉花糖', '巧克力', '咖啡', '奶茶', '清茶', '米酒', '邮差', '旅人',
   '水手', '渔夫', '船长', '园丁', '木匠', '画家', '诗人', '作家',
   '歌手', '舞者', '裁缝', '钟表匠', '守灯人', '赶路人', '拾荒者', '放牛娃',
-  '小姑娘', '少年', '孩子', '影子', '梦', '信', '风铃', '纸飞机'
+  '小姑娘', '少年', '孩子', '影子', '梦', '信', '风铃', '纸飞机',
+  '小岛', '灯塔', '远山', '海风', '薄荷', '桂圆', '山茶', '木槿',
+  '白桦', '松果', '青苔', '苔藓', '竹影', '芦苇', '荷叶', '莲蓬',
+  '小溪', '瀑布', '湖泊', '潮汐', '浪花', '沙滩', '礁石', '帆船',
+  '邮筒', '车站', '月台', '路牌', '街灯', '窗台', '阳台', '屋檐',
+  '茶壶', '瓷杯', '玻璃瓶', '旧相册', '日记本', '手账本', '书签', '钢笔',
+  '唱片机', '留声机', '收音机', '胶片机', '望远镜', '指南针', '怀表', '钥匙',
+  '纸船', '纸鸢', '风筝', '陀螺', '积木', '拼图', '弹珠', '口琴',
+  '吉他', '尤克里里', '手风琴', '小提琴', '钢琴键', '鼓槌', '乐谱', '歌谣',
+  '蛋糕', '铜锣烧', '奶油泡芙', '桂花糕', '糖雪球', '糯米团', '烤红薯', '冰淇淋',
+  '热可可', '柚子茶', '桂花酿', '蜂蜜水', '豆乳', '梅子酒', '青梅', '山楂',
+  '小馒头', '布朗尼', '马卡龙', '可颂', '松饼', '曲奇', '果冻', '棉花糖球',
+  '晨雾', '暮色', '霞光', '月色', '星河', '银河', '极光', '流星雨',
+  '晴空', '云海', '雾凇', '霜花', '雪原', '麦浪', '花田', '竹林',
+  '松林', '枫林', '果园', '菜园', '花圃', '温室', '草坪', '庭院',
+  '夜归人', '邮递员', '海岸巡灯人', '摆渡人', '园艺师', '修表匠', '故事家', '收藏家',
+  '画布', '调色盘', '明信片', '车票', '船票', '地图册', '藏宝图', '许愿瓶',
+  '小木屋', '玻璃房', '阁楼', '书房', '咖啡馆', '杂货铺', '旧影院', '唱片店',
+  '蒲公英种子', '小小探险家', '慢行者', '拾光者', '追风少年', '夜航船', '远行箱', '晴雨伞'
 ];
 let lastRandomCommentName = '';
 function randomCommentName() {
@@ -1323,7 +1368,16 @@ function commentImagesHTML(c) {
 }
 
 function commentItemHTML(c) {
-  const reply = c.reply ? `<div class="comment-reply"><b>博主回复</b><p>${esc(c.reply)}</p></div>` : '';
+  const replyAvatar = esc(state.authorAvatar || DEFAULT_AVATAR);
+  const replyName = esc(state.authorName || DEFAULT_NAME);
+  const reply = c.reply ? `<div class="comment-reply">
+    <div class="comment-reply-head">
+      <span class="comment-reply-avatar-host avatar-frame-host"><img class="comment-reply-avatar" src="${replyAvatar}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></span>
+      <b class="comment-reply-name">${replyName}</b>
+      <span class="comment-reply-label">博主回复</span>
+    </div>
+    <p>${esc(c.reply)}</p>
+  </div>` : '';
   const initial = esc(Array.from(String(c.name || '?'))[0] || '?');
   return `<article class="comment-item" data-comment-id="${c.id}">
     <span class="comment-avatar" aria-hidden="true">${initial}</span>
@@ -1346,6 +1400,11 @@ function renderCommentBoard() {
     list.innerHTML = '<div class="comment-board-empty">还没有公开留言，来坐第一排。</div>';
   } else {
     list.innerHTML = commentBoardState.items.map(commentItemHTML).join('');
+    list.querySelectorAll('.comment-reply-avatar-host').forEach((host) => {
+      if (window.AvatarFrame) AvatarFrame.apply(host, state.authorFrame);
+      const img = $('.comment-reply-avatar', host);
+      if (img) img.onerror = () => { img.onerror = null; img.src = DEFAULT_AVATAR; };
+    });
   }
   const more = $('#commentMoreBtn');
   if (more) more.hidden = commentBoardState.page >= commentBoardState.pages;
