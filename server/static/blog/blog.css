@@ -855,14 +855,6 @@ body {
    · 入场、悬停、翻页动画仍然服从 prefers-reduced-motion
    ============================================================ */
 
-@font-face {
-  font-family: "LXGW WenKai";
-  src: url("/static/shared/fonts/lxgw-wenkai-lite-regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
 body.blog-body {
   --font-reading: "LXGW WenKai", "LXGW Wenkai", "Kaiti SC", "STKaiti", "KaiTi", "Noto Serif SC", "Songti SC", serif;
   --font: var(--font-reading);

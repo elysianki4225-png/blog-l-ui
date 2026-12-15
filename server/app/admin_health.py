@@ -70,10 +70,10 @@ def build_health() -> dict:
         media = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
     try:
         usage = shutil.disk_usage(DATA_DIR)
-        disk = {"total": usage.total, "free": usage.free,
+        disk = {"available": True, "total": usage.total, "free": usage.free,
                 "used_pct": round((usage.used / usage.total) * 100, 1) if usage.total else 0}
     except OSError:
-        disk = {"total": 0, "free": 0, "used_pct": 0}
+        disk = {"available": False, "total": None, "free": None, "used_pct": None}
     # 这几个目录可能各有上万文件；只扫一遍并复用结果。原实现在这里扫一次、
     # 返回时又各扫一次，打开健康页要同步走五遍目录树。
     db_bytes = _db_size()
@@ -90,7 +90,7 @@ def build_health() -> dict:
     ts_key = bool(s["turnstile_site_key"] and s["turnstile_secret"])
     ts_on = s["turnstile_enabled"] == "1"
     if (ts_on or s["turnstile_login"] == "1" or s["turnstile_blog_gate"] == "1" or s["turnstile_api_guard"] == "1") and not ts_key:
-        add("warn", "人机验证开着但没有密钥", "先在「安全与登录」里填 Site Key 与 Secret Key；没填时验证会被自动跳过。", "security")
+        add("warn", "人机验证开着但没有密钥", "先在「安全与登录」里填 Site Key 与 Secret Key；配置不完整时受保护请求会失败，请及时修复或关闭相关开关。", "security")
     if s["turnstile_blog_gate"] == "1":
         add("info", "入口验证与静态托管不兼容",
             "如果前台导出去放在 Cloudflare Pages，访客无法完成入口验证；这种部署方式建议关掉入口验证。", "security")
@@ -153,13 +153,15 @@ def build_health() -> dict:
 
     if db.fts_mode() == "none":
         add("warn", "全文搜索退化为模糊匹配", "当前 SQLite 不支持 FTS5，搜索会变慢；升级系统自带的 SQLite 后重启即可。", "")
-    if disk["total"] and disk["free"] < 300 * 1024 * 1024:
+    if not disk["available"]:
+        add("warn", "无法读取磁盘空间", "系统未能读取数据目录所在磁盘的容量；请检查挂载状态与服务权限。", "storage")
+    elif disk["total"] and disk["free"] < 300 * 1024 * 1024:
         add("error", "磁盘快满了", "剩余不足 300MB，先清理媒体缓存或旧备份，否则写入会失败。", "storage")
     elif disk["total"] and disk["free"] < 1024 * 1024 * 1024:
         add("warn", "磁盘剩余不多", "剩余不到 1GB，建议把媒体存到 Telegram，或调小代理缓存上限。", "storage")
 
     # 还能写多少篇：每篇按 20KB 正文 + FTS 索引估算 40KB
-    room_posts = int(disk["free"] / (40 * 1024)) if disk["free"] else 0
+    room_posts = int(disk["free"] / (40 * 1024)) if disk["available"] and disk["free"] else 0
     return {
         "disk": disk,
         "db_bytes": db_bytes,

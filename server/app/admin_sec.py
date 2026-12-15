@@ -2,6 +2,7 @@
 from typing import Optional
 import asyncio
 import re
+import sqlite3
 import secrets
 import string
 
@@ -331,26 +332,31 @@ async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
     # 先解析全部条目，再在线程池里批量算好 PBKDF2（每条 ~0.2s，几百行就是分钟级）：
     # 既不能在事件循环上逐条算，也不能拿着写事务逐条算。
     prepared: list = []  # (username, password, gen)
-    invalid: list = []
-    for raw in payload.text.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
+    invalid: list[str] = []  # 保留旧响应字段的字符串数组形状，不回传明文密码
+    invalid_details: list[dict] = []
+    for line_number, raw in enumerate(payload.text.splitlines(), start=1):
+        # 仅整行注释：# 是合法密码字符，不能把行内内容静默截断。
+        if not raw.strip() or raw.lstrip().startswith("#"):
             continue
+        line = raw
         if ":" in line:
             username, password = line.split(":", 1)
-            username, password = username.strip(), password.strip()
+            username = username.strip()
         elif "：" in line:
             username, password = line.split("：", 1)
-            username, password = username.strip(), password.strip()
+            username = username.strip()
         else:
-            username, password = line, (payload.default_password or "")
+            username, password = line.strip(), (payload.default_password or "")
         if not _valid_username(username):
-            invalid.append(line)
+            safe_username = username[:32] or "（无法识别）"
+            invalid.append(safe_username)
+            invalid_details.append({"line": line_number, "username": safe_username, "reason": "用户名格式无效"})
             continue
         # 批量建号也必须遵守和单个建号一样的密码长度限制：以前这里只校验
         # 用户名，`用户名:x` 会绕过 MIN_PASSWORD_LEN 建出 1 位密码的账号。
         if password and not (common.MIN_PASSWORD_LEN <= len(password) <= 256):
-            invalid.append(line)
+            invalid.append(username)
+            invalid_details.append({"line": line_number, "username": username, "reason": f"密码长度须为 {common.MIN_PASSWORD_LEN}–256 位"})
             continue
         gen = None
         if not password:
@@ -362,7 +368,7 @@ async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
         return [(u, security.hash_password(p), p, g) for u, p, g in prepared]
 
     hashed = await asyncio.to_thread(_hash_all)
-    created, skipped = [], []
+    created, skipped, failed = [], [], []
     with db.connect() as conn:
         # 检查 + 插入必须在一个写事务里：并发建号 / 重复导入不能绕过同名检查
         conn.execute("BEGIN IMMEDIATE")
@@ -370,13 +376,17 @@ async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
             if conn.execute("SELECT 1 FROM admin_users WHERE username = ?", (username,)).fetchone():
                 skipped.append(username)
                 continue
-            conn.execute(
-                "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, ?, 0, ?)",
-                (username, pw_hash, role, security.iso_now()),
-            )
-            created.append({"username": username, "password": gen or password})
+            try:
+                conn.execute(
+                    "INSERT INTO admin_users(username, password_hash, role, disabled, created_at) VALUES (?, ?, ?, 0, ?)",
+                    (username, pw_hash, role, security.iso_now()),
+                )
+            except sqlite3.IntegrityError:
+                failed.append({"username": username, "reason": "数据库约束冲突；请检查用户名是否已存在"})
+                continue
+            created.append({"username": username, "password": gen})
         conn.commit()
-    return {"ok": True, "created": created, "skipped": skipped, "invalid": invalid}
+    return {"ok": True, "created": created, "skipped": skipped, "invalid": invalid, "invalid_details": invalid_details, "failed": failed}
 
 
 class AccountUpdatePayload(BaseModel):

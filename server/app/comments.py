@@ -84,6 +84,8 @@ def _settings() -> dict:
         "turnstile_requested": requested,
         "site_key": (ts.get("site_key") or "") if effective_turnstile else "",
         "turnstile_ready": bool(ts.get("configured") and ts.get("enabled")),
+        "turnstile_global_enabled": bool(ts.get("enabled")),
+        "turnstile_configured": bool(ts.get("configured")),
         "rate_limit": _to_int(s["comments_rate_limit"], DEFAULT_RATE_LIMIT, 0, MAX_RATE_LIMIT),
         "rate_window_minutes": _to_int(
             s["comments_rate_window_minutes"], DEFAULT_RATE_WINDOW_MINUTES, 1, MAX_RATE_WINDOW_MINUTES
@@ -113,6 +115,8 @@ def _admin_settings() -> dict:
         "turnstile_enabled": cfg["turnstile_enabled"],
         "turnstile": cfg["turnstile"],
         "turnstile_ready": cfg["turnstile_ready"],
+        "turnstile_global_enabled": cfg["turnstile_global_enabled"],
+        "turnstile_configured": cfg["turnstile_configured"],
         "rate_limit": cfg["rate_limit"],
         "rate_window_minutes": cfg["rate_window_minutes"],
         "comments_sw_overseas": cfg["sw_overseas"],
