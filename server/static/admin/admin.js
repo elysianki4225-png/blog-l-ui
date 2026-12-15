@@ -230,6 +230,7 @@ const dialogScrim = $('#dialogScrim');
 const dialogBox = $('#dialogBox');
 let dialogResolver = null;
 let dialogCloseTimer = null;
+let bulkCreatePending = false;
 function openDialog(html, extraClass = '') {
   // 上一个 confirm 还没被用户选择就被新弹层顶掉时，先把它的 Promise 结束掉，
   // 否则 dialogResolver 被覆盖，旧的 await 永远挂着（闭包 / 调用栈一起泄漏）。
@@ -277,8 +278,8 @@ function showInfoDialog(title, bodyHTML = '') {
     </div>`);
   box.querySelector('[data-dialog-ok]').addEventListener('click', () => closeDialog(true));
 }
-dialogScrim.addEventListener('click', (e) => { if (e.target === dialogScrim) closeDialog(null); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && dialogScrim.classList.contains('open')) closeDialog(null); });
+dialogScrim.addEventListener('click', (e) => { if (e.target === dialogScrim && !bulkCreatePending) closeDialog(null); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && dialogScrim.classList.contains('open') && !bulkCreatePending) closeDialog(null); });
 
 /* 站内单选弹层：不用浏览器原生 select / option 列表，手机和桌面都是同一套 UI */
 function optionPickerDialog({ title, options, value, onPick, note = '' }) {
@@ -308,18 +309,18 @@ function optionPickerDialog({ title, options, value, onPick, note = '' }) {
   if (focusTarget) focusTarget.focus();
 }
 
-function showPasswordsDialog(title, entries) {
+function showPasswordsDialog(title, entries, extraHtml = '') {
   // entries: [{username, password}] —— 仅展示一次
   const lines = entries.map(e => `${e.username}  →  ${e.password}`).join('\n');
   const box = openDialog(`
     <h2>${esc(title)}</h2>
-    <p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">以下为自动生成的随机密码，<b>仅展示这一次</b>，请立即复制保存。</p>
-    <div class="generated-list" id="generatedList">${esc(lines)}</div>
+    ${entries.length ? '<p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">以下为自动生成的随机密码，<b>仅展示这一次</b>，请立即复制保存。</p><div class="generated-list" id="generatedList">' + esc(lines) + '</div>' : ''}
+    ${extraHtml}
     <div class="dialog-actions">
-      <button class="btn btn-outlined" id="copyGeneratedBtn">${icon('copy', 'sm')}复制全部</button>
+      ${entries.length ? `<button class="btn btn-outlined" id="copyGeneratedBtn">${icon('copy', 'sm')}复制全部</button>` : ''}
       <button class="btn btn-filled" data-dialog-ok>知道了</button>
     </div>`);
-  $('#copyGeneratedBtn', box).addEventListener('click', async () => {
+  if (entries.length) $('#copyGeneratedBtn', box).addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(lines); snack('已复制到剪贴板'); }
     catch (e) { snack('复制失败，请手动选择复制'); }
   });
@@ -468,6 +469,8 @@ const NAV_PANE = {
 };
 let currentPage = 'dashboard';
 let currentPane = 'appearance';
+let settingsLoaded = false;
+let settingsLoading = false;
 let myCaps = new Set();
 
 function applyPane(pane) {
@@ -502,9 +505,12 @@ function activatePage(name) {
   if (page === 'ip') { loadVisits(1); loadBlocks(); }
   if (page === 'accounts') loadAccounts();
   if (page === 'settings') {
-    loadSettings();
+    // 设置卡片只是隐藏/显示；已载入后不重新拉取，避免切换面板覆盖尚未保存的输入。
+    if (!settingsLoaded) loadSettings();
     if (currentPane === 'storage') loadStorageInfo();
-    if (currentPane === 'security') { loadSessions(); loadAudit(); }
+    if (currentPane === 'security') { loadSessions(); loadAudit(); loadPasskeys(); }
+    if (currentPane === 'site') { loadSite(); if (myCaps.has('site')) loadFrontendInfo(); }
+    if (currentPane === 'network') loadNet();
   }
   if (page === 'posts') loadPosts(true);
   window.scrollTo(0, 0);
@@ -983,14 +989,14 @@ function renderHealth(h) {
   const fact = (label, value, hint) =>
     `<div class="health-fact"><span>${label}</span><b>${value}</b>${hint ? `<small>${hint}</small>` : ''}</div>`;
   facts.innerHTML = [
-    fact('磁盘剩余', disk.free ? fmtBytes(disk.free) : '未知', disk.total ? `共 ${fmtBytes(disk.total)}，已用 ${disk.used_pct}%` : ''),
+    fact('磁盘剩余', disk.available === false || !disk.total ? '无法读取' : fmtBytes(disk.free), disk.total ? `共 ${fmtBytes(disk.total)}，已用 ${disk.used_pct}%` : '空间状态未知'),
     fact('数据库', fmtBytes(h.db_bytes || 0), `${fmtNum(h.posts)} 篇文章（已发布 ${fmtNum(h.published)}）`),
     fact('缓存 / 本机媒体', `${fmtBytes(h.cache_bytes || 0)} / ${fmtBytes(h.media_bytes || 0)}`, ''),
     fact('还能写', h.room_posts ? fmtNum(h.room_posts) + ' 篇' : '未知', '按每篇约 40KB 估算'),
   ].join('');
   const items = h.warnings || [];
   if (!items.length) {
-    list.innerHTML = '<div class="health-ok"><span data-icon="checkCircle" data-icon-class="sm"></span>没有发现功能冲突，磁盘也够用。</div>';
+    list.innerHTML = '<div class="health-ok"><span data-icon="checkCircle" data-icon-class="sm"></span>没有发现已知功能冲突。</div>';
     if (window.hydrateIcons) hydrateIcons(list);
     return;
   }
@@ -3196,7 +3202,7 @@ $('#createAccountBtn').addEventListener('click', () => {
     <div class="field" style="margin-bottom:12px"><label for="naUser">用户名</label>
       <div class="field-box"><input id="naUser" type="text" placeholder="2-32 位字母/数字/-_." maxlength="32" autocomplete="off"></div></div>
     <div class="field" style="margin-bottom:12px"><label for="naPass">密码（留空则自动生成）</label>
-      <div class="field-box"><input id="naPass" type="text" placeholder="至少 8 位" autocomplete="off"></div></div>
+      <div class="field-box"><input id="naPass" type="password" placeholder="至少 8 位" autocomplete="new-password"><button type="button" class="btn btn-text" id="naPassToggle" aria-label="显示密码">显示</button></div></div>
     <div class="field"><label for="naRole">角色</label>
       <div class="field-box"><select id="naRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
         <option value="editor">编辑（只管文章与媒体）</option>
@@ -3210,6 +3216,12 @@ $('#createAccountBtn').addEventListener('click', () => {
       <button class="btn btn-filled" data-ok>创建</button>
     </div>`);
   box.querySelector('[data-cancel]').addEventListener('click', () => closeDialog(null));
+  box.querySelector('#naPassToggle').addEventListener('click', (e) => {
+    const input = box.querySelector('#naPass');
+    input.type = input.type === 'password' ? 'text' : 'password';
+    e.currentTarget.textContent = input.type === 'password' ? '显示' : '隐藏';
+    e.currentTarget.setAttribute('aria-label', input.type === 'password' ? '显示密码' : '隐藏密码');
+  });
   box.querySelector('[data-ok]').addEventListener('click', async () => {
     const username = box.querySelector('#naUser').value.trim();
     const password = box.querySelector('#naPass').value;
@@ -3228,7 +3240,7 @@ $('#createAccountBtn').addEventListener('click', () => {
 $('#bulkCreateBtn').addEventListener('click', () => {
   const box = openDialog(`
     <h2>批量建号</h2>
-    <p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">每行一个账号；格式：<code>用户名</code> 或 <code>用户名:密码</code>。密码留空时自动生成随机密码并在完成后统一展示。</p>
+    <p style="font-size:13px;color:var(--md-on-surface-variant);line-height:1.8">每行一个账号；格式：<code>用户名</code> 或 <code>用户名:密码</code>。密码留空时自动生成随机密码并在完成后统一展示。以 <code>#</code> 开头的整行作为注释；密码中的 <code>#</code> 会保留。大批量创建可能需要数分钟，请勿重复提交。</p>
     <textarea id="bulkUsersText" rows="9" spellcheck="false" style="width:100%;margin-top:12px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:12px 14px;background:var(--md-surface-container-low);outline:none;font-family:var(--mono);font-size:12px" placeholder="editor01&#10;editor02&#10;ops03:自定义密码123&#10;# 注释行忽略"></textarea>
     <div class="field" style="margin-top:12px"><label for="bulkRole">角色</label>
       <div class="field-box"><select id="bulkRole" style="flex:1;padding:12px 0;background:transparent;border:none;outline:none">
@@ -3237,21 +3249,67 @@ $('#bulkCreateBtn').addEventListener('click', () => {
         <option value="viewer">只读（只能看）</option>
         <option value="admin">管理员（全部权限）</option>
       </select></div></div>
+    <div id="bulkCreateStatus" class="field-hint" aria-live="polite"></div>
     <div class="dialog-actions">
       <button class="btn btn-text" data-cancel>取消</button>
       <button class="btn btn-filled" data-ok>批量创建</button>
     </div>`);
-  box.querySelector('[data-cancel]').addEventListener('click', () => closeDialog(null));
-  box.querySelector('[data-ok]').addEventListener('click', async () => {
+  const bulkCancel = box.querySelector('[data-cancel]');
+  const bulkSubmit = box.querySelector('[data-ok]');
+  let bulkOutcomeUncertain = false;
+  let retryConfirmationShown = false;
+  bulkCancel.addEventListener('click', () => closeDialog(null));
+  bulkSubmit.addEventListener('click', async () => {
+    if (bulkOutcomeUncertain) {
+      if (retryConfirmationShown) return;
+      retryConfirmationShown = true;
+      const status = box.querySelector('#bulkCreateStatus');
+      status.textContent = '请先检查账号列表。重复账号会被跳过，但自动生成的密码可能无法找回；确认后再重新提交。';
+      const confirmRetry = document.createElement('button');
+      confirmRetry.type = 'button';
+      confirmRetry.className = 'btn btn-text btn-sm';
+      confirmRetry.textContent = '我已检查，确认重试';
+      status.append(' ', confirmRetry);
+      confirmRetry.addEventListener('click', () => {
+        bulkOutcomeUncertain = false;
+        retryConfirmationShown = false;
+        bulkSubmit.click();
+      }, { once: true });
+      return;
+    }
     const text = box.querySelector('#bulkUsersText').value;
     const role = box.querySelector('#bulkRole').value;
+    const count = text.split(/\r?\n/).filter(line => line.trim() && !line.trimStart().startsWith('#')).length;
+    const timeout = Math.min(7200000, Math.max(120000, 60000 + count * 1000));
+    bulkCreatePending = true;
+    bulkSubmit.disabled = true;
+    bulkCancel.disabled = true;
+    bulkSubmit.textContent = '正在创建…';
+    box.querySelector('#bulkCreateStatus').textContent = `正在处理约 ${count} 行，预计可能需要数分钟。请保持此窗口打开；提交期间按钮已锁定，避免重复创建。`;
     try {
-      const r = await api('/api/admin/accounts/bulk', { method: 'POST', body: { text, role } });
+      const r = await api('/api/admin/accounts/bulk', { method: 'POST', body: { text, role }, timeout });
+      bulkCreatePending = false;
       closeDialog(true);
-      if (r.created.length) showPasswordsDialog(`已创建 ${r.created.length} 个账号`, r.created);
-      snack(`创建 ${r.created.length} 个${r.skipped.length ? `，跳过已存在 ${r.skipped.length} 个` : ''}${r.invalid.length ? `，无效 ${r.invalid.length} 行` : ''}`);
+      const details = [];
+      if (r.skipped.length) details.push(`<p><b>跳过（已存在） ${r.skipped.length} 个：</b>${r.skipped.map(esc).join('、')}</p>`);
+      const invalidDetails = r.invalid_details || (r.invalid || []).map(username => ({ username, reason: '数据无效' }));
+      if (invalidDetails.length) details.push(`<p><b>无效 ${invalidDetails.length} 行：</b><br>${invalidDetails.map(x => `第 ${Number(x.line) || '?'} 行（${esc(x.username || '账号')}）：${esc(x.reason || '数据无效')}`).join('<br>')}</p>`);
+      if (r.failed && r.failed.length) details.push(`<p><b>创建失败 ${r.failed.length} 个：</b><br>${r.failed.map(x => `${esc(x.username)}：${esc(x.reason)}`).join('<br>')}</p>`);
+      const generated = (r.created || []).filter(x => x.password);
+      showPasswordsDialog(`批量创建结果：成功 ${r.created.length} 个`, generated,
+        `<p>成功 ${r.created.length} 个；跳过 ${r.skipped.length} 个；无效 ${r.invalid.length} 行；失败 ${(r.failed || []).length} 个。</p>${details.join('')}`);
       loadAccounts();
-    } catch (e) { snack(e.message); }
+    } catch (e) {
+      bulkCreatePending = false;
+      bulkOutcomeUncertain = !e.status || e.status >= 500;
+      retryConfirmationShown = false;
+      bulkSubmit.disabled = false;
+      bulkCancel.disabled = false;
+      bulkSubmit.textContent = bulkOutcomeUncertain ? '检查后重试' : '重试批量创建';
+      box.querySelector('#bulkCreateStatus').textContent = bulkOutcomeUncertain
+        ? `${e.message}。上次结果不确定；请先检查账号列表。重试前会再次确认，避免重复建号或丢失自动生成密码。`
+        : e.message;
+    }
   });
 });
 
@@ -3280,14 +3338,22 @@ function fillCommentSettings(s) {
   if ($('#commentsSwCn')) $('#commentsSwCn').checked = !!s.comments_sw_cn;
   if ($('#commentsRateLimit')) $('#commentsRateLimit').value = s.comments_rate_limit !== undefined ? s.comments_rate_limit : (s.rate_limit ?? 5);
   if ($('#commentsRateWindow')) $('#commentsRateWindow').value = s.comments_rate_window_minutes !== undefined ? s.comments_rate_window_minutes : (s.rate_window_minutes ?? 10);
+  const globalTurnstileOn = s.turnstile_global_enabled !== undefined
+    ? !!s.turnstile_global_enabled
+    : !!s.turnstile_enabled;
+  const turnstileConfigured = s.turnstile_configured !== undefined
+    ? !!s.turnstile_configured
+    : !!(s.turnstile_site_key && s.turnstile_secret_set);
   const ready = s.turnstile_ready !== undefined
     ? !!s.turnstile_ready
-    : !!(s.turnstile_enabled && s.turnstile_site_key && s.turnstile_secret_set);
+    : !!(globalTurnstileOn && turnstileConfigured);
   const hint = $('#commentsTurnstileHint');
   if (hint) {
     hint.textContent = ready
       ? '已检测到全局 Turnstile；开启后每位访客留言前需完成一次验证'
-      : '全局 Turnstile 未开启或未配置密钥；开启后也会自动放行，不会锁死留言板';
+      : globalTurnstileOn
+        ? '全局 Turnstile 已开启但密钥不完整；请先完成配置，否则留言验证请求会失败。'
+        : '全局 Turnstile 未开启；留言验证开关暂不起作用。需要验证时，请先启用并配置完整密钥。';
   }
 }
 
@@ -3596,7 +3662,14 @@ if ($('#commentsSettingsSaveBtn')) $('#commentsSettingsSaveBtn').addEventListene
 });
 
 /* ---------- 设置 ---------- */
-async function loadSettings() {
+async function loadSettings(force = false) {
+  if (settingsLoaded && !force) return;
+  if (settingsLoading) {
+    if (!force) return;
+    while (settingsLoading) await new Promise(resolve => setTimeout(resolve, 25));
+    return loadSettings(force);
+  }
+  settingsLoading = true;
   try {
     const s = await api('/api/admin/settings');
     $('#tgStatusText').textContent = s.telegram_configured ? `已绑定 ${s.telegram_bot_token_masked} · ${s.telegram_chat_id}` : '未绑定（媒体存储于服务器磁盘）';
@@ -3646,15 +3719,13 @@ async function loadSettings() {
     fillTurnstileSettings(s);
     fillCommentSettings(s);
     renderBackupMeta(s);
-    loadSite();
-    loadNet();
-    if (myCaps.has('site')) loadFrontendInfo();
     const pref = ['auto', 'telegram', 'local'].includes(s.media_storage) ? s.media_storage : 'auto';
     $$('input[name="mediaStoragePref"]').forEach(r => { r.checked = r.value === pref; });
     syncChoiceCards();
+    settingsLoaded = true;
   } catch (e) { snack(e.message); }
+  finally { settingsLoading = false; }
   loadStorageInfo();
-  loadPasskeys();
 }
 
 function syncChoiceCards() {
@@ -3851,6 +3922,13 @@ function maybePromptTgBinding() {
     });
   }).catch(() => {});
 }
+function updateTelegramSavedUi(chatId, tokenProvided) {
+  const configured = !!chatId && (tokenProvided || $('#tgDot').classList.contains('ok'));
+  $('#tgDot').className = 'dot ' + (configured ? 'ok' : 'bad');
+  $('#tgStatusText').textContent = configured ? `已绑定 · ${chatId}` : '未绑定（媒体存储于服务器磁盘）';
+  $('#tgToken').value = '';
+  $('#tgToken').placeholder = configured ? '已保存（输入新 Token 可更换）' : '123456:ABC-DEF…';
+}
 $('#tgTokenToggle').addEventListener('click', () => {
   const input = $('#tgToken');
   input.type = input.type === 'password' ? 'text' : 'password';
@@ -3864,12 +3942,12 @@ $('#tgSaveBtn').addEventListener('click', async () => {
   try {
     await api('/api/admin/settings', { method: 'PUT', body: Object.assign({ verify: true }, body), timeout: 45000 });
     snack('Telegram 已保存并验证成功');
-    loadSettings();
+    updateTelegramSavedUi(chatId, !!token);
   } catch (e) {
     if (String(e.message).includes('仍然保存')) {
       const ok = await confirmDialog({ title: '无法连接 Telegram', bodyHTML: esc(e.message), confirmLabel: '仍然保存' });
       if (ok) {
-        try { await api('/api/admin/settings', { method: 'PUT', body: Object.assign({ verify: false }, body) }); snack('已保存（未验证连接）'); loadSettings(); }
+        try { await api('/api/admin/settings', { method: 'PUT', body: Object.assign({ verify: false }, body) }); snack('已保存（未验证连接）'); updateTelegramSavedUi(chatId, !!token); }
         catch (e2) { snack(e2.message); }
       }
     } else snack(e.message);
@@ -3960,6 +4038,7 @@ async function saveTurnstileSettings() {
     if (secret) body.turnstile_secret = secret;
     await api('/api/admin/settings', { method: 'PUT', body });
     snack('验证与风控设置已保存');
+    if (secret) { $('#tsSecret').value = ''; $('#tsSecretHint').textContent = 'Secret Key 已保存（输入新值可替换；留空保持原值）'; }
     loadSettings();
   } catch (e) { snack(e.message); }
   btn.disabled = false;
@@ -3971,6 +4050,7 @@ if ($('#tsSecretClear')) {
     try {
       await api('/api/admin/settings', { method: 'PUT', body: { turnstile_secret_clear: true } });
       snack('Secret Key 已清除');
+      $('#tsSecretHint').textContent = '还没设置（留空保存会保持原样）';
       loadSettings();
     } catch (e) { snack(e.message); }
   });
@@ -5736,6 +5816,7 @@ $('#backupTgBtn').addEventListener('click', async () => {
   try {
     const r = await api('/api/admin/backup', { method: 'POST' });
     snack(`已发送备份到 TG（${fmtBytes(r.bytes)}）`);
+    renderBackupMeta({ tg_backup_at: new Date().toISOString().replace('Z', ''), tg_backup_name: r.filename });
     loadSettings();
   } catch (e) { snack(e.message); }
 });
@@ -5773,7 +5854,7 @@ if ($('#importFile')) {
       snack(`导入完成：${r.posts} 篇文章、${r.media} 个媒体、${r.blocks} 条封禁；快照 ${r.snapshot}`);
       if (hint) hint.textContent = `导入完成，已恢复 ${r.posts} 篇文章。旧数据快照：${r.snapshot}`;
       loadDashboard();
-      loadSettings();
+      loadSettings(true);
     } catch (err) {
       if (hint) hint.textContent = '导入失败：' + err.message;
       snack(err.message);
@@ -5837,7 +5918,7 @@ if ($('#settingsImportFile')) {
           (r.skipped && r.skipped.length ? `，跳过 ${r.skipped.length} 项（${r.skipped.slice(0, 6).join('、')}${r.skipped.length > 6 ? '…' : ''}）` : '') +
           (r.note ? `。${r.note}` : '');
       }
-      loadSettings();
+      loadSettings(true);
       loadDashboard();
     } catch (err) {
       if (hint) hint.textContent = '导入失败：' + err.message;
@@ -5860,7 +5941,7 @@ if ($('#importTgBtn')) {
       const r = await api('/api/admin/import/tg?confirm=1', { method: 'POST', body: {} , timeout: 120000 });
       snack(`已从 TG 恢复：${r.posts} 篇文章、${r.media} 个媒体；快照 ${r.snapshot}`);
       loadDashboard();
-      loadSettings();
+      loadSettings(true);
     } catch (e) { snack(e.message); }
     btn.disabled = false;
   });
@@ -5883,7 +5964,7 @@ if ($('#resetBtn')) {
     try {
       const r = await api('/api/admin/settings/reset', { method: 'POST', body: { scope, confirm: true } });
       snack(`已恢复默认（清理 ${r.cleared.length} 项）`);
-      loadSettings();
+      loadSettings(true);
     } catch (e) { snack(e.message); }
     btn.disabled = false;
   });

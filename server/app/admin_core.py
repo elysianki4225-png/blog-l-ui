@@ -861,6 +861,13 @@ async def put_settings(payload: SettingsPayload, request: Request):
         updates["cors_origins"] = "\n".join(parsed)
     if payload.cors_enabled is not None:
         updates["cors_enabled"] = "1" if payload.cors_enabled else "0"
+    # 校验最终生效的组合配置，避免 Turnstile 被启用但缺密钥导致前台 503。
+    current_ts = common.get_settings_dict(["turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard", "turnstile_site_key", "turnstile_secret"])
+    effective_ts = {**current_ts, **updates}
+    ts_required = any(effective_ts.get(k) == "1" for k in ("turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard"))
+    ts_touched = any(k in updates for k in ("turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard", "turnstile_site_key", "turnstile_secret"))
+    if ts_touched and ts_required and not (effective_ts.get("turnstile_site_key") and effective_ts.get("turnstile_secret")):
+        raise HTTPException(status_code=400, detail="Turnstile 已启用但密钥不完整；请填写 Site Key 与 Secret Key，或先关闭所有 Turnstile 开关。")
     # 所有校验通过后一次性落库；任何一项失败都不会留下半套配置。
     common.set_settings(updates)
     if turnstile_changed:
@@ -1549,6 +1556,13 @@ def restore_settings_bundle(raw: bytes) -> dict:
             continue
         updates[key] = cleaned
         applied.append(key)
+    # 避免导入不完整密钥后开启验证，导致访客入口无法使用。
+    current_ts = common.get_settings_dict(["turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard", "turnstile_site_key", "turnstile_secret"])
+    effective_ts = {**current_ts, **updates}
+    ts_required = any(effective_ts.get(k) == "1" for k in ("turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard"))
+    ts_touched = any(k in updates for k in ("turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard", "turnstile_site_key"))
+    if ts_touched and ts_required and not (effective_ts.get("turnstile_site_key") and effective_ts.get("turnstile_secret")):
+        raise HTTPException(status_code=400, detail="导入设置会启用未配置完整的 Turnstile；请补齐密钥后再导入。")
     # 一次性写入：避免中途数据库报错时只导入了一半设置。
     common.set_settings(updates)
     if any(k.startswith("turnstile_") or k in ("risk_scan_block", "risk_preview_block") for k in applied):
