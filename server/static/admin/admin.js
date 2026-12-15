@@ -986,13 +986,14 @@ function renderHealth(h) {
   const list = $('#healthList');
   if (!facts || !list) return;
   const disk = h.disk || {};
+  const diskKnown = disk.available !== false && Number(disk.total) > 0;
   const fact = (label, value, hint) =>
     `<div class="health-fact"><span>${label}</span><b>${value}</b>${hint ? `<small>${hint}</small>` : ''}</div>`;
   facts.innerHTML = [
-    fact('磁盘剩余', disk.available === false || !disk.total ? '无法读取' : fmtBytes(disk.free), disk.total ? `共 ${fmtBytes(disk.total)}，已用 ${disk.used_pct}%` : '空间状态未知'),
+    fact('磁盘剩余', diskKnown ? fmtBytes(disk.free) : '无法读取', diskKnown ? `共 ${fmtBytes(disk.total)}，已用 ${disk.used_pct}%` : '空间状态未知'),
     fact('数据库', fmtBytes(h.db_bytes || 0), `${fmtNum(h.posts)} 篇文章（已发布 ${fmtNum(h.published)}）`),
     fact('缓存 / 本机媒体', `${fmtBytes(h.cache_bytes || 0)} / ${fmtBytes(h.media_bytes || 0)}`, ''),
-    fact('还能写', h.room_posts ? fmtNum(h.room_posts) + ' 篇' : '未知', '按每篇约 40KB 估算'),
+    fact('还能写', diskKnown ? fmtNum(h.room_posts || 0) + ' 篇' : '未知', '按每篇约 40KB 估算'),
   ].join('');
   const items = h.warnings || [];
   if (!items.length) {
@@ -1790,6 +1791,12 @@ async function savePost(status) {
 }
 $('#saveDraftBtn').addEventListener('click', () => savePost('draft'));
 $('#publishBtn').addEventListener('click', () => savePost('published'));
+document.addEventListener('keydown', (event) => {
+  if (currentPage !== 'editor' || event.defaultPrevented || event.altKey
+      || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
+  event.preventDefault();
+  savePost('draft');
+});
 
 $('#editorUploadBtn').addEventListener('click', () => $('#editorFileInput').click());
 if ($('#insertLinkBtn')) $('#insertLinkBtn').addEventListener('click', () => {
@@ -2206,7 +2213,34 @@ $('#mediaGrid').addEventListener('click', async (e) => {
 
 
 /* ---------- 友链 ---------- */
-const friendsState = { items: [], editing: 0, loading: false };
+const friendsState = { items: [], editing: 0, loading: false, refreshQueued: false, dirty: false };
+window.addEventListener('beforeunload', (event) => {
+  if (!friendsState.dirty) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+function setFriendDirty(dirty) {
+  friendsState.dirty = !!dirty;
+  const chip = $('#friendDirtyChip');
+  if (chip) chip.hidden = !friendsState.dirty;
+  const label = $('#friendSaveLabel');
+  if (label) label.textContent = friendsState.editing ? '保存更改' : '保存友链';
+}
+function updateFriendAvatarPreview() {
+  const box = $('#friendAvatarPreview');
+  const img = $('#friendAvatarPreviewImg');
+  if (!box || !img) return;
+  const raw = ($('#friendAvatar')?.value || '').trim();
+  if (!raw || !(raw.startsWith('/media/') || raw.startsWith('/static/') || /^https?:\/\//i.test(raw))) {
+    box.hidden = true;
+    img.removeAttribute('src');
+    return;
+  }
+  img.onerror = () => { box.hidden = true; img.removeAttribute('src'); };
+  img.onload = () => { box.hidden = false; };
+  img.referrerPolicy = 'no-referrer';
+  img.src = raw;
+}
 
 function friendAvatarNode(item) {
   const wrap = document.createElement('span');
@@ -2264,11 +2298,15 @@ function renderFriendsAdmin() {
       main.appendChild(desc);
     }
     row.appendChild(main);
-    const chip = document.createElement('span');
-    chip.className = 'chip' + (item.enabled ? ' primary' : ' outline');
-    chip.textContent = item.enabled ? '显示' : '隐藏';
     const actions = document.createElement('span');
     actions.className = 'friend-admin-actions';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = `friend-status-toggle${item.enabled ? ' is-enabled' : ''}`;
+    toggle.dataset.friendToggle = String(item.id);
+    toggle.setAttribute('aria-pressed', item.enabled ? 'true' : 'false');
+    toggle.setAttribute('aria-label', `${item.enabled ? '隐藏' : '显示'}友链 ${item.name}`);
+    toggle.textContent = item.enabled ? '显示中' : '已隐藏';
     const edit = document.createElement('button');
     edit.type = 'button';
     edit.className = 'icon-btn small';
@@ -2281,7 +2319,7 @@ function renderFriendsAdmin() {
     del.dataset.friendDelete = String(item.id);
     del.setAttribute('aria-label', `删除 ${item.name}`);
     del.innerHTML = icon('trash', 'sm');
-    actions.append(chip, edit, del);
+    actions.append(toggle, edit, del);
     row.appendChild(actions);
     list.appendChild(row);
   });
@@ -2289,7 +2327,7 @@ function renderFriendsAdmin() {
 }
 
 async function loadFriends() {
-  if (friendsState.loading) return;
+  if (friendsState.loading) { friendsState.refreshQueued = true; return; }
   friendsState.loading = true;
   const list = $('#friendAdminList');
   if (list) list.innerHTML = '<div class="friend-admin-empty">正在加载友链…</div>';
@@ -2302,6 +2340,10 @@ async function loadFriends() {
     snack(e.message);
   } finally {
     friendsState.loading = false;
+    if (friendsState.refreshQueued) {
+      friendsState.refreshQueued = false;
+      void loadFriends();
+    }
   }
 }
 
@@ -2319,6 +2361,8 @@ function resetFriendForm() {
   if (title) title.textContent = '添加友链';
   const cancel = $('#friendCancelBtn');
   if (cancel) cancel.hidden = true;
+  setFriendDirty(false);
+  updateFriendAvatarPreview();
 }
 
 function fillFriendForm(item) {
@@ -2335,6 +2379,8 @@ function fillFriendForm(item) {
   if (title) title.textContent = '编辑友链';
   const cancel = $('#friendCancelBtn');
   if (cancel) cancel.hidden = false;
+  setFriendDirty(false);
+  updateFriendAvatarPreview();
   const card = $('#friendName');
   if (card) card.focus({ preventScroll: true });
 }
@@ -2344,6 +2390,7 @@ $('#friendSaveBtn')?.addEventListener('click', async () => {
   const url = ($('#friendUrl').value || '').trim();
   if (!name) { snack('请填写友链名称'); $('#friendName').focus(); return; }
   if (!/^https?:\/\//i.test(url)) { snack('友链链接必须以 http:// 或 https:// 开头'); $('#friendUrl').focus(); return; }
+  if (friendsState.editing && !friendsState.dirty) { snack('没有需要保存的修改'); return; }
   const body = {
     name,
     url,
@@ -2368,9 +2415,127 @@ $('#friendSaveBtn')?.addEventListener('click', async () => {
   finally { done(); }
 });
 $('#friendCancelBtn')?.addEventListener('click', resetFriendForm);
+$('#friendFormCard')?.addEventListener('input', (event) => {
+  if (event.target.matches('input:not([type="file"]), textarea')) {
+    setFriendDirty(true);
+    if (event.target.id === 'friendAvatar') updateFriendAvatarPreview();
+  }
+});
+$('#friendFormCard')?.addEventListener('change', (event) => {
+  if (event.target.matches('input:not([type="file"]), textarea')) setFriendDirty(true);
+});
+$('#friendAvatarUploadBtn')?.addEventListener('click', () => $('#friendAvatarFile')?.click());
+$('#friendAvatarFile')?.addEventListener('change', async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  if (!isDisplayImageFile(file)) { snack('请选择 PNG / JPG / WebP / GIF / AVIF / BMP / ICO 图片'); return; }
+  if (file.size > 8 * 1024 * 1024) { snack('友链图标不能超过 8MB'); return; }
+  const button = $('#friendAvatarUploadBtn');
+  const oldHTML = button.innerHTML;
+  button.disabled = true;
+  try {
+    const fd = new FormData();
+    fd.append('file', file, file.name || 'friend-icon.png');
+    const uploaded = await uploadFormWithProgress('/api/admin/friends/avatar', fd, `正在上传友链图标 ${file.name}`, 300000);
+    $('#friendAvatar').value = uploaded.url;
+    setFriendDirty(true);
+    updateFriendAvatarPreview();
+    snack(uploaded.warning ? `图片已上传；保存友链后生效（${uploaded.warning}）` : '图片已上传，保存友链后生效');
+  } catch (error) { snack(error.message || '图标上传失败'); }
+  finally { button.disabled = false; button.innerHTML = oldHTML; hydrateIcons(button); }
+});
+$('#friendFaviconBtn')?.addEventListener('click', async () => {
+  const raw = ($('#friendUrl')?.value || '').trim();
+  let site;
+  try { site = new URL(raw); } catch (_) { snack('请先填写有效的友链地址'); $('#friendUrl')?.focus(); return; }
+  const host = site.hostname.toLowerCase().replace(/\.$/, '');
+  const privateLooking = !host.includes('.') || host === 'localhost' || host.endsWith('.localhost')
+    || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.test')
+    || host.endsWith('.home') || host.endsWith('.lan') || host.endsWith('.onion')
+    || host.endsWith('.arpa') || host.endsWith('.intranet') || host.endsWith('.localdomain')
+    || host.startsWith('[') || /^\d+(?:\.\d+){3}$/.test(host);
+  if (site.protocol !== 'https:' || site.username || site.password || (site.port && site.port !== '443') || privateLooking) {
+    snack('仅支持标准 HTTPS 公网域名的站点图标；本地地址、IP 地址和非标准端口不抓取');
+    return;
+  }
+  const button = $('#friendFaviconBtn');
+  button.disabled = true;
+  const candidates = ['/favicon.ico', '/favicon.png', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'];
+  try {
+    for (const path of candidates) {
+      const candidate = new URL(path, site.origin).href;
+      const found = await new Promise((resolve) => {
+        const img = new Image();
+        let settled = false;
+        const finish = (ok) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(ok);
+        };
+        const timer = setTimeout(() => {
+          img.onload = null;
+          img.onerror = null;
+          img.src = 'data:,';
+          finish(false);
+        }, 4000);
+        img.referrerPolicy = 'no-referrer';
+        img.onload = () => finish(img.naturalWidth > 0 && img.naturalHeight > 0);
+        img.onerror = () => finish(false);
+        img.src = candidate;
+      });
+      if (!found) continue;
+      $('#friendAvatar').value = candidate;
+      setFriendDirty(true);
+      updateFriendAvatarPreview();
+      snack('找到站点图标；保存友链后生效');
+      return;
+    }
+    snack('常见图标路径都没找到，请改用本地上传');
+  } finally { button.disabled = false; }
+});
 $('#friendAdminList')?.addEventListener('click', async (e) => {
+  const toggleBtn = e.target.closest('[data-friend-toggle]');
+  if (toggleBtn) {
+    const item = friendsState.items.find((it) => Number(it.id) === Number(toggleBtn.dataset.friendToggle));
+    if (!item) return;
+    if (friendsState.editing === Number(item.id) && friendsState.dirty) {
+      snack('当前表单有未保存修改，请先保存或取消，再切换显示状态');
+      return;
+    }
+    const enabled = !item.enabled;
+    toggleBtn.disabled = true;
+    try {
+      await api(`/api/admin/friends/${item.id}`, {
+        method: 'PUT',
+        body: {
+          name: item.name, url: item.url, description: item.description, avatar: item.avatar,
+          sort_order: item.sort_order, enabled,
+        },
+      });
+      item.enabled = enabled;
+      toggleBtn.classList.toggle('is-enabled', enabled);
+      toggleBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+      toggleBtn.setAttribute('aria-label', `${enabled ? '隐藏' : '显示'}友链 ${item.name}`);
+      toggleBtn.textContent = enabled ? '显示中' : '已隐藏';
+      if (friendsState.editing === Number(item.id)) $('#friendEnabled').checked = enabled;
+      snack(enabled ? '友链已显示' : '友链已隐藏');
+    } catch (error) { snack(error.message || '切换友链状态失败'); }
+    finally { toggleBtn.disabled = false; }
+    return;
+  }
   const editBtn = e.target.closest('[data-friend-edit]');
   if (editBtn) {
+    if (friendsState.dirty) {
+      const discard = await confirmDialog({
+        title: '放弃未保存的修改？',
+        bodyHTML: '切换到另一条友链会覆盖当前表单里的修改。',
+        confirmLabel: '放弃并继续',
+        danger: true,
+      });
+      if (!discard) return;
+    }
     const item = friendsState.items.find((it) => Number(it.id) === Number(editBtn.dataset.friendEdit));
     if (item) fillFriendForm(item);
     return;

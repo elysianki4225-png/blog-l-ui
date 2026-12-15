@@ -252,7 +252,9 @@
               </div>
             </div>
           </div>
-          <div class="editor-actions">
+        </div>
+        <div class="card editor-action-card">
+          <div class="editor-actions" aria-label="文章编辑工具和保存操作">
             <button class="btn btn-outlined" id="editorUploadBtn"><span data-icon="image"></span>插入图片/视频/音频</button>
             <input type="file" id="editorFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden>
             <button class="btn btn-text btn-sm" id="insertAudioBtn" type="button" title="上传音频并插入播放器"><span data-icon="music" data-icon-class="sm"></span>音频</button>
@@ -266,7 +268,7 @@
               <span data-icon="flag" data-icon-class="sm"></span>置顶文章
             </label>
             <div class="spacer"></div>
-            <button class="btn btn-tonal" id="saveDraftBtn"><span data-icon="save"></span>保存草稿</button>
+            <button class="btn btn-tonal" id="saveDraftBtn" title="保存草稿（Ctrl/⌘ + S）" aria-keyshortcuts="Control+S Meta+S"><span data-icon="save"></span>保存草稿</button>
             <button class="btn btn-filled" id="publishBtn"><span data-icon="send"></span>发布</button>
           </div>
         </div>
@@ -489,8 +491,8 @@
       <section class="admin-page" data-page="friends" aria-label="友链管理">
         <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>友链会显示在博客前台侧边栏；最多 200 条，默认按排序值从小到大显示（数字越小越靠前），关闭「显示」后不会出现在前台。</span></div>
         <div class="community-grid community-grid-friends">
-          <div class="card panel">
-            <h2><span data-icon="plus" data-icon-class="sm"></span><span id="friendFormTitle">添加友链</span></h2>
+          <div class="card panel" id="friendFormCard">
+            <h2><span data-icon="plus" data-icon-class="sm"></span><span id="friendFormTitle">添加友链</span><span class="chip error" id="friendDirtyChip" hidden>有未保存修改</span></h2>
             <div class="field">
               <label for="friendName">名称 <span class="required">*</span></label>
               <div class="field-box"><input id="friendName" type="text" maxlength="60" placeholder="例如：山间来信"></div>
@@ -504,9 +506,17 @@
               <div class="field-box"><textarea id="friendDesc" rows="3" maxlength="200" placeholder="一句想让访客看到的话"></textarea></div>
             </div>
             <div class="field">
-              <label for="friendAvatar">头像 / 图标地址</label>
-              <div class="field-box"><input id="friendAvatar" type="text" maxlength="500" placeholder="/media/12 或 https://…（可留空）" autocomplete="off" spellcheck="false"></div>
-              <span class="field-hint">留空时显示名称首字；支持站内媒体路径或 http(s) 图片。</span>
+              <label for="friendAvatar">头像 / 站点图标</label>
+              <div class="field-box"><input id="friendAvatar" type="text" maxlength="500" placeholder="本地上传后自动填写；也可填 /media/12 或 https://…" autocomplete="off" spellcheck="false"></div>
+              <div class="friend-avatar-tools">
+                <div class="friend-avatar-preview" id="friendAvatarPreview" hidden><img id="friendAvatarPreviewImg" alt="友链图标预览"></div>
+                <div class="friend-avatar-buttons">
+                  <button class="btn btn-outlined btn-sm" id="friendAvatarUploadBtn" type="button"><span data-icon="upload" data-icon-class="sm"></span>本地上传图片</button>
+                  <input type="file" id="friendAvatarFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp,image/x-icon" hidden>
+                  <button class="btn btn-text btn-sm" id="friendFaviconBtn" type="button"><span data-icon="globe" data-icon-class="sm"></span>获取站点图标</button>
+                </div>
+              </div>
+              <span class="field-hint">留空时显示名称首字。上传图片保存在本站；抓取只尝试 HTTPS 网站常见图标路径，不经过服务器代理、不执行网站脚本。确认抓取会让当前浏览器直接访问该站图标（目标站可能重定向），保存远程图标后访客浏览器也会访问该站；仅抓取可信站点，不确定时请用本地上传。</span>
             </div>
             <div class="friend-form-row">
               <div class="field">
@@ -519,7 +529,7 @@
               </div>
             </div>
             <div class="editor-actions" style="margin-top:0">
-              <button class="btn btn-filled" id="friendSaveBtn" type="button"><span data-icon="save"></span>保存友链</button>
+              <button class="btn btn-filled" id="friendSaveBtn" type="button"><span data-icon="save"></span><span id="friendSaveLabel">保存友链</span></button>
               <button class="btn btn-text" id="friendCancelBtn" type="button" hidden>取消编辑</button>
             </div>
           </div>

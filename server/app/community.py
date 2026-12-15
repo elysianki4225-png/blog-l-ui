@@ -154,6 +154,19 @@ class FriendPayload(BaseModel):
     enabled: bool = True
 
 
+@router.post("/api/admin/friends/avatar")
+async def upload_friend_avatar(request: Request, file: UploadFile = File(...)):
+    common.require_cap(request, "settings")
+    mime = (file.content_type or "").split(";", 1)[0].strip().lower()
+    # 部分移动端上传会把合法图片标成空类型或 octet-stream；让 store_upload
+    # 按文件扩展名回退判断。明确报成文本/视频等其它 MIME 时仍直接拒绝。
+    if mime not in ("", "application/octet-stream") and not is_display_image_mime(mime):
+        raise HTTPException(status_code=400, detail="请上传 PNG / JPG / WebP / GIF / AVIF / BMP / ICO 图片")
+    return await media_store.store_upload(
+        file, kind="library", image_only=True, max_bytes=8 * 1024 * 1024
+    )
+
+
 @router.get("/api/friends")
 async def public_friends():
     return {"items": get_public_friends()}
