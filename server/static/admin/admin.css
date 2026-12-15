@@ -130,6 +130,37 @@
 .editor-sub { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
 .slug-input { border: none; border-bottom: 1px dashed var(--md-outline-variant); background: transparent; outline: none; padding: 6px 2px; font-size: 13px; color: var(--md-on-surface-variant); width: 220px; font-family: var(--mono); }
 .editor-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+.editor-action-card {
+  position: sticky;
+  top: 68px;
+  z-index: 35;
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  background: var(--md-surface);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: 0 4px 14px rgba(30, 40, 55, .08);
+}
+.editor-action-card .editor-actions { margin: 0; }
+.editor-action-card .spacer { flex: 1 1 12px; }
+.editor-pane textarea { min-height: 0; }
+.preview-pane { flex: 1; min-height: 0; max-height: none; }
+@media (min-width: 1081px) {
+  .editor-pane { height: min(72vh, 760px); }
+}
+@media (max-width: 1080px) {
+  .editor-action-card { top: calc(58px + env(safe-area-inset-top)); }
+  .editor-pane { height: min(68dvh, 620px); min-height: 400px; }
+}
+@media (max-width: 640px) {
+  .editor-action-card { padding: 8px; }
+  .editor-actions { gap: 6px; }
+  .editor-action-card .spacer { display: none; }
+  .editor-action-card #editorUploadBtn { flex-basis: 100%; }
+  .editor-action-card #saveDraftBtn,
+  .editor-action-card #publishBtn { flex: 1 1 calc(50% - 6px); }
+  .editor-pane { height: min(62dvh, 560px); min-height: 400px; }
+  .editor-layout { gap: 10px; }
+}
 
 /* —— 媒体库 —— */
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; align-items: start; }
@@ -2551,6 +2582,12 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
 .friend-form-row { display: flex; align-items: flex-start; gap: 14px; }
 .friend-form-row > .field { flex: 0 1 150px; }
 .friend-enabled-row { flex: 1; min-width: 0; border: none; padding: 6px 0 0; }
+#friendFormCard h2 { flex-wrap: wrap; }
+.friend-avatar-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.friend-avatar-preview { width: 56px; height: 56px; flex: none; overflow: hidden; display: grid; place-items: center; border: 1px solid var(--md-outline-variant); border-radius: 12px; background: var(--md-surface-container-low); }
+.friend-avatar-preview[hidden] { display: none; }
+.friend-avatar-preview img { width: 100%; height: 100%; display: block; object-fit: contain; }
+.friend-avatar-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .friend-admin-list { display: flex; flex-direction: column; gap: 8px; }
 .friend-admin-item {
@@ -2577,8 +2614,16 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
 .friend-admin-item .friend-admin-main a,
 .friend-admin-item .friend-admin-main span { display: block; font-size: 11px; color: var(--md-on-surface-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .friend-admin-item .friend-admin-main a { color: var(--md-primary); text-decoration: none; }
-.friend-admin-item .friend-admin-actions { display: flex; align-items: center; gap: 2px; flex: none; }
-.friend-admin-item .chip { height: 24px; font-size: 10px; }
+.friend-admin-item .friend-admin-actions { display: flex; align-items: center; gap: 5px; flex: none; }
+.friend-status-toggle {
+  min-height: 32px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--md-outline-variant); background: var(--md-surface);
+  color: var(--md-on-surface-variant); font: inherit; font-size: 11px; font-weight: 600;
+  white-space: nowrap; cursor: pointer; transition: background var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast);
+}
+.friend-status-toggle.is-enabled { border-color: color-mix(in srgb, var(--md-success) 42%, var(--md-outline-variant)); background: color-mix(in srgb, var(--md-success) 10%, var(--md-surface)); color: var(--md-success); }
+.friend-status-toggle:hover:not(:disabled) { border-color: var(--md-primary); }
+.friend-status-toggle:disabled { opacity: .65; cursor: progress; }
 .friend-admin-empty { padding: 28px 10px; text-align: center; font-size: 12px; color: var(--md-on-surface-variant); }
 
 .album-drop {
@@ -2643,6 +2688,9 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
   .album-admin-item img { aspect-ratio: 1; }
   .friend-form-row { flex-direction: column; gap: 0; }
   .friend-form-row > .field { width: 100%; }
+  .friend-admin-item { flex-wrap: wrap; }
+  .friend-admin-item .friend-admin-main { flex-basis: calc(100% - 52px); }
+  .friend-admin-item .friend-admin-actions { margin-left: auto; }
   .album-drop { padding: 12px; }
 }
 
