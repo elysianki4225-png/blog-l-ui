@@ -47,7 +47,8 @@ def _cache_path(path: Path) -> Optional[Path]:
     if not st.st_size or st.st_size > MAX_SOURCE_BYTES:
         return None
     key = hashlib.sha1(
-        f"{path}\0{st.st_mtime_ns}\0{st.st_size}\0{THUMB_MAX_SIDE}".encode("utf-8")
+        f"{path}\0{st.st_mtime_ns}\0{st.st_size}\0{THUMB_MAX_SIDE}".encode("utf-8"),
+        usedforsecurity=False,
     ).hexdigest()[:24]
     return THUMB_DIR / f"{key}.jpg"
 
@@ -97,7 +98,7 @@ def _encode(src: Path, dst: Path) -> bool:
 def _media_path(media_id: int, stamp: str = "") -> Path:
     # stamp 用文件大小/创建时间/类型做指纹：备份导入后同一个 id 换了文件时，
     # 旧缩略图不会继续冒充新文件。
-    key = hashlib.sha1(str(stamp or "").encode("utf-8")).hexdigest()[:10]
+    key = hashlib.sha1(str(stamp or "").encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
     return THUMB_DIR / f"media-{int(media_id)}-{key}.jpg"
 
 

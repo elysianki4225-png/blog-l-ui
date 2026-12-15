@@ -229,16 +229,19 @@ def _tls_probe(host: str, port: int, verify: bool, mode: str = "auto") -> dict:
 
 
 async def _check_through_caddy(host: str, domain: site_config.DomainConfig) -> dict:
-    if domain.tls_mode == "off":
-        port, scheme = domain.http_port, "http"
-    else:
-        port, scheme = domain.https_port, "https"
-    url = f"{scheme}://127.0.0.1:{port}/healthz"
+    use_tls = domain.tls_mode != "off"
+    port = domain.https_port if use_tls else domain.http_port
+    scheme = "https" if use_tls else "http"
     try:
-        async with httpx.AsyncClient(timeout=8.0, verify=False, follow_redirects=False) as client:
-            r = await client.get(url, headers={"Host": host})
-        ok = r.status_code == 200
-        return {"name": "Caddy 路由", "ok": ok, "detail": f"Host: {host} → {scheme} 127.0.0.1:{port} 返回 {r.status_code}"}
+        # 固定连接回环地址，TLS SNI/Host 仍使用站点域名。公开自动证书必须通过
+        # 系统信任链和主机名校验；仅 internal/origin 模式使用非公信 CA，沿用
+        # _pinned_healthcheck 的显式兼容策略，不把任意域名重新解析到公网。
+        verify_tls = domain.tls_mode == "auto"
+        status, _headers = await _pinned_healthcheck(
+            host, port, ["127.0.0.1"], use_tls=use_tls, verify_tls=verify_tls,
+        )
+        ok = status == 200
+        return {"name": "Caddy 路由", "ok": ok, "detail": f"Host: {host} → {scheme} 127.0.0.1:{port} 返回 {status}"}
     except Exception as e:
         return {"name": "Caddy 路由", "ok": False, "detail": f"经 127.0.0.1:{port} 访问失败：{e}"}
 
@@ -293,9 +296,10 @@ async def _public_host_check(host: str) -> tuple[bool, str, list[str]]:
 
 async def _pinned_healthcheck(host: str, port: int, addresses: list[str],
                               use_tls: bool, verify_tls: bool) -> tuple[int, dict[str, str]]:
-    """只连接已经校验过的 IP，同时保留原 Host 与 TLS SNI；绝不重新解析 host。
+    """只连接调用方提供并已校验的 IP，同时保留原 Host 与 TLS SNI；绝不重新解析 host。
 
     仅发起固定的 GET /healthz，并仅读取状态行和响应头；不跟随重定向、不读取响应体。
+    调用方可以传入已通过公网地址检查的地址，也可以传入固定的回环地址。
     """
     errors = []
     for address in addresses:
@@ -359,7 +363,7 @@ async def _pinned_healthcheck(host: str, port: int, addresses: list[str],
                     await writer.wait_closed()
                 except Exception:
                     pass
-    raise OSError("所有已校验的公网地址均连接失败：" + "；".join(errors[:3]))
+    raise OSError("所有指定地址均连接失败：" + "；".join(errors[:3]))
 
 
 async def _check_public(host: str, domain: site_config.DomainConfig) -> dict:
