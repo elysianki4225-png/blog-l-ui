@@ -25,8 +25,8 @@
   var LABELS = { light: '亮色', dark: '暗色', system: '跟随设备' };
   var ICON_NAMES = { light: 'sun', dark: 'moon', system: 'monitor' };
   var FALLBACK_URL = '/static/shared/avatar-placeholder.jpg';
-  var DARK_BG = '#181825';
-  var LIGHT_BG = '#FFFCF9';
+  var DARK_BG = '#1C1B19';
+  var LIGHT_BG = '#FBF8F1';
 
   var root = document.documentElement;
   var mql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
@@ -110,6 +110,9 @@
   function paint() {
     var resolved = resolve(mode);
     root.setAttribute('data-theme', resolved);
+    if (document.body && document.body.classList.contains('blog-body')) {
+      root.setAttribute('data-paper', resolved === 'dark' ? 'carbon' : 'cream');
+    }
     root.setAttribute('data-theme-mode', mode);
     root.style.colorScheme = resolved;
 
