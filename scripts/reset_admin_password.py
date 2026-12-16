@@ -21,29 +21,100 @@ FACTORY_USER = "root"
 
 
 def _fix_data_owner() -> None:
-    """把脚本以 root 写过的数据库/WAL 交还 myblog，避免服务变成只读。
-
-    myblog.service 以 User=myblog 运行，data/ 是 700；root 跑 sqlite 时可能
-    新建 root 所有的 -wal/-shm。这里只 chown，不改内容，失败也不影响脚本输出。
-    """
+    """只对数据目录本身和普通数据库文件做 no-follow chown。"""
+    if os.geteuid() != 0:
+        return
     try:
         import pwd
+        import stat
         pw = pwd.getpwnam("myblog")
     except (KeyError, ImportError):
         return
     data_dir = INSTALL_DIR / "data"
-    paths = [data_dir]
     try:
-        paths.extend(data_dir.glob("blog.db*"))
-        paths.append(data_dir / "secret_key")
+        st = os.lstat(data_dir)
+        if not stat.S_ISDIR(st.st_mode):
+            return
+        os.chown(data_dir, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
     except OSError:
-        pass
-    for path in paths:
+        return
+    for name in ("blog.db", "blog.db-wal", "blog.db-shm", "blog.db-journal", "secret_key"):
+        path = data_dir / name
         try:
-            if path.exists():
-                os.chown(path, pw.pw_uid, pw.pw_gid)
+            st = os.lstat(path)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                os.chown(path, pw.pw_uid, pw.pw_gid, follow_symlinks=False)
         except OSError:
             pass
+
+
+def _drop_root_to_app_user() -> bool:
+    """Run database maintenance as myblog, never as root on app-writable DB paths."""
+    if os.geteuid() != 0:
+        return True
+    try:
+        import pwd
+        import stat
+        user = pwd.getpwnam("myblog")
+    except ImportError:
+        print("[x] 当前系统不支持安全降权；拒绝以 root 维护数据库")
+        return False
+    except KeyError:
+        print("[x] 找不到 myblog 服务用户；拒绝以 root 维护数据库")
+        return False
+    if user.pw_uid == 0:
+        print("[x] myblog 服务用户不能是 root")
+        return False
+
+    try:
+        if not stat.S_ISDIR(os.lstat(INSTALL_DIR).st_mode):
+            print("[x] 安装根目录不是实际目录；拒绝以 root 维护数据库")
+            return False
+        if not stat.S_ISDIR(os.lstat(INSTALL_DIR / "server").st_mode) or not stat.S_ISDIR(
+            os.lstat(INSTALL_DIR / "server" / "app").st_mode
+        ):
+            print("[x] 安装目录缺少真实的 server/app；拒绝以 root 维护数据库")
+            return False
+    except OSError as e:
+        print(f"[x] 无法验证 myblog 安装目录：{e}")
+        return False
+
+    data_dir = INSTALL_DIR / "data"
+    try:
+        st = os.lstat(data_dir)
+    except FileNotFoundError:
+        print("[x] 数据目录不存在；拒绝以 root 初始化数据库")
+        return False
+    except OSError as e:
+        print(f"[x] 无法检查数据目录：{e}")
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        print("[x] 数据目录不是实际目录；拒绝跟随符号链接")
+        return False
+    for name in ("blog.db", "blog.db-wal", "blog.db-shm", "blog.db-journal", "secret_key"):
+        try:
+            file_st = os.lstat(data_dir / name)
+            if not stat.S_ISREG(file_st.st_mode):
+                print(f"[x] 数据文件 {name} 不是普通文件；拒绝以 root 访问")
+                return False
+            if file_st.st_nlink != 1:
+                print(f"[x] 数据文件 {name} 是硬链接；拒绝以 root 修改其属主")
+                return False
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f"[x] 无法检查数据文件 {name}：{e}")
+            return False
+
+    _fix_data_owner()
+    try:
+        os.setgroups([user.pw_gid])
+        os.setgid(user.pw_gid)
+        os.setuid(user.pw_uid)
+    except OSError as e:
+        print(f"[x] 无法降权到 myblog 用户：{e}")
+        return False
+    return True
 
 
 def admin_host() -> str:
@@ -98,8 +169,8 @@ def factory_reset() -> int:
                 (security.iso_now(),),
             )
             conn.commit()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[!] 管理员已重置，但无法更新初始化标记：{e}", file=sys.stderr)
     print(f"[+] {action}应急管理员：用户名 {FACTORY_USER}")
     print(f"    一次性密码：{password}")
     print("[!] 这串密码只显示这一次，请立即登录后台并改成你自己的强密码：")
@@ -156,10 +227,9 @@ def _main() -> int:
 
 
 def main() -> int:
-    try:
-        return _main()
-    finally:
-        _fix_data_owner()
+    if not _drop_root_to_app_user():
+        return 1
+    return _main()
 
 
 if __name__ == "__main__":

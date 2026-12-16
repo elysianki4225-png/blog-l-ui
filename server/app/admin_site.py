@@ -28,13 +28,11 @@ class DomainPayload(BaseModel):
 
 
 class SitePayload(BaseModel):
-    """新结构：blog / admin 各一份；同时接受旧的扁平字段，避免旧页面缓存保存时 422。"""
+    """Current nested shape; legacy flat fields remain accepted for cached clients."""
     blog: Optional[DomainPayload] = None
     admin: Optional[DomainPayload] = None
     app_port: Optional[int] = Field(default=None, ge=1, le=65535)
     le_email: Optional[str] = Field(default=None, max_length=120)
-
-    # 旧版扁平字段（http_port / https_port / tls_mode / cf_proxy 同时作用于两个域名）
     blog_host: Optional[str] = Field(default=None, max_length=253)
     admin_host: Optional[str] = Field(default=None, max_length=253)
     http_port: Optional[int] = Field(default=None, ge=1, le=65535)
@@ -57,8 +55,8 @@ def _domain_from(payload: DomainPayload) -> site_config.DomainConfig:
 
 
 def _legacy_domain(base: site_config.DomainConfig, payload: SitePayload, host: Optional[str]) -> site_config.DomainConfig:
-    """旧客户端只发扁平字段：没发的项沿用当前配置，避免把分域设置意外清掉。"""
-    domain = site_config.DomainConfig(
+    """Keep prior per-domain values when an older client omits them."""
+    return site_config.DomainConfig(
         host=site_config.clean_host(host if host is not None else base.host),
         http_port=payload.http_port if payload.http_port is not None else base.http_port,
         https_port=payload.https_port if payload.https_port is not None else base.https_port,
@@ -67,7 +65,6 @@ def _legacy_domain(base: site_config.DomainConfig, payload: SitePayload, host: O
         cf_ssl_mode=base.cf_ssl_mode,
         cf_always_https=base.cf_always_https,
     )
-    return domain
 
 
 def _from_payload(payload: SitePayload) -> site_config.SiteConfig:
@@ -306,7 +303,7 @@ async def _pinned_healthcheck(host: str, port: int, addresses: list[str],
         writer = None
         deadline = asyncio.get_running_loop().time() + 10.0
 
-        def remaining() -> float:
+        def remaining(deadline: float = deadline) -> float:
             return max(0.01, deadline - asyncio.get_running_loop().time())
 
         try:

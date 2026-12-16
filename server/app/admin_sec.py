@@ -1,6 +1,7 @@
 """管理后台 API（三）：访客日志（默认脱敏，可关闭）、IP 封禁（单个/CIDR/批量）、账号批量管理"""
 from typing import Optional
 import asyncio
+import json
 import re
 import sqlite3
 import secrets
@@ -12,6 +13,18 @@ from pydantic import BaseModel, Field
 from . import common, db, security, site_guard
 
 router = APIRouter()
+
+
+def _fingerprint_obj(raw) -> dict:
+    if not isinstance(raw, (str, bytes)) or len(raw) > 4096:
+        return {}
+    try:
+        data = json.loads(raw or "{}")
+        if not isinstance(data, dict):
+            return {}
+        return {str(k)[:64]: str(v)[:256] for k, v in list(data.items())[:32]}
+    except (TypeError, ValueError):
+        return {}
 
 
 def _self_hit(cidr: str, request: Request) -> bool:
@@ -124,7 +137,7 @@ async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_p
     with db.connect() as conn:
         total = conn.execute(f"SELECT COUNT(*) AS c FROM visit_log v {where}").fetchone()["c"]
         rows = conn.execute(
-            f"SELECT v.id, v.ts, v.ip_raw, v.ip_mask, v.ip_tag, v.ua, v.path, v.score, "
+            f"SELECT v.id, v.ts, v.ip_raw, v.ip_mask, v.ip_tag, v.ua, v.fingerprint, v.path, v.score, "
             f"v.malicious, v.reasons, COALESCE(g.country_code, '') AS cc, "
             f"g.is_hosting, g.is_proxy, g.org "
             f"FROM visit_log v LEFT JOIN visit_geo g ON g.ip_raw = v.ip_raw "
@@ -135,12 +148,14 @@ async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_p
     for r in rows:
         raw_ip = str(r["ip_raw"] or "")
         masked_ip = r["ip_mask"] or security.mask_ip(raw_ip)
+        fingerprint = _fingerprint_obj(r["fingerprint"])
         items.append({
             "id": r["id"], "ts": r["ts"],
             "ip_mask": masked_ip,
             "ip_display": masked_ip if mask_enabled else (raw_ip or masked_ip),
             "ip_tag": r["ip_tag"],
-            "ua": (r["ua"] or "")[:120], "path": (r["path"] or "")[:200],
+            "ua": (r["ua"] or "")[:200], "fingerprint": fingerprint,
+            "path": (r["path"] or "")[:200],
             "score": r["score"], "malicious": bool(r["malicious"]), "reasons": r["reasons"],
             "cc": r["cc"],
             "is_hosting": r["is_hosting"] == 1,
@@ -152,6 +167,62 @@ async def list_visits(request: Request, malicious: int = 0, page: int = 1, per_p
         "pages": (total + per_page - 1) // per_page,
         "ip_masked": mask_enabled,
         "retention_hours": site_guard.log_retention_hours(),
+    }
+
+
+@router.get("/visits/{visit_id}/details")
+async def visit_details(
+    request: Request, visit_id: int,
+    fingerprint_offset: int = 0, activity_offset: int = 0,
+):
+    """展开某条访客记录：列出该 IP 留存期内的不同指纹，以及前台页面停留片段。"""
+    common.require_cap(request, "ip")
+    fingerprint_offset = min(10_000_000, max(0, int(fingerprint_offset)))
+    activity_offset = min(10_000_000, max(0, int(activity_offset)))
+    page_size = 20
+    with db.connect() as conn:
+        selected = conn.execute("SELECT ip_raw FROM visit_log WHERE id = ?", (visit_id,)).fetchone()
+        if not selected:
+            raise HTTPException(status_code=404, detail="访问记录不存在或已过期")
+        ip = str(selected["ip_raw"] or "")
+        fp_total = conn.execute(
+            "SELECT COUNT(*) AS c FROM ("
+            "SELECT fingerprint, ua FROM ("
+            "SELECT fingerprint, ua FROM visit_log WHERE ip_raw = ? "
+            "UNION ALL SELECT fingerprint, ua FROM visit_activity WHERE ip_raw = ?"
+            ") GROUP BY fingerprint, ua)",
+            (ip, ip),
+        ).fetchone()["c"]
+        fp_rows = conn.execute(
+            "SELECT fingerprint, ua, COUNT(*) AS records, MAX(ts) AS last_seen FROM ("
+            "SELECT fingerprint, ua, ts FROM visit_log WHERE ip_raw = ? "
+            "UNION ALL SELECT fingerprint, ua, ts FROM visit_activity WHERE ip_raw = ?"
+            ") GROUP BY fingerprint, ua ORDER BY last_seen DESC, fingerprint, ua LIMIT ? OFFSET ?",
+            (ip, ip, page_size, fingerprint_offset),
+        ).fetchall()
+        activity_total = conn.execute(
+            "SELECT COUNT(*) AS c FROM visit_activity WHERE ip_raw = ?", (ip,),
+        ).fetchone()["c"]
+        activity_rows = conn.execute(
+            "SELECT ts, path, duration_seconds FROM visit_activity "
+            "WHERE ip_raw = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+            (ip, page_size, activity_offset),
+        ).fetchall()
+    mask_enabled = (common.get_setting("ip_mask_enabled", "1") or "1").strip() != "0"
+    fp_items = [{
+        "last_seen": r["last_seen"], "records": r["records"], "ua": (r["ua"] or "")[:200],
+        "fingerprint": _fingerprint_obj(r["fingerprint"]),
+    } for r in fp_rows]
+    activity_items = [{
+        "ts": r["ts"], "path": (r["path"] or "")[:200],
+        "duration_seconds": min(3600, max(0, int(r["duration_seconds"] or 0))),
+    } for r in activity_rows]
+    return {
+        "ip_display": security.mask_ip(ip) if mask_enabled else ip,
+        "fingerprints": fp_items, "fingerprints_total": fp_total,
+        "fingerprint_offset": fingerprint_offset, "fingerprint_page_size": page_size,
+        "activities": activity_items, "activities_total": activity_total,
+        "activity_offset": activity_offset, "activity_page_size": page_size,
     }
 
 
@@ -372,7 +443,7 @@ async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
     with db.connect() as conn:
         # 检查 + 插入必须在一个写事务里：并发建号 / 重复导入不能绕过同名检查
         conn.execute("BEGIN IMMEDIATE")
-        for username, pw_hash, password, gen in hashed:
+        for username, pw_hash, _password, gen in hashed:
             if conn.execute("SELECT 1 FROM admin_users WHERE username = ?", (username,)).fetchone():
                 skipped.append(username)
                 continue

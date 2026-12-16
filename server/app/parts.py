@@ -24,6 +24,8 @@ async def send_parts(client: TelegramClient, chat_id: str, filename: str,
                      file_path: str, total_size: int) -> list[dict]:
     """把 file_path 按 16MB 分片 sendDocument 到 TG，返回 [{seq, file_id, unique_id, size, message_id}]。
     任何一片失败：best-effort 回滚已发送的分片（避免频道里留垃圾），然后抛 TelegramError。"""
+    if not isinstance(total_size, int) or not 0 <= total_size <= MAX_PARTS_TOTAL:
+        raise TelegramError("文件大小超过 2GB 分片上限")
     sent: list[dict] = []
     stem = filename.rsplit(".", 1)[0][:60] or "media"
     ext = ("." + filename.rsplit(".", 1)[-1]) if "." in filename else ""

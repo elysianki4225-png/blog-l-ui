@@ -18,7 +18,7 @@
 #    TG_BOT_TOKEN / TG_CHAT_ID    安装时预绑定 Telegram 存储
 #    MYBLOG_PORT                  后端端口（默认 8080）
 #    MYBLOG_STATUS_PORT           部署进度页端口（默认 80，切换到 Caddy 前自动迁移到 8088）
-#    MYBLOG_STATUS_TOKEN          固定进度页访问令牌（默认随机，安装日志会打印完整 URL）
+#    MYBLOG_STATUS_TOKEN          可选进度页访问令牌（32–128 位安全字符；默认生成随机高熵令牌）
 #    ZEROSSL_EAB_KID / ZEROSSL_EAB_HMAC_KEY
 #                                 可选：追加 ZeroSSL 作为第三 ACME 签发源（需先在 ZeroSSL 注册获取 EAB）
 #    证书策略（自动）：Caddy 按 Let's Encrypt → BuyPass（免费 CA，无需注册）→ ZeroSSL（可选）
@@ -30,8 +30,8 @@
 #    MYBLOG_RAW_URL               管道模式下缓存脚本的地址（默认本仓库 raw 地址）
 #    FORCE_PORTS=1                80/443 被占用时自动停止冲突服务（nginx/httpd/apache2/caddy）
 #    REPO_TARBALL                 自定义代码包地址（默认本仓库 main 分支）
-#    REPO_SHA256                  自定义代码包的 sha256（设置后必须匹配才解压）
-#    CADDY_SHA256                 固定 Caddy 二进制 tar.gz 的 sha256（可选；默认尝试官方 checksums）
+#    REPO_SHA256                  自定义代码包的 SHA-256（自定义地址必须提供，校验后才解压）
+#    CADDY_SHA256                 可选固定 Caddy 二进制 tar.gz 的 SHA-256；未设置时必须取得官方 checksums
 #    PIP_INDEX_URL                自定义 PyPI 镜像（默认官方源，失败自动回退清华源）
 #    CADDY_VERSION                强制指定 Caddy 版本（默认自动取最新版）
 # ============================================================================
@@ -45,13 +45,17 @@ set -euo pipefail
 # ============================================================
 if [ -z "${MYBLOG_REEXECED:-}" ] && [ ! -f "${0:-}" ]; then
   MYBLOG_RAW_URL="${MYBLOG_RAW_URL:-https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh}"
+  if [[ ! "$MYBLOG_RAW_URL" =~ ^https://[A-Za-z0-9._:/?\&=%+-]+$ ]]; then
+    printf '[!] MYBLOG_RAW_URL 只接受安全字符组成的 HTTPS URL，拒绝继续缓存安装脚本\n' >&2
+    exit 1
+  fi
   _tmp="$(mktemp /tmp/myblog-install.XXXXXX.sh 2>/dev/null)" || _tmp=""
-  if [ -n "$_tmp" ] && command -v curl >/dev/null 2>&1 && curl -fsSL --max-time 60 -o "$_tmp" "$MYBLOG_RAW_URL"; then
+  if [ -n "$_tmp" ] && command -v curl >/dev/null 2>&1 && curl --proto '=https' --proto-redir '=https' -fsSL --max-time 60 -o "$_tmp" "$MYBLOG_RAW_URL"; then
     chmod 700 "$_tmp"
     printf '[*] 检测到管道模式，已缓存安装脚本至 %s —— 断开 SSH 也不会中断部署\n' "$_tmp" >&2
     export MYBLOG_REEXECED=1
     exec bash "$_tmp" "$@"
-  elif [ -n "$_tmp" ] && command -v wget >/dev/null 2>&1 && wget -q -T 60 -O "$_tmp" "$MYBLOG_RAW_URL"; then
+  elif [ -n "$_tmp" ] && command -v wget >/dev/null 2>&1 && wget --https-only -q -T 60 -O "$_tmp" "$MYBLOG_RAW_URL"; then
     chmod 700 "$_tmp"
     printf '[*] 检测到管道模式，已缓存安装脚本至 %s —— 断开 SSH 也不会中断部署\n' "$_tmp" >&2
     export MYBLOG_REEXECED=1
@@ -62,13 +66,22 @@ if [ -z "${MYBLOG_REEXECED:-}" ] && [ ! -f "${0:-}" ]; then
   fi
 fi
 
-REPO_TARBALL="${REPO_TARBALL:-https://codeload.github.com/elysianki4225-png/blog-l-ui/tar.gz/refs/heads/main}"
-if [[ ! "$REPO_TARBALL" =~ ^https://[A-Za-z0-9._:/?\&=%+@-]+$ ]]; then
+REPO_TARBALL_DEFAULT="https://codeload.github.com/elysianki4225-png/blog-l-ui/tar.gz/refs/heads/main"
+REPO_TARBALL="${REPO_TARBALL:-$REPO_TARBALL_DEFAULT}"
+if [[ ! "$REPO_TARBALL" =~ ^https://[A-Za-z0-9._:/?\&=%+-]+$ ]]; then
   printf '[x] REPO_TARBALL 只接受安全字符组成的 HTTPS URL\n' >&2
   exit 1
 fi
 REPO_SHA256="${REPO_SHA256:-}"
 CADDY_SHA256="${CADDY_SHA256:-}"
+if [[ -n "$REPO_SHA256" && ! "$REPO_SHA256" =~ ^[A-Fa-f0-9]{64}$ ]]; then
+  printf '[x] REPO_SHA256 必须是 64 位十六进制 SHA-256\n' >&2
+  exit 1
+fi
+if [[ -n "$CADDY_SHA256" && ! "$CADDY_SHA256" =~ ^[A-Fa-f0-9]{64}$ ]]; then
+  printf '[x] CADDY_SHA256 必须是 64 位十六进制 SHA-256\n' >&2
+  exit 1
+fi
 INSTALL_DIR="${MYBLOG_HOME:-/opt/myblog}"
 printf -v INSTALL_DIR_Q '%q' "$INSTALL_DIR"
 printf -v REPO_TARBALL_Q '%q' "$REPO_TARBALL"
@@ -77,13 +90,28 @@ STATUS_PORT="${MYBLOG_STATUS_PORT:-80}"
 DRY_RUN="${MYBLOG_DRY_RUN:-0}"
 ASSUME_YES="${MYBLOG_ASSUME_YES:-0}"
 LOG_FILE="/var/log/myblog-install.log"
-STATUS_FILE="/tmp/myblog-install-status.json"
-STATUS_PIDFILE="/tmp/myblog-install-status.pid"
-# 进度页只给本次安装的人看；用一个一次性 token 保护 /、/status.json、/log。
-STATUS_TOKEN="${MYBLOG_STATUS_TOKEN:-$(openssl rand -hex 16 2>/dev/null || python3 -c 'import secrets;print(secrets.token_hex(16))' 2>/dev/null || date +%s%N)}"
-# 令牌会注入进度页 JS；只保留 URL 安全字符，防止环境变量里带引号/尖括号。
-STATUS_TOKEN=$(printf '%s' "$STATUS_TOKEN" | tr -cd 'A-Za-z0-9_-' 2>/dev/null || true)
-[ -n "$STATUS_TOKEN" ] || STATUS_TOKEN="$(date +%s%N)"
+# Root-only runtime directory: never let /tmp occupants plant symlinks for root writes.
+STATUS_FILE="/run/myblog-install-status.json"
+STATUS_PIDFILE="/run/myblog-install-status.pid"
+# 进度页只给本次安装的人看；用一次性高熵 token 保护 /、/status.json、/log。
+STATUS_TOKEN="${MYBLOG_STATUS_TOKEN:-}"
+if [ -z "$STATUS_TOKEN" ]; then
+  if command -v openssl >/dev/null 2>&1; then
+    STATUS_TOKEN="$(openssl rand -hex 32 2>/dev/null || true)"
+  fi
+  if [ -z "$STATUS_TOKEN" ] && command -v python3 >/dev/null 2>&1; then
+    STATUS_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))' 2>/dev/null || true)"
+  fi
+  if [ -z "$STATUS_TOKEN" ]; then
+    printf '%s\n' '[!] 无法获取安全随机数，拒绝启动未受保护的安装进度页' >&2
+    exit 1
+  fi
+fi
+# Token 写入页面 JS 与 URL，只接受 URL 安全字符并至少 32 字符；拒绝静默过滤/时间戳降级。
+if [[ ! "$STATUS_TOKEN" =~ ^[A-Za-z0-9_-]{32,128}$ ]]; then
+  printf '%s\n' '[!] MYBLOG_STATUS_TOKEN 必须是 32–128 位随机字母、数字、下划线或连字符' >&2
+  exit 1
+fi
 INSTALL_STARTED=$(date +%s)
 INSTALL_VERSION="1.2.0"
 
@@ -119,15 +147,24 @@ write_status() {
   BLOG_HOST="$BLOG_HOST" ADMIN_HOST="$ADMIN_HOST" CURRENT_STEP="$CURRENT_STEP" \
   DISPLAY_IP="${DISPLAY_IP:-}" STATUS_PORT="${STATUS_PORT:-}" \
   python3 - "$STATUS_FILE" "$LOG_FILE" "$INSTALL_STARTED" "$INSTALL_VERSION" "$failed_step" "${STEP_KEYS[*]}" <<'PY' || true
-import json, os, sys, time
+import json, os, stat, sys, tempfile, time
 path, log_file, started, version, failed_step = sys.argv[1:6]
 keys = sys.argv[6].split()
 def load():
+    fd = None
     try:
-        with open(path, encoding="utf-8") as f:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return {}
+        with os.fdopen(fd, encoding="utf-8") as f:
+            fd = None
             return json.load(f)
     except Exception:
         return {}
+    finally:
+        if fd is not None:
+            os.close(fd)
 doc = load()
 steps = []
 prev = {s["key"]: s for s in doc.get("steps", [])}
@@ -163,8 +200,17 @@ try:
     out["log_tail"] = tail[-1500:]
 except OSError:
     out["log_tail"] = ""
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(out, f, ensure_ascii=False, indent=1)
+tmp_fd, tmp_path = tempfile.mkstemp(prefix=".myblog-install-status.", dir=os.path.dirname(path) or ".")
+try:
+    os.fchmod(tmp_fd, 0o600)
+    with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+    os.replace(tmp_path, path)
+finally:
+    try:
+        os.unlink(tmp_path)
+    except FileNotFoundError:
+        pass
 PY
 }
 
@@ -248,22 +294,24 @@ case "$INSTALL_DIR" in
   /|/opt|/usr|/etc|/var|/home|/root|/tmp|/bin|/sbin|/lib|/lib64)
     die "拒绝把 MYBLOG_HOME 指向系统目录：$INSTALL_DIR";;
 esac
-if [[ -n "$REPO_SHA256" && ! "$REPO_SHA256" =~ ^[A-Fa-f0-9]{64}$ ]]; then
-  die "REPO_SHA256 必须是 64 位十六进制 SHA-256"
-fi
-if [[ -n "$CADDY_SHA256" && ! "$CADDY_SHA256" =~ ^[A-Fa-f0-9]{64}$ ]]; then
-  die "CADDY_SHA256 必须是 64 位十六进制 SHA-256"
-fi
-
 run()  { if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] %s\n' "$*"; else bash -c "$*"; fi; }
 prun() { local t="$1"; shift; if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] %s\n' "$*"; return 0; else timeout "$t" bash -c "$*"; fi; }
 
 # ---------- 前置检查 ----------
 [ "$DRY_RUN" = "1" ] || [ "${EUID:-$(id -u)}" -eq 0 ] || die "请使用 root 运行（sudo bash install.sh）"
+# Clean pre-hardening world-readable status remnants; unlinking a planted /tmp symlink
+# removes only the link, never its target. Do this only after root authorization.
+[ "$DRY_RUN" = "1" ] || rm -f -- /tmp/myblog-install-status.json /tmp/myblog-install-status.pid 2>/dev/null || true
 mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
 RUN_DIR="$(dirname "$LOG_FILE")"
 [ -d "$RUN_DIR" ] || RUN_DIR=/tmp
-touch "$LOG_FILE" 2>/dev/null || LOG_FILE=/tmp/myblog-install.log
+if [ -L "$LOG_FILE" ]; then die "拒绝使用符号链接作为安装日志: $LOG_FILE"; fi
+if [ -e "$LOG_FILE" ] && [ ! -f "$LOG_FILE" ]; then die "安装日志路径不是普通文件: $LOG_FILE"; fi
+if ! (umask 077; touch "$LOG_FILE") 2>/dev/null; then
+  LOG_FILE="$(umask 077; mktemp /tmp/myblog-install.XXXXXX.log)" || die "无法创建安全安装日志"
+fi
+chmod 600 "$LOG_FILE" 2>/dev/null || die "无法将安装日志权限限制为 0600"
+RUN_DIR="$(dirname "$LOG_FILE")"
 log "安装日志: $LOG_FILE"
 
 # ---------- 操作系统识别 ----------
@@ -527,7 +575,7 @@ C_RESET= C_RED= C_GREEN= C_YELLOW= C_BLUE= C_BOLD=
 
 log "=========================================="
 log " 部署开始 $(date '+%Y-%m-%d %H:%M:%S')  — 断线保护已启用"
-log " 进度页将在 http://${DISPLAY_IP}:${STATUS_PORT}/?token=${STATUS_TOKEN} 上线"
+log " 进度页将在端口 ${STATUS_PORT} 上线；访问令牌仅显示在当前终端"
 log "=========================================="
 
 # ============================================================
@@ -541,10 +589,13 @@ start_status_server() {
   status_dir=$(mktemp -d /tmp/myblog-status.XXXXXX)
   cat > "$status_dir/server.py" <<'PYEOF'
 #!/usr/bin/env python3
-import os, sys, hmac
+import os, sys, hmac, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
-STATUS_FILE, LOG_FILE, PORT, TOKEN = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+STATUS_FILE, LOG_FILE, PORT, TOKEN_FILE = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+with open(TOKEN_FILE, encoding="ascii") as token_file:
+    TOKEN = token_file.read().strip()
+os.unlink(TOKEN_FILE)
 HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow"><title>我的博客 · 正在部署</title>
@@ -687,6 +738,31 @@ copyBtn.addEventListener('click',function(){
 });
 setInterval(tick,2000);tick();
 </script></body></html>"""
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 32
+    def __init__(self, *args, **kwargs):
+        self._slots = threading.BoundedSemaphore(16)
+        super().__init__(*args, **kwargs)
+    def get_request(self):
+        request, client_address = super().get_request()
+        request.settimeout(10)
+        return request, client_address
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            request.close()
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _authorized(self):
@@ -724,8 +800,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(data, "text/plain; charset=utf-8")
         else:
             self._send("Not Found", "text/plain; charset=utf-8", 404)
-ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+BoundedThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 PYEOF
+  (umask 077; printf '%s' "$STATUS_TOKEN" > "$status_dir/token")
+  chmod 600 "$status_dir/token"
   # 端口被占用就换 8081，再不行就放弃进度页（不影响安装）
   local port="$STATUS_PORT"
   if ! "$PYTHON_BIN" - "$port" <<'PY'
@@ -752,10 +830,32 @@ PY
   rm -f "$STATUS_PIDFILE"
   # 脚本 trap '' TERM 之后子进程会继承 SIG_IGN —— 否则进度页永远杀不掉、:80 一直被占。
   # 用子 shell 把信号重置为默认再 exec：python 拿到默认 SIGTERM，kill 就能杀。
-  ( trap - HUP INT TERM PIPE QUIT; exec "$PYTHON_BIN" "$status_dir/server.py" "$STATUS_FILE" "$LOG_FILE" "$STATUS_PORT" "$STATUS_TOKEN" ) >/dev/null 2>&1 &
-  echo $! > "$STATUS_PIDFILE"
+  ( trap - HUP INT TERM PIPE QUIT; exec "$PYTHON_BIN" "$status_dir/server.py" "$STATUS_FILE" "$LOG_FILE" "$STATUS_PORT" "$status_dir/token" ) >/dev/null 2>&1 &
+  "$PYTHON_BIN" - "$STATUS_PIDFILE" "$!" <<'PY'
+import os, sys, tempfile
+path, pid = sys.argv[1:3]
+fd, tmp = tempfile.mkstemp(prefix=".myblog-status-pid.", dir=os.path.dirname(path) or ".")
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(pid + "\n")
+    os.replace(tmp, path)
+finally:
+    try: os.unlink(tmp)
+    except FileNotFoundError: pass
+PY
   STATUS_ENABLED=1
-  log "部署进度页已上线: http://${DISPLAY_IP}:${STATUS_PORT}/?token=${STATUS_TOKEN}"
+  printf '[*] 部署进度页已上线: http://%s:%s/?token=%s\n' "$DISPLAY_IP" "$STATUS_PORT" "$STATUS_TOKEN" >&3
+  log "部署进度页已上线（访问令牌未写入安装日志）"
+}
+
+_is_status_server_pid() {
+  local pid="$1" args uid
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  args=$(ps -p "$pid" -o args= 2>/dev/null || true)
+  [[ "$args" =~ myblog-status\.[A-Za-z0-9]*/server\.py ]] || return 1
+  uid=$(ps -p "$pid" -o uid= 2>/dev/null | tr -d '[:space:]')
+  [ "$uid" = "0" ]
 }
 
 stop_status_server() {
@@ -763,7 +863,7 @@ stop_status_server() {
   local old_pid i
   old_pid=$(cat "$STATUS_PIDFILE" 2>/dev/null || true)
   rm -f "$STATUS_PIDFILE"
-  if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+  if [ -n "$old_pid" ] && _is_status_server_pid "$old_pid"; then
     kill "$old_pid" 2>/dev/null || true          # TERM（新进度页已重置信号，默认可杀）
     for i in $(seq 1 12); do                       # 最多等 ~3 秒让它死透
       kill -0 "$old_pid" 2>/dev/null || break
@@ -786,7 +886,12 @@ sweep_stale_status_pages() {
   command -v pgrep >/dev/null 2>&1 || return 0
   local pid
   pgrep -f 'myblog-status\.[A-Za-z0-9]*/server\.py' 2>/dev/null | while read -r pid; do
-    [ -n "$pid" ] && [ "$pid" != "$$" ] && kill -9 "$pid" 2>/dev/null || true
+    [ -n "$pid" ] && [ "$pid" != "$$" ] || continue
+    # /tmp names are attacker-creatable; never let a forged command line make root
+    # kill another user's process while sweeping stale installer servers.
+    proc_uid=$(ps -o uid= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+    [ "$proc_uid" = "0" ] || continue
+    kill -9 "$pid" 2>/dev/null || true
   done || true
   return 0
 }
@@ -796,7 +901,7 @@ sweep_stale_status_pages() {
 # ============================================================
 if [ -f "$STATUS_PIDFILE" ] && [ "$DRY_RUN" != "1" ]; then
   old_pid=$(cat "$STATUS_PIDFILE" 2>/dev/null || true)
-  if [ -n "$old_pid" ] && ps -p "$old_pid" -o args= 2>/dev/null | grep -q 'server.py'; then
+  if [ -n "$old_pid" ] && _is_status_server_pid "$old_pid"; then
     warn "检测到上一次安装残留的进度页（PID $old_pid），已停止"
     kill "$old_pid" 2>/dev/null || true
     sleep 0.5
@@ -839,7 +944,8 @@ write_status running
 #  步骤 2：安装 Caddy（自动 HTTPS）—— 国内 VPS 优化
 # ============================================================
 step caddy running "正在安装 Caddy（系统源 → COPR/Cloudsmith 官方源 → TUNA/GitHub 二进制兜底）…"
-CURL_OPTS="-fL --retry 3 --connect-timeout 10"
+# All installer downloads are HTTPS; also reject HTTPS redirects that downgrade to HTTP.
+CURL_OPTS="--proto =https --proto-redir =https -fL --retry 3 --connect-timeout 10"
 
 sha256_ok() { # sha256_ok <file> <expected-lowercase>
   local file="$1" expected="${2,,}" actual
@@ -858,13 +964,13 @@ caddy_verify_archive() { # caddy_verify_archive <file> <version>
   name="caddy_${version}_linux_${CADDY_ARCH}.tar.gz"
   sums=$(curl -fsSL --max-time 30 "https://github.com/caddyserver/caddy/releases/download/v${version}/caddy_${version}_checksums.txt" 2>/dev/null || true)
   if [ -z "$sums" ]; then
-    warn "无法获取 Caddy 官方 checksums（网络受限），本次跳过校验；可用 CADDY_SHA256 固定哈希"
-    return 0
+    warn "无法获取 Caddy 官方 checksums，拒绝使用未经校验的二进制；可用 CADDY_SHA256 固定哈希后重试"
+    return 1
   fi
   expected=$(printf '%s\n' "$sums" | awk -v n="$name" '$2 == n || $2 == "*"n {print $1; exit}')
   if [ -z "$expected" ]; then
-    warn "官方 checksums 中没有 $name，本次跳过校验"
-    return 0
+    warn "官方 checksums 中没有 $name，拒绝使用该二进制"
+    return 1
   fi
   if sha256_ok "$file" "$expected"; then return 0; fi
   warn "Caddy 校验失败：下载内容与官方 checksum 不一致"
@@ -1019,6 +1125,9 @@ fetch_app() {
     ( cd "$SCRIPT_DIR" && tar --exclude='./.git' --exclude='./data' --exclude='./venv' -cf - . ) | tar -xf - -C "$INSTALL_DIR"
     return 0
   fi
+  if [[ "$REPO_TARBALL" != "$REPO_TARBALL_DEFAULT" && -z "$REPO_SHA256" ]]; then
+    die "自定义 REPO_TARBALL 必须同时设置 REPO_SHA256，拒绝下载并执行未校验的源码包"
+  fi
   log "下载应用代码: $REPO_TARBALL"
   local tmpdir
   tmpdir=$(mktemp -d)
@@ -1066,13 +1175,19 @@ if [ "$DRY_RUN" != "1" ] && [ ! -x "$INSTALL_DIR/venv/bin/pip" ]; then
   ok "pip 已在虚拟环境中启用"
 fi
 PIP_INDEX="${PIP_INDEX_URL:-https://pypi.org/simple}"
-printf -v PIP_INDEX_Q '%q' "$PIP_INDEX"
+if [[ ! "$PIP_INDEX" =~ ^https://[^[:space:]]+$ ]]; then
+  die "PIP_INDEX_URL 必须是无空白字符的 HTTPS URL"
+fi
+# Keep a potentially credential-bearing index URL in the process environment, not pip argv.
+export PIP_INDEX_URL="$PIP_INDEX"
 printf -v PIP_BIN_Q '%q' "$INSTALL_DIR/venv/bin/pip"
 printf -v REQUIREMENTS_Q '%q' "$INSTALL_DIR/server/requirements.txt"
-if ! prun 600 "$PIP_BIN_Q install --disable-pip-version-check --no-input -i $PIP_INDEX_Q -r $REQUIREMENTS_Q"; then
+if ! prun 600 "$PIP_BIN_Q install --disable-pip-version-check --no-input -r $REQUIREMENTS_Q"; then
   warn "官方 PyPI 安装失败，回退清华镜像……"
-  prun 600 "$PIP_BIN_Q install --disable-pip-version-check --no-input -i https://pypi.tuna.tsinghua.edu.cn/simple -r $REQUIREMENTS_Q" || die "Python 依赖安装失败（可设置 PIP_INDEX_URL 指定镜像）"
+  export PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
+  prun 600 "$PIP_BIN_Q install --disable-pip-version-check --no-input -r $REQUIREMENTS_Q" || die "Python 依赖安装失败（可设置 PIP_INDEX_URL 指定镜像）"
 fi
+unset PIP_INDEX_URL
 step venv done "依赖安装完成"
 
 # ============================================================
@@ -1087,9 +1202,12 @@ run "chmod 700 $DATA_DIR_Q"
 
 log "写入站点配置……"
 if [ "$DRY_RUN" != "1" ]; then
-  python3 - "$INSTALL_DIR/config.json" "$BLOG_HOST" "$ADMIN_HOST" "$TG_BOT_TOKEN" "$TG_CHAT_ID" "$APP_PORT" <<'PY'
-import json, sys
-path, blog, admin, tg_token, tg_chat, app_port = sys.argv[1:7]
+  SETUP_TOKEN=$(TG_BOT_TOKEN="$TG_BOT_TOKEN" TG_CHAT_ID="$TG_CHAT_ID" \
+    python3 - "$INSTALL_DIR/config.json" "$BLOG_HOST" "$ADMIN_HOST" "$APP_PORT" <<'PY'
+import grp, json, os, pwd, secrets, sys, tempfile
+path, blog, admin, app_port = sys.argv[1:5]
+tg_token = os.environ.get("TG_BOT_TOKEN", "")
+tg_chat = os.environ.get("TG_CHAT_ID", "")
 cfg = {}
 try:
     with open(path, encoding="utf-8") as f:
@@ -1101,30 +1219,61 @@ if tg_token:
     cfg["telegram_bot_token"] = tg_token
 if tg_chat:
     cfg["telegram_chat_id"] = tg_chat
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(cfg, f, ensure_ascii=False, indent=2)
+setup_token = str(cfg.get("setup_token") or "").strip()
+if not setup_token or len(setup_token) > 128:
+    setup_token = secrets.token_urlsafe(32)
+cfg["setup_token"] = setup_token
+# Never create/truncate config.json with the process umask (often 0644): it contains
+# the bootstrap token and other credentials. Write a private same-directory temp file
+# and atomically replace the destination so readers never observe partial JSON.
+tmp_fd, tmp_path = tempfile.mkstemp(prefix=".config.", dir=os.path.dirname(path) or ".")
+try:
+    os.fchown(tmp_fd, pwd.getpwnam("myblog").pw_uid, grp.getgrnam("myblog").gr_gid)
+    os.fchmod(tmp_fd, 0o600)
+    with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+finally:
+    try:
+        os.unlink(tmp_path)
+    except FileNotFoundError:
+        pass
+print(setup_token)
 PY
+  )
+  [ -n "$SETUP_TOKEN" ] || die "无法生成首次初始化授权码"
   chmod 600 "$INSTALL_DIR/config.json"
   chown myblog:myblog "$INSTALL_DIR/config.json"
 
-  # root 助手监听的是 data/site_config.json。这个文件如果安装时不存在，
-  # systemd PathModified 可能没有建立监听，之后后台第一次保存也无法触发应用；
-  # 先写一个最小的 app_port，既让面板显示真实端口，也让 path 单元始终有文件可监听。
-  if [ ! -f "$INSTALL_DIR/data/site_config.json" ]; then
-    printf '{\n  "app_port": %s\n}\n' "$APP_PORT" > "$INSTALL_DIR/data/site_config.json"
-    chown myblog:myblog "$INSTALL_DIR/data/site_config.json"
-    chmod 600 "$INSTALL_DIR/data/site_config.json"
-  fi
-
-  # path 单元不能监听 site_config.json：后台保存用「临时文件 + rename」原子替换，
-  # systemd 的 inotify watch 会跟着旧 inode 失效，之后保存就不会再触发 root 助手。
-  # 单独准备一个只做「触发器」的请求文件，后台每次都原地重写它（不 rename），
-  # 这样第一保存和后续每次保存都能稳定触发应用。
-  if [ ! -f "$INSTALL_DIR/data/site_apply_request.json" ]; then
-    printf '{}\n' > "$INSTALL_DIR/data/site_apply_request.json"
-    chown myblog:myblog "$INSTALL_DIR/data/site_apply_request.json"
-    chmod 600 "$INSTALL_DIR/data/site_apply_request.json"
-  fi
+  # root 助手监听的是 data/site_config.json 与 site_apply_request.json。
+  # 不用 shell 重定向创建：数据目录由 myblog 写入，若路径被换成悬空 symlink，
+  # root 的 `>` 会跟随链接改写任意文件。用同目录私有临时文件 + replace，拒绝非普通现存路径。
+  python3 - "$INSTALL_DIR/data" "$APP_PORT" <<'PY'
+import grp, os, pwd, stat, sys, tempfile
+root, app_port = sys.argv[1], int(sys.argv[2])
+owner, group = pwd.getpwnam("myblog").pw_uid, grp.getgrnam("myblog").gr_gid
+for name, content in (("site_config.json", '{\n  "app_port": %d\n}\n' % app_port),
+                      ("site_apply_request.json", "{}\n")):
+    path = os.path.join(root, name)
+    try:
+        existing = os.lstat(path)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if not stat.S_ISREG(existing.st_mode) or existing.st_nlink != 1:
+            raise SystemExit("refusing unsafe existing data path: " + name)
+        continue
+    fd, tmp = tempfile.mkstemp(prefix="." + name + ".", dir=root)
+    try:
+        os.fchown(fd, owner, group)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(content)
+        os.replace(tmp, path)
+    finally:
+        try: os.unlink(tmp)
+        except FileNotFoundError: pass
+PY
 fi
 
 if [ "$DRY_RUN" != "1" ]; then
@@ -1433,6 +1582,7 @@ ${C_GREEN}${C_BOLD}  部署完成${C_RESET}
   后台应急入口        https://$BLOG_HOST/admin/   （管理域名打不开时用）
 
   首次打开管理后台时，会要求你设置管理员用户名与密码（仅此一次）。
+$( [ -n "${SETUP_TOKEN:-}" ] && printf '  首次初始化授权码：%s\n  请仅在首次设置页面输入，不要公开分享。\n\n' "$SETUP_TOKEN" )
 $( [ "${CERT_STATE:-}" = "failed" ] && printf '\n  ⚠️  HTTPS 证书尚未签发（网站暂时打不开）：Caddy 会持续在后台自动重试，\n      限流通常 1 小时内自动好转；排查 journalctl -u caddy -n 80 --no-pager\n      或稍后运行 l-ui deploy 查看证书状态，无需重装。\n' )
   管理台：终端输入 l-ui 打开（大小写均可），包含 启动/停止/重启/日志/
           重置密码/卸载/重装 等全部运维操作。

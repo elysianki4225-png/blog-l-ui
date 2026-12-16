@@ -50,6 +50,8 @@ def load_config() -> dict:
         "https": True,
         "telegram_bot_token": "",
         "telegram_chat_id": "",
+        # First-install capability: shown once by install.sh, never exposed by status.
+        "setup_token": "",
     }
     try:
         if CONFIG_FILE.exists():

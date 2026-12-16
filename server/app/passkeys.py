@@ -7,11 +7,12 @@
   · challenge 单次使用、5 分钟过期（challenge 表里存 base64url，取用即删）；
   · rp_id / origin 从请求自身推导（浏览器发的 Origin 一定能如实反映地址栏协议），
     不依赖反代配置，nip.io / 自定义域名 / HTTP 本机开发都能工作；
-  · sign_count 递减或克隆检测：counters 不递增时写日志（不阻断登录，兼容不维护计数器的平台）。
+  · sign_count 回滚检测：webauthn 验证器会拒绝非零计数器不递增的断言；始终返回 0 的同步凭据仍兼容。
 """
 from typing import Optional
 import json
 import sqlite3
+from urllib.parse import urlsplit
 
 from fastapi import Request
 from webauthn import (
@@ -43,25 +44,52 @@ class PasskeyError(Exception):
 
 # ---------- 请求上下文：rp_id / origin ----------
 def request_context(request: Request) -> tuple[str, str]:
-    """返回 (rp_id, origin)。
+    """返回 (rp_id, origin)，并严格解析浏览器 Origin 和 Host authority。
 
     浏览器发来的 Origin 优先（它如实反映地址栏协议）。没有 Origin 时只信
     Host + 部署配置，**不再读 X-Forwarded-Proto**：该头可被前置代理/直连
     请求影响，应该由部署配置决定对外协议。本机开发保留 request.url.scheme。
     """
     host_header = (request.headers.get("host") or "localhost").strip()
+    try:
+        host_parts = urlsplit("//" + host_header)
+        host = (host_parts.hostname or "").lower().rstrip(".")
+        host_port = host_parts.port
+        if host_port == 0:
+            raise ValueError("invalid Host port")
+        if (not host or host_parts.username or host_parts.password or host_parts.path
+                or host_parts.query or host_parts.fragment):
+            raise ValueError("invalid Host")
+    except (TypeError, ValueError) as e:
+        raise PasskeyError("请求域名无效，无法验证安全密钥") from e
+
     origin = (request.headers.get("origin") or "").strip()
-    if origin and origin.startswith("http"):
-        netloc = origin.split("://", 1)[1].split("/")[0]
-        scheme = origin.split("://", 1)[0]
-        if netloc.split(":")[0] == host_header.split(":")[0]:
-            return netloc.split(":", 1)[0], f"{scheme}://{netloc}"
-    host = host_header.split(":")[0]
-    if host.lower() in ("localhost", "127.0.0.1", "::1"):
+    if origin:
+        try:
+            parts = urlsplit(origin)
+            scheme = parts.scheme.lower()
+            origin_host = (parts.hostname or "").lower().rstrip(".")
+            origin_port = parts.port
+            host_effective_port = host_port
+            if origin_port == 0 or host_effective_port == 0:
+                raise ValueError("invalid port")
+            origin_port = origin_port if origin_port is not None else (443 if scheme == "https" else 80)
+            host_effective_port = host_effective_port if host_effective_port is not None else (443 if scheme == "https" else 80)
+            if (scheme in ("http", "https") and origin_host == host
+                    and origin_port == host_effective_port and not parts.username
+                    and not parts.password and not parts.path and not parts.query and not parts.fragment):
+                return host, f"{scheme}://{parts.netloc}"
+        except (TypeError, ValueError):
+            pass
+
+    if host in ("localhost", "127.0.0.1", "::1"):
         proto = (request.url.scheme or "http").lower()
     else:
         proto = "https" if CONFIG.get("https", True) else "http"
-    return host, f"{proto}://{host_header}"
+    authority = f"[{host}]" if ":" in host else host
+    if host_port is not None:
+        authority += f":{host_port}"
+    return host, f"{proto}://{authority}"
 
 
 # ---------- challenge 存储 ----------
@@ -83,6 +111,10 @@ def _store_challenge(conn, challenge: bytes, purpose: str, user_id: Optional[int
 
 def _consume_challenge(conn, challenge: bytes, purpose: str, user_id: Optional[int]) -> None:
     key = bytes_to_base64url(challenge)
+    # SELECT followed by DELETE without a write lock lets two concurrent requests both
+    # read the same row before either deletes it. Serialize the read/delete pair so the
+    # challenge is genuinely single-use, including simultaneous assertion replays.
+    conn.execute("BEGIN IMMEDIATE")
     row = conn.execute(
         "SELECT purpose, user_id, expires_at FROM passkey_challenges WHERE challenge = ?", (key,)
     ).fetchone()
@@ -91,7 +123,8 @@ def _consume_challenge(conn, challenge: bytes, purpose: str, user_id: Optional[i
         # Consume before credential validation; a validation exception rolls back the
         # surrounding transaction, so this must commit or failed attempts restore it.
         conn.commit()
-    if row is None:
+    else:
+        conn.rollback()
         raise PasskeyError("挑战已失效或已被使用，请重新操作")
     if row["purpose"] != purpose:
         raise PasskeyError("挑战类型不匹配，请重新操作")
@@ -159,12 +192,9 @@ def registration_finish(request: Request, user: dict, credential: dict, label: s
         credential_id_b64 = bytes_to_base64url(verified.credential_id)
         label = (label or "").strip()[:60] or "我的密钥"
         transports = credential.get("response", {}).get("transports") or []
-        try:
-            exists = conn.execute(
-                "SELECT id FROM passkey_credentials WHERE credential_id = ?", (credential_id_b64,)
-            ).fetchone()
-        except Exception:
-            exists = None
+        exists = conn.execute(
+            "SELECT id FROM passkey_credentials WHERE credential_id = ?", (credential_id_b64,)
+        ).fetchone()
         if exists:
             raise PasskeyError("该安全密钥已注册过")
         cur = conn.execute(
@@ -240,9 +270,12 @@ def authentication_finish(request: Request, credential: dict, purpose: str,
         except Exception as e:
             raise PasskeyError(f"安全密钥验证失败：{e}") from e
         new_count = int(verified.new_sign_count or 0)
+        # Concurrent valid assertions may finish out of order. Keep the stored
+        # authenticator counter monotonic in SQLite rather than allowing a slower
+        # request to overwrite a newer counter it read before verification.
         conn.execute(
-            "UPDATE passkey_credentials SET sign_count = ?, last_used_at = ? WHERE id = ?",
-            (max(new_count, int(row["sign_count"] or 0)), security.iso_now(), row["id"]),
+            "UPDATE passkey_credentials SET sign_count = MAX(sign_count, ?), last_used_at = ? WHERE id = ?",
+            (new_count, security.iso_now(), row["id"]),
         )
         conn.commit()
         return row

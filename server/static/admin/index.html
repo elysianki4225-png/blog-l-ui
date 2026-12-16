@@ -24,6 +24,7 @@
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261215a">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261215a">
 <link rel="stylesheet" href="/static/admin/admin.css?v=20261214m">
+<link rel="stylesheet" href="/static/admin/visit-details.css?v=20261216a">
 <link rel="stylesheet" href="/static/admin/flat.css?v=20261214d">
 <link rel="stylesheet" href="/static/admin/admin-ux.css?v=20261214a">
 <link rel="stylesheet" href="/static/admin/admin-a11y.css?v=20261214b">
@@ -63,6 +64,11 @@
     <h1>欢迎使用我的博客</h1>
     <p class="sub">首次进入，请设置管理员账号与密码。此步骤仅执行一次。</p>
     <form id="setupForm" novalidate>
+      <div class="field" id="setupTokenField" hidden>
+        <label for="setupToken">首次初始化授权码</label>
+        <div class="field-box"><input id="setupToken" name="setup_token" type="password" placeholder="输入安装脚本显示的一次性授权码" autocomplete="one-time-code" maxlength="128"></div>
+        <p class="field-hint">授权码由安装脚本生成，用于确认你拥有服务器安装终端的访问权；它只在首次设置管理员时有效。</p>
+      </div>
       <div class="field">
         <label for="setupUser">管理员用户名</label>
         <div class="field-box"><input id="setupUser" name="username" type="text" placeholder="例如：admin" autocomplete="username" required minlength="2" maxlength="32"></div>
@@ -640,11 +646,12 @@
             </div>
             <div class="spacer"></div>
             <span class="chip outline" id="visitsMaskChip"><span data-icon="lock" data-icon-class="sm"></span>访客 IP 已脱敏展示（如 203.0.*.*）</span>
+            <span class="chip outline" title="展开 IP 详情查看该 IP 留存期内的浏览器指纹与页面停留记录。停留按前台约 30 秒分段估算；只保存页面路径，不记录搜索词/URL 查询参数；仅采集白名单请求头，不保存 Cookie、Authorization 或 Referer">IP 详情含设备指纹与页面停留</span>
             <span class="chip error" id="visitsFullChip" hidden><span data-icon="eye" data-icon-class="sm"></span>完整 IP 可见（仅管理员）</span>
             <span class="chip outline" title="本机自检、Caddy 健康检查和内网地址不写进访客日志，也不参与恶意评分 / 自动封禁"><span data-icon="server" data-icon-class="sm"></span>本机 / 内网 IP 不计入</span>
           </div>
-          <div class="table-wrap">
-            <table class="data">
+          <div class="table-wrap" id="visitsTableWrap">
+            <table class="data visits-table" id="visitsTable">
               <thead><tr><th title="按管理员浏览器所在时区显示；悬停具体时间可查看 UTC 原始值">时间（本地）</th><th id="visitsIpHeader">IP（脱敏）</th><th>访客标记</th><th>请求路径</th><th>风险</th><th style="width:150px">操作</th></tr></thead>
               <tbody id="visitsTbody"></tbody>
             </table>
@@ -1973,6 +1980,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261213f"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261218i"></script>
+<script src="/static/admin/admin.js?v=20261218m"></script>
 </body>
 </html>

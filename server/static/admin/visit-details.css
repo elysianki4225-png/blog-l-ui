@@ -1,0 +1,50 @@
+/* Visit-log details are intentionally scoped so the rest of the admin tables retain their layout. */
+.visits-table .visit-ip-cell { min-width: 180px; }
+.visit-detail-toggle { display: flex; width: max-content; max-width: 100%; min-height: 36px; margin-top: 8px; white-space: normal; }
+.visits-table .visit-details-row > td { padding: 0; border: 0; }
+.visit-details-panel { padding: 16px; margin: 8px 0 14px; border: 1px solid var(--md-outline-variant); border-radius: 16px; background: var(--md-surface-container-low); min-width: 0; }
+.visit-details-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.visit-details-heading > span, .visit-detail-section h4 small { color: var(--md-on-surface-variant); font-size: 12px; font-weight: 400; }
+.visit-detail-section + .visit-detail-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--md-outline-variant); }
+.visit-detail-section h4 { margin: 0 0 10px; font-size: 14px; }
+.visit-profile-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.visit-fingerprint-card { min-width: 0; padding: 12px; border: 1px solid var(--md-outline-variant); border-radius: 12px; background: var(--md-surface); }
+.visit-detail-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.visit-detail-meta span, .visit-detail-ua { color: var(--md-on-surface-variant); }
+.visit-device-summary { margin-top: 8px; color: var(--md-primary); font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.visit-detail-ua { margin: 5px 0 7px; font-size: 11px; overflow-wrap: anywhere; }
+.visit-fingerprint-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; }
+.visit-fingerprint-grid > div { min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
+.visit-fingerprint-grid > div b { display: block; color: var(--md-on-surface-variant); font-weight: 600; }
+.visit-detail-section > button { margin-top: 10px; }
+.visit-activity-list { display: grid; gap: 6px; }
+.visit-activity-item { display: grid; grid-template-columns: minmax(130px, auto) minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; background: var(--md-surface); font-size: 12px; }
+.visit-activity-item time { color: var(--md-on-surface-variant); }
+.visit-activity-item code { min-width: 0; overflow-wrap: anywhere; color: var(--md-on-surface); }
+.visit-activity-item > b { white-space: nowrap; }
+.visit-detail-empty { margin: 8px 0; color: var(--md-on-surface-variant); font-size: 12px; }
+
+@media (max-width: 700px) {
+  #visitsTableWrap { overflow: visible; }
+  #visitsTable, #visitsTable tbody { display: block; width: 100%; min-width: 0; }
+  #visitsTable thead { display: none; }
+  #visitsTable .visit-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; width: 100%; margin: 0 0 10px; overflow: hidden; border: 1px solid var(--md-outline-variant); border-radius: 14px; background: var(--md-surface-container); }
+  #visitsTable .visit-row td { display: block; min-width: 0; max-width: 100%; padding: 9px 10px; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  #visitsTable .visit-row td::before { display: block; margin-bottom: 4px; color: var(--md-on-surface-variant); font-size: 10px; font-weight: 600; content: attr(data-label); }
+  #visitsTable .visit-row td:nth-child(1) { grid-column: 1; grid-row: 1; }
+  #visitsTable .visit-row td:nth-child(2) { grid-column: 2; grid-row: 1; }
+  #visitsTable .visit-row td:nth-child(3) { grid-column: 1; grid-row: 2; justify-self: start; }
+  #visitsTable .visit-row td:nth-child(4) { grid-column: 1 / -1; grid-row: 3; }
+  #visitsTable .visit-row td:nth-child(5) { grid-column: 2; grid-row: 2; justify-self: end; }
+  #visitsTable .visit-row td:nth-child(6) { grid-column: 1 / -1; grid-row: 4; }
+  #visitsTable .visit-ip-cell { font-size: 12px; }
+  #visitsTable .visit-detail-toggle { width: 100%; justify-content: center; padding: 4px 7px; font-size: 11px; }
+  #visitsTable .visit-details-row { display: block; width: 100%; margin: -5px 0 12px; padding: 0; border: 0; background: transparent; box-shadow: none; }
+  #visitsTable .visit-details-row > td { display: block; width: 100%; padding: 0; border: 0; background: transparent; text-align: left; }
+  #visitsTable .visit-details-row[hidden] { display: none; }
+  .visit-details-panel { padding: 12px; margin: 0; }
+  .visit-profile-list, .visit-fingerprint-grid { grid-template-columns: minmax(0, 1fr); }
+  .visit-activity-item { grid-template-columns: minmax(0, 1fr) auto; gap: 5px 8px; }
+  .visit-activity-item time { grid-column: 1 / -1; }
+  .visit-activity-item code { overflow-wrap: anywhere; }
+}

@@ -25,7 +25,7 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -89,6 +89,21 @@ class XrayError(Exception):
 
 
 # ---------------------------------------------------------------- 基础状态
+
+
+def _checked_https_download_url(url: str, base: str = "") -> str:
+    """Resolve a redirect and validate it before making any request to its target."""
+    try:
+        resolved = urljoin(base, url) if base else url
+        parts = urlsplit(resolved)
+        # Never send credentials to arbitrary mirrors or follow a downgrade to cleartext.
+        if (parts.scheme.lower() != "https" or not parts.hostname
+                or parts.username is not None or parts.password is not None):
+            raise XrayError("下载地址及其重定向必须是无内嵌凭据的 https:// URL")
+        _ = parts.port  # Force validation of malformed ports.
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
+    except ValueError as e:
+        raise XrayError("下载地址格式无效") from e
 
 
 def download_url(override: str = "") -> str:
@@ -265,9 +280,7 @@ def _port_free(port: int) -> bool:
 async def install(url: str = "") -> dict:
     """下载 Xray 官方压缩包并解压到 data/xray/。只有点了「安装 / 更新」才会执行。"""
     async with _INSTALL_LOCK:
-        target = download_url(url)
-        if not re.match(r"^https://", target, re.I):
-            raise XrayError("下载地址必须是 https:// 开头的链接")
+        target = _checked_https_download_url(download_url(url))
         _prepare_root()
         tmp = ROOT / "xray-download.zip.part"
         stage = ROOT / ".stage"
@@ -275,21 +288,35 @@ async def install(url: str = "") -> dict:
         shutil.rmtree(stage, ignore_errors=True)
         try:
             timeout = httpx.Timeout(120.0, connect=20.0)
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True,
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False,
                                          headers={"User-Agent": "myblog-xray-installer"}) as client:
-                async with client.stream("GET", target) as resp:
-                    if resp.status_code != 200:
-                        raise XrayError(f"下载失败（HTTP {resp.status_code}），可以换个下载地址或稍后重试")
-                    if str(resp.url.scheme).lower() != "https":
-                        # httpx 默认跟随重定向；镜像如果 302 到 http，安装包就会在
-                        # 明文里被替换。这里只接受最终地址仍是 https 的下载。
-                        raise XrayError("下载地址重定向到了非 https 链接，已中止")
-                    with tmp.open("wb") as out:
-                        async for chunk in resp.aiter_bytes(256 * 1024):
-                            size += len(chunk)
-                            if size > _MAX_DOWNLOAD:
-                                raise XrayError("安装包超过 120MB，已中止（请检查下载地址）")
-                            out.write(chunk)
+                current_url = target
+                downloaded = False
+                for _ in range(6):
+                    async with client.stream("GET", current_url) as resp:
+                        if resp.status_code in (301, 302, 303, 307, 308):
+                            location = resp.headers.get("location") or ""
+                            if not location:
+                                raise XrayError("下载服务器返回了没有 Location 的重定向")
+                            # Validate before issuing the next request: checking resp.url
+                            # after auto-following would already have sent credentials/data
+                            # over a downgraded HTTP hop.
+                            current_url = _checked_https_download_url(location, str(resp.url))
+                            continue
+                        if resp.status_code != 200:
+                            raise XrayError(f"下载失败（HTTP {resp.status_code}），可以换个下载地址或稍后重试")
+                        if str(resp.url.scheme).lower() != "https":
+                            raise XrayError("下载地址不是 HTTPS，已中止")
+                        with tmp.open("wb") as out:
+                            async for chunk in resp.aiter_bytes(256 * 1024):
+                                size += len(chunk)
+                                if size > _MAX_DOWNLOAD:
+                                    raise XrayError("安装包超过 120MB，已中止（请检查下载地址）")
+                                out.write(chunk)
+                        downloaded = True
+                        break
+                if not downloaded:
+                    raise XrayError("下载重定向次数过多，已中止")
             if size < 1024:
                 raise XrayError("下载到的文件太小，可能不是 Xray 安装包")
             try:

@@ -25,6 +25,15 @@ from .limits import ExpiringSet
 _LOOKUP_TIMEOUT = 2.5
 _UA = "myblog-geo/1.0"
 
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """The geolocation URL is fixed; a redirect must not turn it into SSRF."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_GEO_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
 # ipapi.co 的 JSON 里有 asn / org，但没有 hosting / proxy 布尔字段；
 # 这些关键词用于把「云厂商 / 机房 ASN」与普通家宽区分开。宁可判不出来
 # （None），也不要把 China Telecom 这类家庭宽带误判成机房。
@@ -61,7 +70,7 @@ def _lookup_ipapi_co_profile(ip: str) -> dict:
     try:
         req = urllib.request.Request(
             f"https://ipapi.co/{ip}/json/", headers={"User-Agent": _UA})
-        with urllib.request.urlopen(req, timeout=_LOOKUP_TIMEOUT) as resp:
+        with _GEO_OPENER.open(req, timeout=_LOOKUP_TIMEOUT) as resp:
             data = json.loads(resp.read(8192).decode("utf-8", "ignore"))
         if not isinstance(data, dict) or data.get("error"):
             return {}

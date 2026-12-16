@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import secrets
 import time
 
 from . import db
@@ -65,6 +66,66 @@ class SharedWindow:
     def clear(self, key: str) -> None:
         with db.connect() as conn:
             conn.execute("DELETE FROM rate_limits WHERE base_key = ?", (str(key)[:200],))
+            conn.commit()
+
+
+class SharedSemaphore:
+    """A small SQLite-backed lease semaphore shared by all application workers.
+
+    Leases expire if a worker is killed; active callers renew them periodically.
+    The same existing rate_limits table is used, with a reserved window/bucket pair.
+    """
+    _WINDOW = 0
+    _BUCKET = 0
+
+    @staticmethod
+    def _prefix(name: str) -> str:
+        safe_name = "".join(ch for ch in str(name) if ch.isalnum() or ch in "-_:")[:80]
+        return f"lease:{safe_name}:"
+
+    def acquire(self, name: str, limit: int, lease_seconds: int = 120) -> str | None:
+        prefix = self._prefix(name)
+        now = time.time()
+        token = prefix + secrets.token_hex(16)
+        with db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "DELETE FROM rate_limits WHERE window_seconds = ? AND bucket = ? AND expires_at <= ?",
+                (self._WINDOW, self._BUCKET, now),
+            )
+            active = conn.execute(
+                "SELECT COUNT(*) FROM rate_limits WHERE window_seconds = ? AND bucket = ? "
+                "AND substr(base_key, 1, ?) = ? AND expires_at > ?",
+                (self._WINDOW, self._BUCKET, len(prefix), prefix, now),
+            ).fetchone()[0]
+            if int(active) >= max(1, int(limit)):
+                conn.rollback()
+                return None
+            conn.execute(
+                "INSERT INTO rate_limits(base_key, window_seconds, bucket, count, expires_at) "
+                "VALUES (?, ?, ?, 1, ?)",
+                (token, self._WINDOW, self._BUCKET, now + max(30, int(lease_seconds))),
+            )
+            conn.commit()
+        return token
+
+    def renew(self, token: str, lease_seconds: int = 120) -> bool:
+        now = time.time()
+        with db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE rate_limits SET expires_at = ? WHERE base_key = ? AND window_seconds = ? "
+                "AND bucket = ? AND expires_at > ?",
+                (now + max(30, int(lease_seconds)), str(token)[:200], self._WINDOW, self._BUCKET, now),
+            )
+            conn.commit()
+            return cur.rowcount == 1
+
+    def release(self, token: str) -> None:
+        with db.connect() as conn:
+            conn.execute(
+                "DELETE FROM rate_limits WHERE base_key = ? AND window_seconds = ? AND bucket = ?",
+                (str(token)[:200], self._WINDOW, self._BUCKET),
+            )
             conn.commit()
 
 

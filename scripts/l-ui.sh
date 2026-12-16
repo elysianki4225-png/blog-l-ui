@@ -237,13 +237,22 @@ cmd_admin() {
 }
 
 cmd_deploy() {
-  local status_file="/tmp/myblog-install-status.json"
+  local status_file="/run/myblog-install-status.json"
   local log_file="/var/log/myblog-install.log"
   local blog_host admin_host
+  local -a status_reader=(python3)
+  if [ -f "$status_file" ] && [ ! -r "$status_file" ]; then
+    if [ -n "$SUDO" ]; then
+      status_reader=("$SUDO" python3)
+    else
+      warn "部署状态文件仅 root 可读；如需查看，请用 sudo l-ui deploy"
+      return 0
+    fi
+  fi
   read -r blog_host admin_host <<< "$(cfg_hosts)"
   echo
   if [ -f "$status_file" ]; then
-    python3 - "$status_file" "$blog_host" "$admin_host" <<'PY'
+    "${status_reader[@]}" - "$status_file" "$blog_host" "$admin_host" <<'PY'
 import json, sys, time
 
 path, blog_host, admin_host = sys.argv[1:4]
@@ -282,7 +291,7 @@ print()
 if state == "running":
     ip, port = d.get("display_ip"), str(d.get("status_port") or "")
     if ip and port and port != "0":
-        print(f"  进度页：http://{ip}:{port}/  （浏览器打开可实时看，断开 SSH 也不影响）")
+        print(f"  进度页服务：http://{ip}:{port}/（还需首次安装终端显示的访问令牌；l-ui 不保存令牌）")
     print(f"  日志：tail -f {d.get('log_file') or '/var/log/myblog-install.log'}")
 elif state == "done":
     if blog_host:
@@ -301,8 +310,8 @@ if tail:
     print("  " + tail.replace("\n", "\n  "))
 PY
   else
-    echo "  未找到部署状态文件 /tmp/myblog-install-status.json"
-    echo "  （可能已重启过 / 用旧版脚本安装，或 /tmp 被清理了）"
+    echo "  未找到部署状态文件 /run/myblog-install-status.json"
+    echo "  （可能已重启过导致 /run 清空，或仍由旧版脚本安装）"
     if have_systemd && [ "$(svc_state myblog)" = "active" ]; then
       ok "myblog 服务正在运行"
     else

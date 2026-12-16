@@ -36,7 +36,7 @@ def interval_hours(raw=None) -> int:
 def public_base() -> str:
     """当前对外访问地址：换域名后自动跟着变。"""
     cfg = site_config.load()
-    host = site_config.clean_host(cfg.blog_host or CONFIG.get("blog_host") or "")
+    host = site_config.clean_host(cfg.blog.host or CONFIG.get("blog_host") or "")
     if not host:
         return ""
     if host in ("localhost",) or host.endswith(".local"):

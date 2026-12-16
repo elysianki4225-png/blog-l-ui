@@ -4,19 +4,21 @@
 * 留言列表永远分页，前台侧栏只取 3 条，弹层每次取 10 条，万条留言也不会一次性渲染；
 * 留言图片复用媒体管线（本地 / Telegram 都能存），用 media.purpose='comment' 与媒体库隔离；
 * 后台列表同样是服务端分页 + 搜索，批量操作只处理当前页选中的 ID；
-* Turnstile / 频率限制都可配置，未配置密钥时按项目惯例 fail-open。
+* Turnstile / 频率限制都可配置；启用人机验证但密钥缺失时 fail-closed。
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
 from typing import List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from . import common, db, media_store, security, sensitive_words, turnstile
 from .config import DATA_DIR
@@ -47,6 +49,9 @@ COMMENT_SETTING_KEYS = [
 
 # 留言次数限流改为 SQLite 固定窗口：多 worker 时不会各算一份。
 _comment_hits = SharedWindow()
+_comment_turnstile_hits = SharedWindow()
+_COMMENT_TURNSTILE_WINDOW = 60.0
+_COMMENT_TURNSTILE_PER_MINUTE = 20
 
 _EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,120}$")
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -237,12 +242,12 @@ def _quota_scopes(ip: str) -> tuple[str, str]:
     return "global", f"ip:{(ip or '')[:64]}"
 
 
-def _reserve_comment_quota(ip: str, amount: int) -> bool:
+def _reserve_comment_quota(ip: str, amount: int, day: str | None = None) -> bool:
     """原子预占留言图片字节；全局或单 IP 超额时返回 False。"""
     amount = max(0, int(amount or 0))
     if amount <= 0:
         return True
-    day = security.today_str()
+    day = day or security.today_str()
     global_scope, ip_scope = _quota_scopes(ip)
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -269,11 +274,11 @@ def _reserve_comment_quota(ip: str, amount: int) -> bool:
     return True
 
 
-def _release_comment_quota(ip: str, amount: int) -> None:
+def _release_comment_quota(ip: str, amount: int, day: str | None = None) -> None:
     amount = max(0, int(amount or 0))
     if amount <= 0:
         return
-    day = security.today_str()
+    day = day or security.today_str()
     with db.connect() as conn:
         for scope in _quota_scopes(ip):
             conn.execute(
@@ -302,18 +307,30 @@ async def _delete_media_later(ids: list[int]) -> None:
             await media_store.delete_media(mid)
         except Exception:
             # 清理失败不影响留言删除；媒体库不会再展示 purpose=comment 的孤儿。
-            pass
+            logging.getLogger("myblog").warning("删除留言图片 %s 失败", mid, exc_info=True)
 
 
 @router.post("/api/comments")
-async def create_comment(
-    request: Request,
-    name: str = Form(default=""),
-    email: str = Form(default=""),
-    content: str = Form(default=""),
-    turnstile_token: str = Form(default=""),
-    images: List[UploadFile] = File(default=[]),
-):
+async def create_comment(request: Request):
+    """Parse the public multipart form with strict field/file-count limits."""
+    try:
+        async with request.form(max_files=MAX_IMAGES, max_fields=8, max_part_size=64 * 1024) as form:
+            def text_field(name: str) -> str:
+                value = form.get(name, "")
+                return value if isinstance(value, str) else ""
+
+            images = [item for item in form.getlist("images") if isinstance(item, StarletteUploadFile)]
+            return await _create_comment_impl(
+                request,
+                text_field("name"), text_field("email"), text_field("content"),
+                text_field("turnstile_token"), images,
+            )
+    except HTTPException:
+        raise
+
+
+async def _create_comment_impl(request: Request, name: str, email: str, content: str,
+                               turnstile_token: str, images: list[UploadFile]):
     cfg = _settings()
     if not cfg["enabled"]:
         raise HTTPException(status_code=403, detail="留言板已关闭")
@@ -343,13 +360,6 @@ async def create_comment(
                 detail="服务器磁盘剩余空间不足，暂时只能发送文字留言",
             )
 
-    if cfg.get("turnstile_requested") and not cfg.get("turnstile_ready"):
-        raise HTTPException(status_code=503, detail="留言人机验证已开启但未配置 Site/Secret Key，请联系管理员")
-    if cfg["turnstile"]:
-        ok, err = await turnstile.verify_token(turnstile_token or "", common.client_ip(request))
-        if not ok:
-            raise HTTPException(status_code=403, detail=err or "人机验证未通过，请重试")
-
     ip = common.client_ip(request)
     if cfg["rate_limit"] > 0:
         window = cfg["rate_window_minutes"] * 60
@@ -358,11 +368,22 @@ async def create_comment(
                 status_code=429,
                 detail=f"留言太频繁，请 {cfg['rate_window_minutes']} 分钟后再试",
             )
+    if cfg.get("turnstile_requested") and not cfg.get("turnstile_ready"):
+        raise HTTPException(status_code=503, detail="留言人机验证已开启但未配置 Site/Secret Key，请联系管理员")
+    if cfg["turnstile"]:
+        if _comment_turnstile_hits.hit(ip, window=_COMMENT_TURNSTILE_WINDOW) > _COMMENT_TURNSTILE_PER_MINUTE:
+            raise HTTPException(status_code=429, detail="验证请求太频繁，请稍后再试")
+        ok, err = await turnstile.verify_token(turnstile_token or "", ip)
+        if not ok:
+            raise HTTPException(status_code=403, detail=err or "人机验证未通过，请重试")
 
     # 先按保守大小预占每日配额，避免并发请求在「检查 → 上传」之间把额度挤爆。
     # UploadFile.size 不可用时按单文件上限估计；上传完成后再把多占的部分退回。
     reserved = _estimated_upload_bytes(real_files)
-    if reserved and not _reserve_comment_quota(ip, reserved):
+    # Keep the reservation day stable across midnight; releases must decrement the
+    # exact bucket that was charged, not whichever UTC day the upload completes on.
+    quota_day = security.today_str()
+    if reserved and not _reserve_comment_quota(ip, reserved, quota_day):
         raise HTTPException(status_code=429, detail="今天的留言图片额度已用完，请明天再试或只发文字")
     charged = reserved
     stored: list[int] = []
@@ -391,7 +412,7 @@ async def create_comment(
                 raise HTTPException(status_code=500, detail="图片保存失败，请重试")
             stored.append(mid)
         if charged > uploaded:
-            _release_comment_quota(ip, charged - uploaded)
+            _release_comment_quota(ip, charged - uploaded, quota_day)
             charged = uploaded
         now = security.iso_now()
         # 默认脱敏；后台关闭「访客 IP 脱敏」后，新留言按完整 IP 保存，便于
@@ -410,7 +431,7 @@ async def create_comment(
             conn.commit()
     except BaseException:
         if charged:
-            _release_comment_quota(ip, charged)
+            _release_comment_quota(ip, charged, quota_day)
         await _delete_media_later(stored)
         raise
     return {"ok": True, "id": comment_id, "images": stored}

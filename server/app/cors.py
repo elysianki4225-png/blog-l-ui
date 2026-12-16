@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 import time
 from urllib.parse import urlsplit
@@ -91,7 +92,7 @@ def site_hosts() -> list[str]:
     try:
         from . import site_config
         cfg = site_config.load()
-        hosts = [h for h in (cfg.blog_host, cfg.admin_host) if h]
+        hosts = [h for h in (cfg.blog.host, cfg.admin.host) if h]
     except Exception:
         hosts = []
     _hosts_cache["hosts"] = hosts
@@ -119,24 +120,57 @@ def _split_host(value: str) -> tuple[str, int | None]:
         return host, None
 
 
-def same_origin(origin: str, host: str) -> bool:
-    """Origin 和本站某个 Host 指向同一台机器就算同源，永远放行。
+def same_origin(origin: str, target: str) -> bool:
+    """严格比较两个 Origin（scheme、主机和有效端口都必须相同）。
 
-    反向代理可能把 Host 改写成内网地址、或者去掉端口，所以这里不只比字符串：
-    优先比主机名，端口只在两边都明确写了且不同时才算不同源。
+    Host-only 或者「端口有一侧没写就忽略」会把 ``https://site:8443`` 错当成
+    ``https://site``；Cookie 不按端口隔离，另一个端口上的服务可以借此绕过
+    配置的跨域拒绝策略提交带凭据的简单请求。
     """
-    if not origin or not host:
+    if not origin or not target:
         return False
     try:
-        o_host, o_port = _split_host(origin)
-        h_host, h_port = _split_host(host)
-    except ValueError:
+        left, right = urlsplit(origin), urlsplit(target)
+        if (left.scheme.lower() not in ("http", "https")
+                or right.scheme.lower() not in ("http", "https")
+                or left.username or left.password or right.username or right.password
+                or left.path not in ("", "/") or right.path not in ("", "/")
+                or left.query or left.fragment or right.query or right.fragment):
+            return False
+        left_host = (left.hostname or "").lower().rstrip(".")
+        right_host = (right.hostname or "").lower().rstrip(".")
+        left_explicit_port, right_explicit_port = left.port, right.port
+        if left_explicit_port == 0 or right_explicit_port == 0:
+            return False
+        left_port = left_explicit_port if left_explicit_port is not None else (443 if left.scheme.lower() == "https" else 80)
+        right_port = right_explicit_port if right_explicit_port is not None else (443 if right.scheme.lower() == "https" else 80)
+    except (TypeError, ValueError):
         return False
-    if not o_host or o_host != h_host:
-        return False
-    if o_port and h_port and o_port != h_port:
-        return False
-    return True
+    return bool(left_host and left_host == right_host
+                and left.scheme.lower() == right.scheme.lower()
+                and left_port == right_port)
+
+
+def site_origins() -> list[str]:
+    """本站配置的浏览器来源，用于反代改写 Host 时的同源判断。"""
+    origins: list[str] = []
+    try:
+        from . import site_config
+        cfg = site_config.load()
+        for _key, _label, domain in cfg.domains():
+            if not domain.host:
+                continue
+            if domain.cf_proxy:
+                scheme, port, default = "https", 443, 443
+            elif domain.tls_mode == "off":
+                scheme, port, default = "http", domain.http_port, 80
+            else:
+                scheme, port, default = "https", domain.https_port, 443
+            authority = domain.host if port == default else f"{domain.host}:{port}"
+            origins.append(f"{scheme}://{authority}")
+    except Exception:
+        logging.getLogger(__name__).debug("无法读取同源回退域名配置", exc_info=True)
+    return origins
 
 
 def _match(pattern: str, origin: str) -> bool:

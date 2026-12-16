@@ -16,6 +16,7 @@ ZIP 结构（就是 Pages 直传要的样子）::
 """
 from __future__ import annotations
 
+import html
 import io
 import json
 import zipfile
@@ -51,13 +52,17 @@ BLOG_FILES = ["blog.css", "blog.js", "blocker-notice.js"]
 def api_base(host: str, scheme: str) -> str:
     """导出时自动填好的接口地址：优先用站点配置里的博客域名。"""
     cfg = site_config.load()
-    configured = site_config.public_url(cfg, "blog")
-    if configured:
-        return configured
+    configured_host = site_config.clean_host(cfg.blog.host)
+    if configured_host:
+        # Old/directly-edited state files may not have gone through the admin
+        # validator. Never place an invalid host into the exported CSP or HTML.
+        if site_config.validate_host(configured_host):
+            return ""
+        return site_config.public_url(cfg, "blog")
     # site_config 状态文件可能还没写过（旧安装只有 config.json）；优先用
     # config.json 里的博客域名，别把当前后台域名当成前台 API 地址。
     h = site_config.clean_host(CONFIG.get("blog_host") or host or "")
-    if not h:
+    if not h or site_config.validate_host(h):
         return ""
     # config.json 的 https 是部署事实：后台可能从 Caddy 的明文回环端口
     # 收到请求（scheme=http），但对外博客仍是 HTTPS；只看请求协议会把
@@ -115,9 +120,11 @@ def build_zip(base: str, host: str) -> tuple[bytes, str]:
     # 站点图标允许后台自传；静态站指向后端 /favicon.ico，没配后端时退回内置图标
     icon_href = (base.rstrip("/") + "/favicon.ico") if base else "/static/shared/icon.svg"
     index = index.replace('<link rel="icon" href="/favicon.ico">',
-                          f'<link rel="icon" href="{icon_href}">', 1)
+                          f'<link rel="icon" href="{html.escape(icon_href, quote=True)}">', 1)
     if base:
-        safe_base = json.dumps(base, ensure_ascii=False).replace("</", "<\\/")
+        # Escape '<' at the HTML layer; a case-sensitive '</' replacement can be
+        # bypassed with a mixed-case script end tag in a hostile Host header.
+        safe_base = json.dumps(base, ensure_ascii=False).replace("<", "\\u003c")
         inject = '<script>window.MYBLOG_API_BASE = ' + safe_base + ';</script>'
         index = index.replace("<head>", "<head>\n" + inject, 1)
     buf = io.BytesIO()

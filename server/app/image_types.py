@@ -5,6 +5,7 @@
 虽以 image/* 命名，主流浏览器却不显示，选中后只会得到裂图。统一在这里
 判断，避免每个入口各写一套（曾出现相册/广告接受 HEIC、封面只排除 SVG 的漂移）。
 """
+from pathlib import Path
 from typing import Optional
 
 # 只列出浏览器 <img> 能稳定显示的位图格式；不含 SVG / TIFF / HEIC。
@@ -35,6 +36,37 @@ def normalize_mime(raw) -> str:
 
 def is_display_image_mime(raw) -> bool:
     return normalize_mime(raw) in DISPLAY_IMAGE_MIMES
+
+
+def image_signature_matches(path: Path, raw_mime) -> bool:
+    """Check the claimed display-image MIME against its container signature.
+
+    Upload Content-Type is controlled by the client. A forged ``image/png`` label on
+    HTML must not turn an active document into a publicly inline ``/media`` resource.
+    This lightweight check does not fully decode the image; thumbnail decoding keeps
+    its separate byte/pixel limits.
+    """
+    mime = normalize_mime(raw_mime)
+    try:
+        with Path(path).open("rb") as stream:
+            head = stream.read(64)
+    except OSError:
+        return False
+    if mime in {"image/png", "image/apng", "image/x-png"}:
+        return head.startswith(bytes.fromhex("89504e470d0a1a0a"))
+    if mime in {"image/jpeg", "image/jpg", "image/pjpeg"}:
+        return head.startswith(bytes.fromhex("ffd8ff"))
+    if mime == "image/gif":
+        return head.startswith((b"GIF87a", b"GIF89a"))
+    if mime == "image/webp":
+        return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    if mime == "image/avif":
+        return len(head) >= 12 and head[4:8] == b"ftyp" and (b"avif" in head[8:] or b"avis" in head[8:])
+    if mime in {"image/bmp", "image/x-ms-bmp"}:
+        return head.startswith(b"BM")
+    if mime in {"image/x-icon", "image/vnd.microsoft.icon", "image/ico"}:
+        return head.startswith(bytes.fromhex("00000100"))
+    return False
 
 
 def display_image_url_ok(url: str, lookup) -> bool:

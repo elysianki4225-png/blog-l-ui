@@ -37,6 +37,58 @@ const API_BASE = String(window.MYBLOG_API_BASE || '').replace(/\/+$/, '');
 function apiURL(path) { return API_BASE ? API_BASE + path : path; }
 function mediaURL(id) { return apiURL('/media/' + encodeURIComponent(String(id))); }
 function commentThumbURL(id) { return mediaURL(id) + '?thumb=1'; }
+
+// 仅累计页面处于前台时的停留片段；每 30 秒分段上报，离页/切后台也会尽力提交。
+// 仅保存页面路径与停留秒数；搜索词和 URL 查询参数不上传。
+const visitActivity = (() => {
+  let currentPath = '';
+  let startedAt = 0;
+  let timer = 0;
+  function randomId() {
+    try {
+      if (window.crypto && window.crypto.getRandomValues) {
+        const bytes = new Uint8Array(16);
+        window.crypto.getRandomValues(bytes);
+        return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (_) { /* fall through; this ID only deduplicates telemetry writes */ }
+    // 仅用于 Beacon 去重，不作认证令牌；兼容没有 Web Crypto 的旧浏览器。
+    return Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+  }
+  function flush(allowHidden = false) {
+    if (!startedAt || (document.hidden && !allowHidden)) return;
+    const duration = Math.min(3600, Math.floor((Date.now() - startedAt) / 1000));
+    startedAt = document.hidden ? 0 : Date.now();
+    if (!currentPath || duration < 1) return;
+    const payload = JSON.stringify({
+      event_id: randomId(), path: currentPath, duration_seconds: duration
+    });
+    const url = apiURL('/api/visit/activity');
+    try {
+      const body = new Blob([payload], { type: 'text/plain;charset=UTF-8' });
+      if (!navigator.sendBeacon || !navigator.sendBeacon(url, body)) {
+        fetch(url, { method: 'POST', body, keepalive: true, credentials: 'same-origin' }).catch(() => {});
+      }
+    } catch (_) { /* 记录失败不影响阅读 */ }
+  }
+  function setPath(path) {
+    path = String(path || '/').slice(0, 200);
+    if (path === currentPath) return;
+    flush();
+    currentPath = path;
+    startedAt = document.hidden ? 0 : Date.now();
+    if (!timer) timer = window.setInterval(flush, 30000);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flush(true);
+    else if (currentPath) startedAt = Date.now();
+  });
+  window.addEventListener('pagehide', () => flush(true));
+  window.addEventListener('pageshow', () => {
+    if (!document.hidden && currentPath) startedAt = Date.now();
+  });
+  return { setPath };
+})();
 // 导出到 Cloudflare Pages 时正文里的 /media/… 也要指回后端；站内 API_BASE 为空，原文不变。
 function absoluteMediaInHtml(html) {
   if (!API_BASE) return html;
@@ -709,6 +761,7 @@ function goPage(next, opts) {
     const top = grid.getBoundingClientRect().top + window.scrollY - 90;
     window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
   }
+  visitActivity.setPath(state.q ? '/search' : state.tag ? '/tag/' + encodeURIComponent(state.tag) : (target > 1 ? '/page/' + target : '/'));
 }
 
 /* ---------- 阅读视图 ---------- */
@@ -1053,7 +1106,24 @@ function showComments() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+function visitPathForCurrentRoute() {
+  const hash = location.hash || '#/';
+  const post = hash.match(/^#\/post\/([^/?#]+)/);
+  if (post) return '/post/' + encodeURIComponent(safeDecode(post[1]));
+  const tag = hash.match(/^#\/tag\/([^/?#]+)/);
+  if (tag) return '/tag/' + encodeURIComponent(safeDecode(tag[1]));
+  const page = hash.match(/^#\/page\/(\d+)/);
+  if (page) return '/page/' + page[1];
+  for (const name of ['about', 'friends', 'comments', 'album']) {
+    if (hash === '#/' + name || hash === '#/' + name + '/') return '/' + name;
+  }
+  if (state.q) return '/search';
+  if (state.tag) return '/tag/' + encodeURIComponent(state.tag);
+  return '/';
+}
+
 function route() {
+  visitActivity.setPath(visitPathForCurrentRoute());
   const hash = location.hash || '#/';
   const post = hash.match(/^#\/post\/([^/?#]+)/);
   const tag = hash.match(/^#\/tag\/([^/?#]+)(?:\/page\/(\d+))?/);
@@ -1097,6 +1167,7 @@ function setTagState(tag, opts) {
     searchClear.style.display = 'none';
   }
   renderTagBar();
+  visitActivity.setPath(visitPathForCurrentRoute());
   if (opts && opts.scroll) window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -1723,6 +1794,7 @@ searchInput.addEventListener('input', () => {
   searchClear.style.display = searchInput.value ? 'inline-flex' : 'none';
   state.searchTimer = setTimeout(() => {
     state.q = searchInput.value.trim();
+    visitActivity.setPath(state.q ? '/search' : visitPathForCurrentRoute());
     // 搜索是全局的：正在看某个标签或第 N 页时输入关键词，先把地址收敛回首页，
     // 否则刷新后又会回到旧的筛选 / 页码
     if (state.tag || (location.hash && location.hash !== '#/')) {
@@ -1736,6 +1808,7 @@ searchClear.addEventListener('click', () => {
   searchInput.value = '';
   searchClear.style.display = 'none';
   state.q = '';
+  visitActivity.setPath(visitPathForCurrentRoute());
   loadPosts(1);
   searchInput.focus();
 });

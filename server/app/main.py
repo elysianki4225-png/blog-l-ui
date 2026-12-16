@@ -245,13 +245,27 @@ class CorsMiddleware:
         if not cfg.get("enabled"):
             await self.app(scope, receive, send)
             return
-        # 本站永远放行：Host 与后台里配置的博客 / 管理域名。
-        # 不能采信 X-Forwarded-Host：浏览器跨站请求可以自带这个头，把它算进
-        # 同源判断会让白名单 / 黑名单被一个伪造头绕过。反代把 Host 改写成内网
-        # 地址的场景由 cors.site_hosts()（配置里的两个域名）兜底。
-        hosts = [headers.get("host", "")]
-        hosts.extend(cors.site_hosts())
-        if any(cors.same_origin(origin, h) for h in hosts if h):
+        # 本站永远放行真正同源的请求。不能采信 X-Forwarded-Host：浏览器跨站
+        # 请求可以自带这个头。反代改写 Host 时，再用站点配置中的完整公开 Origin
+        # 兜底；scheme 与有效端口必须完全相同，避免其他端口的服务绕过跨域策略。
+        request_scheme = _trusted_cloudflare_scheme(scope, headers) or (scope.get("scheme") or "http")
+        targets = []
+        request_host = headers.get("host", "")
+        if request_host:
+            targets.append(f"{request_scheme}://{request_host}")
+            # Only use configured public names when a local reverse proxy rewrote Host.
+            # Treating both configured domains as interchangeable would silently exempt
+            # a genuinely cross-origin request from the CORS policy.
+            try:
+                request_hostname = urlparse("//" + request_host).hostname or ""
+                local_host = request_hostname.lower() == "localhost"
+                if request_hostname:
+                    local_host = local_host or ipaddress.ip_address(request_hostname).is_loopback
+            except (TypeError, ValueError):
+                local_host = False
+            if local_host:
+                targets.extend(cors.site_origins())
+        if any(cors.same_origin(origin, target) for target in targets):
             await self.app(scope, receive, send)
             return
         if not cors.origin_allowed(origin, cfg):
@@ -422,6 +436,9 @@ class CacheControlMiddleware:
 _visit_queue: "collections.deque" = collections.deque()
 _visit_queue_lock = threading.Lock()
 _VISIT_FLUSH_THRESHOLD = 500
+def _browser_fingerprint(headers: dict) -> str:
+    """Shared bounded header profile; retained here for visitor-log call sites."""
+    return security.browser_fingerprint(headers)
 
 
 def _enqueue_visit(rec: dict) -> None:
@@ -454,10 +471,10 @@ def _flush_visits(batch: "list | None" = None) -> None:
         with db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.executemany(
-                "INSERT INTO visit_log(ts, day, ip_raw, ip_mask, ip_tag, ua, path, score, malicious, reasons) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO visit_log(ts, day, ip_raw, ip_mask, ip_tag, ua, fingerprint, path, score, malicious, reasons) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [(r["now"], r["day"], r["ip"], r["ip_mask"], r["ip_tag"], r["ua"],
-                  r["path"], r["score"], r["malicious"], r["reasons"]) for r in batch],
+                  r.get("fingerprint", "{}"), r["path"], r["score"], r["malicious"], r["reasons"]) for r in batch],
             )
             per_day: dict[str, int] = {}
             for r in batch:
@@ -597,6 +614,7 @@ class VisitGuardMiddleware:
                 "ip_mask": ip_mask,
                 "ip_tag": tag,
                 "ua": ua,
+                "fingerprint": _browser_fingerprint(headers),
                 "path": path[:200],
                 "score": score,
                 "malicious": malicious,
@@ -677,10 +695,11 @@ def _log_blocked(ip: str, headers: dict, path: str, reason: str) -> None:
         now = security.iso_now()
         with db.connect() as conn:
             conn.execute(
-                "INSERT INTO visit_log(ts, day, ip_raw, ip_mask, ip_tag, ua, path, score, malicious, reasons) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO visit_log(ts, day, ip_raw, ip_mask, ip_tag, ua, fingerprint, path, score, malicious, reasons) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now, security.today_str(), ip, security.mask_ip(ip), security.ip_tag(ip),
-                 (headers.get("user-agent", "") or "")[:200], path[:200], 8, 1, reason[:200]),
+                 (headers.get("user-agent", "") or "")[:200], _browser_fingerprint(headers),
+                 path[:200], 8, 1, reason[:200]),
             )
             conn.commit()
     except Exception:
@@ -1447,7 +1466,10 @@ def render_blog_index() -> HTMLResponse:
         # 广告也首帧带上：不用等 /api/site/meta 回来才出现，减少“过一会才显示”
         "ads": home["ads"],
     }
-    boot_json = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
+    # Inline script data must never contain a literal '<': HTML parses script end
+    # tags case-insensitively, so escaping only lowercase '</' is bypassable with
+    # values such as '</ScRiPt><script>…'. JavaScript decodes these JSON escapes.
+    boot_json = json.dumps(boot, ensure_ascii=False).replace("<", "\\u003c")
     extra += f'<script>window.__SITE_BOOT__ = {boot_json};</script>'
     page = page.replace("</head>", extra + "\n</head>", 1)
     # 自定义站点图标：按地址生成版本号破缓存；最终仍由 /favicon.ico 决定实际图标
