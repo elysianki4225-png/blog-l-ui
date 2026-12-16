@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light" data-palette="autumn" data-paper="cream">
+<html lang="zh-CN" data-theme="light" data-palette="autumn">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="个人博客 · 文章全文搜索">
-<meta name="theme-color" content="#FBF8F1" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#1C1B19" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FFFCF9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#181825" media="(prefers-color-scheme: dark)">
 <title>我的博客</title>
 <script>
 /* 首帧前先定主题（避免亮暗闪烁）：light / dark / system */
@@ -14,7 +14,6 @@
     var m = localStorage.getItem('myblog-theme-mode') || localStorage.getItem('myblog-theme') || 'system';
     var dark = m === 'dark' || (m === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-    document.documentElement.setAttribute('data-paper', dark ? 'carbon' : 'cream');
     document.documentElement.setAttribute('data-theme-mode', m);
     /* 前台默认秋叶信笺；用户选过其它配色时沿用 */
     var p = localStorage.getItem('myblog-palette') || 'autumn';
@@ -23,10 +22,11 @@
 })();
 </script>
 <link rel="icon" href="/favicon.ico">
+<link rel="preload" href="/static/shared/fonts/lxgw-wenkai-lite-common.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/shared/fonts/lxgw-wenkai.css">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261215a">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261215a">
 <link rel="stylesheet" href="/static/blog/blog.css?v=20261216g">
-<link rel="stylesheet" href="/static/blog/swiss-ui.css?v=20261216c">
 </head>
 <body class="blog-body">
 
@@ -318,7 +318,7 @@
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
 
 <script src="/static/shared/icons.js?v=20261214h"></script>
-<script src="/static/shared/theme.js?v=20261216a"></script>
+<script src="/static/shared/theme.js?v=20261214h"></script>
 <script src="/static/shared/md.js?v=20261215a"></script>
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261214h"></script>
