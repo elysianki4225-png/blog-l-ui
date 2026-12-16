@@ -1016,23 +1016,73 @@ document.addEventListener('click', (e) => {
 }, true);
 
 /* ---------- 首次设置 ---------- */
+let setupSubmitting = false;
+function setSetupFeedback(message, focusSelector = '') {
+  const errEl = $('#setupError');
+  const field = errEl && errEl.closest('.field');
+  if (!errEl) return;
+  errEl.textContent = message || '';
+  if (field) field.classList.toggle('invalid', !!message);
+  if (message && focusSelector) $(focusSelector)?.focus();
+}
+function setupErrorMessage(err) {
+  const message = String(err && err.message || '设置失败，请检查输入后重试');
+  if (err && err.status === 403) return '初始授权码不正确。请核对安装脚本显示的一次性授权码后重试。';
+  if (err && err.status === 409) return '系统已完成初始化或管理员账号已存在，请刷新页面后使用管理员账号登录。';
+  if (err && err.status === 503 && /授权码/.test(message)) return '服务器缺少首次初始化授权码，请重新运行安装脚本或联系服务器管理员。';
+  if (/username|用户名/i.test(message)) return '管理员用户名格式不正确：请输入 2–32 位字母、数字、点、下划线、短横线或中文。';
+  if (/password|密码/i.test(message)) return '管理员密码不符合要求，请确认密码至少 8 位并重新输入。';
+  if (/setup_token|授权码/i.test(message)) return '首次初始化授权码无效或格式不正确，请核对安装脚本显示的授权码。';
+  return message;
+}
+for (const selector of ['#setupToken', '#setupUser', '#setupPass', '#setupPass2']) {
+  $(selector)?.addEventListener('input', () => setSetupFeedback(''));
+}
 $('#setupForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const errEl = $('#setupError');
-  errEl.textContent = '';
+  if (setupSubmitting) return;
+  setSetupFeedback('');
   const username = $('#setupUser').value.trim();
   const pass = $('#setupPass').value;
   const pass2 = $('#setupPass2').value;
-  const setupToken = $('#setupToken').value;
-  if (!$('#setupTokenField').hidden && !setupToken) { errEl.textContent = '请输入安装脚本显示的一次性授权码'; return; }
-  if (pass !== pass2) { errEl.textContent = '两次输入的密码不一致'; return; }
-  if (pass.length < 8) { errEl.textContent = '密码至少需要 8 位'; return; }
+  const setupToken = $('#setupToken').value.trim();
+  if (!$('#setupTokenField').hidden && !setupToken) {
+    setSetupFeedback('请输入安装脚本显示的一次性授权码。', '#setupToken'); return;
+  }
+  if (![...username].length || [...username].length < 2 || [...username].length > 32 || !/^[A-Za-z0-9_.一-龥-]+$/.test(username)) {
+    setSetupFeedback('管理员用户名格式不正确：请输入 2–32 位字母、数字、点、下划线、短横线或中文。', '#setupUser'); return;
+  }
+  if (pass !== pass2) {
+    setSetupFeedback('两次输入的密码不一致，请重新确认密码。', '#setupPass2'); return;
+  }
+  if ([...pass].length < 8) {
+    setSetupFeedback('管理员密码至少需要 8 个字符。', '#setupPass'); return;
+  }
+
+  setupSubmitting = true;
+  const submitBtn = $('#setupSubmitBtn');
+  const labelNode = submitBtn && Array.from(submitBtn.childNodes).find(node => node.nodeType === Node.TEXT_NODE);
+  const originalLabel = labelNode ? labelNode.textContent : '';
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.setAttribute('aria-busy', 'true');
+    if (labelNode) labelNode.textContent = '正在创建管理员…';
+  }
   try {
     const created = await api('/api/admin/setup', { method: 'POST', body: { username, password: pass, setup_token: setupToken } });
-    snack('初始化完成，欢迎使用我的博客');
+    if (!created || !created.username) throw new Error('管理员已创建，但服务器没有返回登录资料；请刷新页面后登录。');
+    setSetupFeedback('');
+    snack('初始化完成，正在进入后台…');
     enterApp(created);
   } catch (err) {
-    errEl.textContent = err.message;
+    setSetupFeedback(setupErrorMessage(err));
+  } finally {
+    setupSubmitting = false;
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.removeAttribute('aria-busy');
+      if (labelNode) labelNode.textContent = originalLabel;
+    }
   }
 });
 
