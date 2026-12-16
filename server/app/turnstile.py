@@ -153,7 +153,9 @@ async def verify_token(token: str, ip: str = "") -> tuple[bool, str]:
         return False, "连不上 Cloudflare 校验服务，请稍后再试"
     if not isinstance(payload, dict):
         return False, "校验服务返回异常，请稍后再试"
-    if payload.get("success"):
+    # Siteverify's schema defines success as a JSON boolean. Do not treat any
+    # truthy malformed value (for example the string "false") as verification.
+    if payload.get("success") is True:
         return True, ""
     codes = payload.get("error-codes")
     if not isinstance(codes, (list, tuple, set)):
@@ -168,6 +170,9 @@ async def verify_token(token: str, ip: str = "") -> tuple[bool, str]:
 # ---------- 接口高频挑战 ----------
 # 用 SQLite 固定窗口，多 worker 时共享同一份计数。
 _api_hits = SharedWindow()
+_verify_hits = SharedWindow()
+_VERIFY_WINDOW = 60.0
+_VERIFY_PER_MINUTE = 20
 
 
 def api_rate_exceeded(ip: str, limit: int, window: float = 60.0) -> bool:
@@ -183,8 +188,10 @@ def api_rate_exceeded(ip: str, limit: int, window: float = 60.0) -> bool:
 def render_gate(site_key: str, site_name: str, next_url: str) -> str:
     """渲染「正在进行安全验证」整页（和 Cloudflare 那样的拦截页体验）。"""
     template = GATE_FILE.read_text(encoding="utf-8")
-    safe_next = json.dumps(next_url, ensure_ascii=False).replace("</", "<\\/")
-    safe_key = json.dumps(site_key or "", ensure_ascii=False).replace("</", "<\\/")
+    # JSON is embedded in a raw-text <script>; escape '<' before HTML parsing so
+    # mixed-case </script> sequences in the request path/query cannot terminate it.
+    safe_next = json.dumps(next_url, ensure_ascii=False).replace("<", "\\u003c")
+    safe_key = json.dumps(site_key or "", ensure_ascii=False).replace("<", "\\u003c")
     return (
         template
         .replace("__SITE_NAME__", html_lib.escape(site_name or "我的博客"))
@@ -243,7 +250,10 @@ async def do_verify(payload: VerifyPayload, request: Request, response: Response
     cfg = config()
     if not cfg["enabled"]:
         return {"ok": True, "skipped": True}
-    ok, err = await verify_token(payload.token, common.client_ip(request))
+    ip = common.client_ip(request)
+    if _verify_hits.hit(ip, window=_VERIFY_WINDOW) > _VERIFY_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="验证请求太频繁，请稍后再试")
+    ok, err = await verify_token(payload.token, ip)
     if not ok:
         raise HTTPException(status_code=403, detail=err)
     minutes = cfg["pass_minutes"]

@@ -1023,13 +1023,14 @@ $('#setupForm').addEventListener('submit', async (e) => {
   const username = $('#setupUser').value.trim();
   const pass = $('#setupPass').value;
   const pass2 = $('#setupPass2').value;
+  const setupToken = $('#setupToken').value;
+  if (!$('#setupTokenField').hidden && !setupToken) { errEl.textContent = '请输入安装脚本显示的一次性授权码'; return; }
   if (pass !== pass2) { errEl.textContent = '两次输入的密码不一致'; return; }
   if (pass.length < 8) { errEl.textContent = '密码至少需要 8 位'; return; }
   try {
-    const created = await api('/api/admin/setup', { method: 'POST', body: { username, password: pass } });
+    const created = await api('/api/admin/setup', { method: 'POST', body: { username, password: pass, setup_token: setupToken } });
     snack('初始化完成，欢迎使用我的博客');
-    // 后端新版会回传完整的 caps / role_label；旧版只回 {ok:true}，这时按管理员兜底。
-    enterApp(created && created.username ? created : { username, role: 'admin' });
+    enterApp(created);
   } catch (err) {
     errEl.textContent = err.message;
   }
@@ -3344,8 +3345,87 @@ $('#visitsMalChip').addEventListener('click', () => {
   loadVisits(1);
 });
 
+const visitDetailsCache = new Map();
+const visitFingerprintLabels = {
+  'user-agent': '浏览器 UA', 'accept-language': '语言', 'accept': 'Accept',
+  'sec-ch-ua': '浏览器品牌', 'sec-ch-ua-mobile': '移动设备',
+  'sec-ch-ua-platform': '平台', 'sec-ch-ua-platform-version': '平台版本',
+  'sec-ch-ua-model': '设备型号', 'sec-ch-ua-arch': '处理器架构',
+  'sec-ch-ua-bitness': '系统位数', 'sec-ch-ua-full-version': '浏览器版本',
+  'sec-ch-ua-full-version-list': '浏览器版本列表', 'sec-ch-ua-wow64': 'WOW64',
+  'sec-ch-prefers-color-scheme': '配色偏好',
+  'sec-ch-prefers-reduced-motion': '减少动态效果偏好',
+  'sec-ch-prefers-reduced-transparency': '减少透明效果偏好',
+  'sec-ch-viewport-width': '视口宽度', 'sec-ch-dpr': '设备像素比',
+  'viewport-width': '视口宽度', 'dnt': 'Do Not Track', 'sec-gpc': '隐私信号'
+};
+function renderVisitDetails(id) {
+  const state = visitDetailsCache.get(String(id));
+  if (!state) return;
+  const profiles = state.fingerprints.length ? state.fingerprints.map(item => {
+    const entries = Object.entries(item.fingerprint || {});
+    const fp = item.fingerprint || {};
+    const mobile = fp['sec-ch-ua-mobile'] === '?1' ? '移动设备' : fp['sec-ch-ua-mobile'] === '?0' ? '非移动设备' : '';
+    const platform = String(fp['sec-ch-ua-platform'] || '').replace(/^\"|\"$/g, '');
+    const model = String(fp['sec-ch-ua-model'] || '').replace(/^\"|\"$/g, '');
+    const deviceSummary = [mobile, platform, model].filter(Boolean).join(' · ') || '未提供明确设备提示';
+    const fields = entries.length
+      ? entries.map(([key, value]) => `<div><b>${esc(visitFingerprintLabels[key] || key)}</b><span>${esc(value)}</span></div>`).join('')
+      : '<p class="visit-detail-empty">浏览器没有发送额外客户端提示</p>';
+    return `<article class="visit-fingerprint-card"><div class="visit-detail-meta"><b>${esc(fmtLocalTime(item.last_seen, { seconds: true }))}</b><span>${fmtNum(item.records)} 条请求 / 停留记录</span></div><div class="visit-device-summary">${esc(deviceSummary)}</div><p class="visit-detail-ua">${esc(item.ua || '未提供 User-Agent')}</p><div class="visit-fingerprint-grid">${fields}</div></article>`;
+  }).join('') : '<p class="visit-detail-empty">此 IP 的留存记录中暂无设备指纹</p>';
+  const activities = state.activities.length ? state.activities.map(item => `
+    <div class="visit-activity-item"><time>${esc(fmtLocalTime(item.ts, { seconds: true }))}</time><code>${esc(item.path || '/')}</code><b>${fmtNum(item.duration_seconds)} 秒</b></div>`).join('')
+    : '<p class="visit-detail-empty">暂时没有页面停留片段。需使用新版网站前台，且页面在前台停留至少 1 秒。</p>';
+  const fpMore = state.fingerprints.length < state.fingerprintsTotal
+    ? `<button class="btn btn-outlined btn-sm" data-details-more="fingerprints" data-visit-id="${esc(id)}">加载更多指纹记录（${state.fingerprints.length}/${fmtNum(state.fingerprintsTotal)}）</button>` : '';
+  const activityMore = state.activities.length < state.activitiesTotal
+    ? `<button class="btn btn-outlined btn-sm" data-details-more="activities" data-visit-id="${esc(id)}">加载更早停留记录（${state.activities.length}/${fmtNum(state.activitiesTotal)}）</button>` : '';
+  const detailRow = document.getElementById(`visitDetails-${String(id)}`);
+  const panel = detailRow && detailRow.querySelector('.visit-details-panel');
+  if (panel) panel.innerHTML = `
+    <div class="visit-details-heading"><b>${esc(state.ipDisplay || '')} · IP 详情</b><span>仅显示日志保留期内的数据</span></div>
+    <section class="visit-detail-section"><h4>浏览器 / 设备指纹 <small>${fmtNum(state.fingerprintsTotal)} 种组合</small></h4><div class="visit-profile-list">${profiles}</div>${fpMore}</section>
+    <section class="visit-detail-section"><h4>页面停留记录 <small>${fmtNum(state.activitiesTotal)} 段 · 前台时长客户端估算，约 30 秒分段</small></h4><div class="visit-activity-list">${activities}</div>${activityMore}</section>`;
+}
+async function loadVisitDetails(id, moreKind = '') {
+  const key = String(id);
+  let state = visitDetailsCache.get(key);
+  if (!state || !moreKind) {
+    state = { fingerprints: [], activities: [], fingerprintsTotal: 0, activitiesTotal: 0, fpBusy: false, activityBusy: false };
+    visitDetailsCache.set(key, state);
+  }
+  if (moreKind === 'fingerprints' && state.fpBusy) return;
+  if (moreKind === 'activities' && state.activityBusy) return;
+  if (moreKind === 'fingerprints') state.fpBusy = true;
+  if (moreKind === 'activities') state.activityBusy = true;
+  const detailRow = document.getElementById(`visitDetails-${key}`);
+  const panel = detailRow && detailRow.querySelector('.visit-details-panel');
+  if (!moreKind && panel) panel.innerHTML = '<span style="color:var(--md-on-surface-variant)">正在读取该 IP 的设备与停留记录…</span>';
+  try {
+    const fpOffset = moreKind === 'fingerprints' ? state.fingerprints.length : 0;
+    const activityOffset = moreKind === 'activities' ? state.activities.length : 0;
+    const d = await api(`/api/admin/visits/${encodeURIComponent(key)}/details?fingerprint_offset=${fpOffset}&activity_offset=${activityOffset}`);
+    if (visitDetailsCache.get(key) !== state) return;
+    state.ipDisplay = d.ip_display;
+    state.fingerprintsTotal = d.fingerprints_total;
+    state.activitiesTotal = d.activities_total;
+    if (moreKind === 'fingerprints') state.fingerprints.push(...d.fingerprints);
+    else if (moreKind === 'activities') state.activities.push(...d.activities);
+    else { state.fingerprints = d.fingerprints; state.activities = d.activities; }
+    renderVisitDetails(key);
+  } catch (e) {
+    if (panel) panel.innerHTML = `<span class="error-text">读取详情失败：${esc(e.message)}</span>`;
+    if (!moreKind && visitDetailsCache.get(key) === state) visitDetailsCache.delete(key);
+  } finally {
+    if (moreKind === 'fingerprints') state.fpBusy = false;
+    if (moreKind === 'activities') state.activityBusy = false;
+  }
+}
+
 async function loadVisits(page) {
   visitsState.page = page || 1;
+  visitDetailsCache.clear();
   const seq = ++visitsState.req;
   try {
     const d = await api(`/api/admin/visits?malicious=${visitsState.malicious}&page=${visitsState.page}&per_page=50`);
@@ -3366,14 +3446,15 @@ async function loadVisits(page) {
         const kind = v.is_hosting ? '<span class="chip outline" style="height:22px;font-size:10px;margin-left:4px">机房</span>'
           : v.is_proxy ? '<span class="chip outline" style="height:22px;font-size:10px;margin-left:4px">代理</span>' : '';
         return `
-        <tr>
-          <td class="mono" title="${esc(utcHint(v.ts))}">${esc(fmtLocalTime(v.ts, { seconds: true }))}</td>
-          <td class="mono">${esc(v.ip_display || v.ip_mask)}${kind} <span class="ip-geo" title="${esc(ipHint)}">${geoFlag(v.cc)} ${esc((v.cc || '').toUpperCase())}</span></td>
-          <td><span class="chip outline" style="height:26px;font-size:11px">~${esc(v.ip_tag)}</span></td>
-          <td class="mono reason-cell" title="${esc(v.path)}${v.reasons ? ' · ' + esc(v.reasons) : ''}">${esc(v.path)}</td>
-          <td>${v.malicious ? `<span class="chip error">恶意 ${v.score}</span>` : `<span class="chip">正常 ${v.score}</span>`}</td>
-          <td><button class="btn btn-outlined btn-sm" data-ban="${v.id}">${icon('ban', 'sm')}封禁</button></td>
-        </tr>`;
+        <tr class="visit-row">
+          <td class="mono" data-label="时间" title="${esc(utcHint(v.ts))}">${esc(fmtLocalTime(v.ts, { seconds: true }))}</td>
+          <td class="mono visit-ip-cell" data-label="IP">${esc(v.ip_display || v.ip_mask)}${kind} <span class="ip-geo" title="${esc(ipHint)}">${geoFlag(v.cc)} ${esc((v.cc || '').toUpperCase())}</span><button class="btn btn-outlined btn-sm visit-detail-toggle" data-visit-details="${v.id}" aria-expanded="false" aria-controls="visitDetails-${v.id}">设备 / 停留详情</button></td>
+          <td data-label="访客标记"><span class="chip outline" style="height:26px;font-size:11px">~${esc(v.ip_tag)}</span></td>
+          <td class="mono reason-cell" data-label="请求路径" title="${esc(v.path)}${v.reasons ? ' · ' + esc(v.reasons) : ''}">${esc(v.path)}</td>
+          <td data-label="风险">${v.malicious ? `<span class="chip error">恶意 ${v.score}</span>` : `<span class="chip">正常 ${v.score}</span>`}</td>
+          <td data-label="操作"><button class="btn btn-outlined btn-sm" data-ban="${v.id}">${icon('ban', 'sm')}封禁</button></td>
+        </tr>
+        <tr class="visit-details-row" id="visitDetails-${v.id}" hidden><td colspan="6"><div class="visit-details-panel" data-detail-panel="${v.id}"><span style="color:var(--md-on-surface-variant)">展开查看此 IP 留存期内的设备指纹和页面停留记录</span></div></td></tr>`;
       }).join('');
     }
     visitsRetentionHours = Number(d.retention_hours) || visitsRetentionHours;
@@ -3388,6 +3469,24 @@ async function loadVisits(page) {
 $('#visitsPrev').addEventListener('click', () => { if (visitsState.page > 1) loadVisits(visitsState.page - 1); });
 $('#visitsNext').addEventListener('click', () => { if (visitsState.page < visitsState.pages) loadVisits(visitsState.page + 1); });
 $('#visitsTbody').addEventListener('click', async (e) => {
+  const more = e.target.closest('[data-details-more]');
+  if (more) {
+    await loadVisitDetails(more.dataset.visitId, more.dataset.detailsMore);
+    return;
+  }
+  const detailBtn = e.target.closest('[data-visit-details]');
+  if (detailBtn) {
+    const id = detailBtn.dataset.visitDetails;
+    const row = document.getElementById(`visitDetails-${id}`);
+    if (!row) return;
+    row.hidden = !row.hidden;
+    detailBtn.setAttribute('aria-expanded', String(!row.hidden));
+    if (!row.hidden) {
+      if (visitDetailsCache.has(String(id))) renderVisitDetails(id);
+      else await loadVisitDetails(id);
+    }
+    return;
+  }
   const btn = e.target.closest('[data-ban]');
   if (!btn) return;
   const id = Number(btn.dataset.ban);
@@ -4837,7 +4936,7 @@ function sitePayload() {
 function domainConfigFromSnapshot(c, key) {
   const d = c && c[key];
   if (d && typeof d === 'object') return d;
-  // 兼容旧快照（扁平字段）
+  // Legacy API snapshots stored the shared settings as flat fields.
   return {
     host: c && c[`${key}_host`] || '',
     http_port: c && c.http_port || 80,
@@ -6445,6 +6544,12 @@ setTimeout(() => {
     const s = await api('/api/admin/status');
     bootLog.ok(`← /api/admin/status 响应：setup_done=${s.setup_done} version=${s.version || '?'} fts=${s.fts_mode || '?'}`);
     applySiteBrand(s.site_title);
+    const setupTokenField = $('#setupTokenField');
+    const setupTokenInput = $('#setupToken');
+    if (setupTokenField && setupTokenInput) {
+      setupTokenField.hidden = !s.setup_token_required;
+      setupTokenInput.required = !!s.setup_token_required;
+    }
     // “查看博客首页”：管理域名访问时跳到博客域名（否则就地 /）
     const btn = $('#viewBlogBtn');
     if (btn && s.blog_host) {

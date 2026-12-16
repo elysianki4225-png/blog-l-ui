@@ -19,7 +19,9 @@ THUMB_MAX_SIDE = 480
 # 超过这个大小的源文件不再尝试解码，避免一张超大 TIFF/PNG 把内存打满。
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 # 压缩文件很小、解压后却可能是几亿像素的 PNG；在解码前按头信息拦一下。
-MAX_SOURCE_PIXELS = 60_000_000
+# 20MP 兼容常见手机/相机照片，同时把 RGB/RGBA 解码峰值控制在低百 MiB 范围；
+# 配合最多两个并发解码，避免 60MP 图像在小型 VPS 上一次占用数百 MiB。
+MAX_SOURCE_PIXELS = 20_000_000
 # 媒体库一打开可能并发请求十几张缩略图；限住真正解码的数量，避免小内存 VPS 被
 # Pillow 同时解几张 4K 图打爆。未拿到锁的请求会等缓存，而不是重复解码。
 _generate_lock = threading.BoundedSemaphore(2)

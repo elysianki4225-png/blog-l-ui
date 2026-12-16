@@ -20,7 +20,7 @@ from fastapi import HTTPException, UploadFile
 from . import common, db, security, thumbs
 from . import parts as parts_mod
 from .config import LOCAL_MEDIA_DIR, PROXY_CACHE_DIR, safe_local_media_path
-from .image_types import is_display_image_mime
+from .image_types import image_signature_matches, is_display_image_mime
 from .telegram import MAX_BOT_DOWNLOAD, TelegramClient, TelegramError, upload_to_storage
 
 MEDIA_KINDS = {"library", "album"}
@@ -60,6 +60,8 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
     # 先落临时文件，最大 2GB；必须放在数据盘，避免 /tmp 是 tmpfs 时吃掉内存。
     tmp_fd, tmp_path = tempfile.mkstemp(prefix=".upload-", dir=str(LOCAL_MEDIA_DIR))
     size = 0
+    local_file = None
+    indexed = False
     try:
         with os.fdopen(tmp_fd, "wb") as out:
             while True:
@@ -80,7 +82,6 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
         except OSError:
             pass
         raise
-    local_file = None
     try:
         if size == 0:
             raise HTTPException(status_code=400, detail="这个文件是空的，换一个再试")
@@ -96,6 +97,8 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
                 status_code=400,
                 detail="只支持浏览器能直接显示的图片：PNG / JPG / WebP / GIF / AVIF / BMP / ICO（SVG、TIFF、HEIC 不支持）",
             )
+        if _is_album_image(mime) and not image_signature_matches(Path(tmp_path), mime):
+            raise HTTPException(status_code=400, detail="图片文件内容与声明的格式不一致，已拒绝上传")
         s = common.get_settings_dict(["tg_bot_token", "tg_chat_id"])
         tg_ready = bool(s["tg_bot_token"] and s["tg_chat_id"])
         pref = (common.get_setting("media_storage", "auto").strip().lower() or "auto")
@@ -145,8 +148,10 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
             ext = Path(filename).suffix[:10]
             name = f"{security.today_str()}_{secrets.token_hex(6)}{ext}"
             path = LOCAL_MEDIA_DIR / name
-            shutil.copyfile(tmp_path, path)
+            # Track the destination before copying: copyfile may create a partial
+            # file and then fail (for example ENOSPC), which must not be orphaned.
             local_file = path
+            shutil.copyfile(tmp_path, path)
             local_path = str(path)
         else:
             local_path = None
@@ -173,6 +178,7 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
                          for p in sent_parts],
                     )
                 conn.commit()
+                indexed = True
         except BaseException:
             if local_file is not None:
                 try:
@@ -210,6 +216,15 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
         if sent_parts:
             result["parts"] = len(sent_parts)
         return result
+    except BaseException:
+        # Also covers failures between the local copy and DB transaction. Once the
+        # index commit succeeds the file is live and must not be removed here.
+        if local_file is not None and not indexed:
+            try:
+                local_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     finally:
         try:
             os.unlink(tmp_path)

@@ -13,8 +13,8 @@ case "$INSTALL_DIR" in
   ""|"/"|"/opt"|"/usr"|"/etc"|"/var"|"/home"|"/root"|"/tmp"|"/bin"|"/sbin")
     echo "[x] 拒绝操作不安全的安装目录: $INSTALL_DIR" >&2; exit 1;;
 esac
-if [ ! -d "$INSTALL_DIR/server/app" ] && [ ! -f "$INSTALL_DIR/config.json" ]; then
-  echo "[x] 目标不像 myblog 安装目录（缺 server/app 与 config.json）: $INSTALL_DIR" >&2
+if [ ! -d "$INSTALL_DIR/server/app" ]; then
+  echo "[x] 目标不像 myblog 安装目录（缺 server/app）: $INSTALL_DIR" >&2
   exit 1
 fi
 

@@ -32,7 +32,7 @@
 curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo bash
 ```
 
-按提示输入域名（留空可走 nip.io 方案），确认安装后等待完成。安装器会输出博客与后台地址；首次进入后台创建管理员即可开始写文章。
+按提示输入域名（留空可走 nip.io 方案），确认安装后等待完成。安装器会输出博客与后台地址，以及首次管理员初始化授权码；打开后台创建管理员时输入该授权码即可开始写文章。授权码只应保存在可信的终端/密码管理器中，不要贴到公开日志或聊天里。
 
 > 生产环境建议先检查安装脚本内容和版本，再执行；域名解析及云厂商安全组也要允许 80、443 入站。安装完成后请立即做一次备份并妥善保存管理员凭据。
 
@@ -75,19 +75,20 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 | `MYBLOG_HOME` | 安装目录，默认 `/opt/myblog` |
 | `MYBLOG_PORT` | FastAPI 本机监听端口，默认 `8080` |
 | `MYBLOG_STATUS_PORT` | 临时安装进度页端口，默认 `80`；`0` 表示关闭 |
-| `MYBLOG_STATUS_TOKEN` | 固定进度页令牌；默认随机生成。务必使用高熵值并避免复用密码 |
+| `MYBLOG_STATUS_TOKEN` | 可选自定义进度页令牌（32–128 位字母、数字、`_`、`-`）；默认生成 256 位随机令牌。自定义值也应使用高熵且不要复用密码 |
 | `MYBLOG_SELF_IPS` | 追加服务器自身 IP，逗号分隔，避免本机访问被记为访客 |
 | `MYBLOG_MAX_BACKUP_MB` | 整站 JSON 导入上限，默认 `64` MB，最高 `512` MB |
+| `MYBLOG_MAX_BACKUP_JSON_TOKENS` / `MYBLOG_MAX_BACKUP_JSON_DEPTH` | 备份 JSON 结构复杂度上限，默认 `1,000,000` 个结构 token / `128` 层；大型站点按内存情况调整，分别最高 `5,000,000` / `256`。数组记录逐条解析，不再把整个备份展开成 Python 对象树；单条记录不能超过 `MYBLOG_MAX_BACKUP_MB` 上限 |
 | `MYBLOG_ASSUME_YES=1` | 跳过安装确认提示 |
 | `MYBLOG_DRY_RUN=1` | 只演练安装流程，不修改系统 |
 | `MYBLOG_ALLOW_REINSTALL=1` | 允许在已有安装上重跑，保留数据目录和域名配置 |
 | `FORCE_PORTS=1` | 80/443 被占用时停止冲突服务；可能影响同机其他网站，谨慎使用 |
 | `ZEROSSL_EAB_KID` / `ZEROSSL_EAB_HMAC_KEY` | 可选 ZeroSSL ACME 账户参数 |
 | `CADDY_VERSION` | 指定 Caddy 版本 |
-| `PIP_INDEX_URL` | 指定 Python 包索引源 |
+| `PIP_INDEX_URL` | 自定义 Python 包索引源，必须使用 HTTPS；地址从进程参数中隐藏 |
 | `REPO_TARBALL` | 自定义源码包地址，例如 fork 或特定分支 |
 | `MYBLOG_RAW_URL` | 管道模式下安装器缓存自身时使用的地址 |
-| `REPO_SHA256` | 可选：校验源码归档 SHA-256；生产发布建议固定校验值 |
+| `REPO_SHA256` | 自定义 `REPO_TARBALL` 时必需：提供 64 位 SHA-256 才会解压；默认本仓库源码包仍通过 HTTPS 下载，建议发布时也固定哈希 |
 | `CADDY_SHA256` | 可选：指定 Caddy 下载文件 SHA-256 |
 
 ---
@@ -101,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 管理后台  https://admin.example.com
 ```
 
-首次打开后台，按页面引导创建管理员账号。建议第一时间：
+首次打开后台，先输入安装器显示的一次性授权码，再按页面引导创建管理员账号。若丢失授权码，可在服务器执行 `sudo python3 -c 'import json; print(json.load(open("/opt/myblog/config.json"))["setup_token"])'` 查看。建议第一时间：
 
 1. 设置强且唯一的管理员密码，保存到密码管理器。
 2. 到「站点与访问」检查博客域名、后台域名、HTTPS 与 Cloudflare 状态。
@@ -209,7 +210,7 @@ ssh -L 8080:127.0.0.1:8080 用户名@服务器地址
 - 删除媒体会清理文章封面、留言图片与相册引用；后台周期任务会清理超过期限且没有被留言引用的孤儿评论图片。
 - 整站 JSON 备份不包含密码与敏感 Token，但包含文章、设置等站点数据；它依然是敏感文件。导入前会创建数据库快照。备份请加密保存、限制访问，并定期测试恢复流程。
 - 本地媒体备份与数据库备份是两回事：请使用后台媒体打包下载，或单独备份 `data/localmedia/`。Telegram 存储也不等同于完整备份，重要数据应保留独立副本。
-- 安装器可校验 Caddy 下载内容；源码归档可用 `REPO_SHA256` 固定校验。固定发布版本和校验和有助于可重复部署，但仍要通过可信渠道获取校验值。
+- 安装器拒绝未通过官方 checksum 或 `CADDY_SHA256` 校验的 Caddy 二进制；自定义 `REPO_TARBALL` 必须提供匹配的 `REPO_SHA256` 才会解压。默认本仓库源码仍跟随 `main` 通过 HTTPS 下载；生产部署建议固定源码版本与校验和，并通过可信渠道获取校验值。
 
 ### 必须知道的安全限制
 
@@ -413,7 +414,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r server/requirements.txt
 
-MYBLOG_HOME="$PWD/data/devhome" PYTHONPATH=server \
+MYBLOG_HOME="$PWD/data/devhome" MYBLOG_DEV=1 PYTHONPATH=server \
   uvicorn app.main:app --reload --host 127.0.0.1 --port 8080
 ```
 

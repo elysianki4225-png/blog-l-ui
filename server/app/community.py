@@ -125,7 +125,7 @@ def export_friends(conn=None) -> list:
 
 def restore_friends(conn, rows) -> int:
     count = 0
-    for raw in rows if isinstance(rows, list) else []:
+    for raw in rows if rows is not None else []:
         if not isinstance(raw, dict):
             continue
         try:
@@ -367,7 +367,7 @@ def export_albums(conn=None) -> list:
 
 def restore_albums(conn, rows) -> int:
     count = 0
-    for raw in rows if isinstance(rows, list) else []:
+    for raw in rows if rows is not None else []:
         if not isinstance(raw, dict):
             continue
         name = str(raw.get("name") or "").strip()[:80]
@@ -491,7 +491,7 @@ def export_album(conn=None) -> list:
 
 def restore_album(conn, rows) -> int:
     count = 0
-    for raw in rows if isinstance(rows, list) else []:
+    for raw in rows if rows is not None else []:
         if not isinstance(raw, dict):
             continue
         try:

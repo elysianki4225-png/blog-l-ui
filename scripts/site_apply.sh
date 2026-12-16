@@ -26,41 +26,23 @@ export MYBLOG_HOME="$INSTALL_DIR"
 note() { echo "[$(date -Is 2>/dev/null || date)] $*" >> "$LOG" 2>/dev/null || true; }
 status() { "$PY" -m app.site_config --status "$1" --detail "${2:-}" >/dev/null 2>&1 || true; }
 
-# Cloudflare 源站证书（Origin CA）：私钥是 0600，而 caddy 可能以 caddy 用户运行，
-# 读不到就会整站起不来。这里在 reload 前把 key 交给 caddy 服务的属主（root 运行则不用动）。
+# Cloudflare 源站证书（Origin CA）：root 助手通过目录 fd 与 O_NOFOLLOW 安全收紧
+# 文件权限；不能对 app 用户可写的 data/origin 路径直接 chmod/chown，防止 symlink race。
 prepare_origin_cert() {
-  local dir="$INSTALL_DIR/data/origin"
-  [ -f "$dir/origin_cert.pem" ] || return 0
-  chmod 0644 "$dir/origin_cert.pem" 2>/dev/null || true
-  chmod 0755 "$dir" 2>/dev/null || true
-  # data/ 默认 0700，caddy 用户无法穿过目录去读 origin/ 里的证书。
-  # 这里只放开「可穿过」的 o+x，同时把数据库 / 配置 / 快照目录重新收紧，
-  # 否则本机其它用户能直接读 blog.db 里的密码哈希和 TG Token。
-  chmod o+x "$INSTALL_DIR/data" 2>/dev/null || true
-  chmod 0600 "$INSTALL_DIR/data/blog.db" "$INSTALL_DIR/data/blog.db-wal" "$INSTALL_DIR/data/blog.db-shm" "$INSTALL_DIR/data/blog.db-journal" \
-    "$INSTALL_DIR/data/site_config.json" "$INSTALL_DIR/data/site_apply_request.json" 2>/dev/null || true
-  chmod 0700 "$INSTALL_DIR/data/backups" 2>/dev/null || true
-  find "$INSTALL_DIR/data/backups" -maxdepth 1 -type f -name '*.db' -exec chmod 0600 {} + 2>/dev/null || true
   local caddy_user
   caddy_user="$(systemctl show -p User --value caddy 2>/dev/null | tr -d '[:space:]')"
-  case "$caddy_user" in
-    ""|root) chmod 0600 "$dir/origin_key.pem" 2>/dev/null || true ;;
-    *)
-      if id "$caddy_user" >/dev/null 2>&1; then
-        chown "$caddy_user" "$dir/origin_key.pem" 2>/dev/null || true
-        chmod 0600 "$dir/origin_key.pem" 2>/dev/null || true
-        note "origin key handed to $caddy_user"
-      fi
-      ;;
-  esac
+  "$PY" -m app.site_config --prepare-origin-cert "$caddy_user" >>"$LOG" 2>&1
 }
-
-prepare_origin_cert
 
 note "apply start"
 if [ ! -x "$PY" ]; then
   status fail "找不到 Python 环境：$PY"
   note "missing python"
+  exit 1
+fi
+if ! prepare_origin_cert; then
+  status fail "源站证书权限检查失败，拒绝应用站点配置"
+  note "origin certificate permission check failed"
   exit 1
 fi
 if ! "$PY" -m app.site_config --render "$NEW" >>"$LOG" 2>&1; then

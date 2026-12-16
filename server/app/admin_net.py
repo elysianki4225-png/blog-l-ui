@@ -54,13 +54,16 @@ async def get_disclaimer(request: Request):
 
 @router.get("/net/proxy")
 async def get_proxy(request: Request):
-    common.require_cap(request, "network")
+    user = common.require_cap(request, "network")
     s = common.get_settings_dict(["tg_proxy_url", "xray_download_url", "xray_autostart"])
     raw = (s["tg_proxy_url"] or "").strip()
     return {
         "proxy_set": bool(raw),
         "proxy_masked": mask_proxy_url(raw),
-        "xray_download_url": s["xray_download_url"] or "",
+        # Installing/updating the executable is full-admin-only; custom URLs may
+        # contain signed query credentials, so don't disclose them to network-capable
+        # managers who cannot use the installer.
+        "xray_download_url": (s["xray_download_url"] or "") if common.has_cap(user, "accounts") else "",
         "xray_autostart": (s["xray_autostart"] or "0") == "1",
     }
 

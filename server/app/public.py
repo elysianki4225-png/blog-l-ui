@@ -1,6 +1,7 @@
 """博客公开 API：文章列表/全文搜索/阅读、访问统计、媒体经 VPS 代理（绝不外露 t.me 链接）"""
 import asyncio
 import hashlib
+import json
 import os
 import re
 import weakref
@@ -10,9 +11,10 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from . import ads, common, community, db, security, thumbs
+from . import ads, common, community, cors, db, security, thumbs
+from .shared_limits import SharedWindow
 from .config import PROXY_CACHE_DIR, safe_local_media_path
-from .image_types import display_image_url_ok
+from .image_types import DISPLAY_IMAGE_MIMES, display_image_url_ok, image_signature_matches, is_display_image_mime
 from .limits import ExpiringSet
 from .telegram import TelegramClient, TelegramError
 
@@ -27,6 +29,68 @@ _flight_guard = asyncio.Lock()
 # 以前每次 GET 都 UPDATE posts，爬虫 / 反复刷新会把 SQLite 写放大；
 # 这里用进程内有界 TTL 集合兜底（多 worker 时每个进程各算一次，仍比每请求写库好）。
 _VIEWED = ExpiringSet(ttl=6 * 3600, max_keys=20000)
+_visit_activity_hits = SharedWindow()
+
+
+@router.post("/api/visit/activity", status_code=204)
+async def record_visit_activity(request: Request):
+    """记录浏览器前台停留时长；IP/UA/指纹只取自服务端请求头，不信任客户端声明。"""
+    raw = await request.body()
+    if len(raw) > 2048:
+        raise HTTPException(status_code=413, detail="访问记录数据过大")
+    try:
+        payload = json.loads(raw or b"{}")
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="访问记录格式无效") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="访问记录格式无效")
+
+    raw_origin = request.headers.get("origin", "")
+    origin = cors.safe_origin(raw_origin)
+    if raw_origin and not origin:
+        raise HTTPException(status_code=403, detail="访问来源无效")
+    if origin:
+        host = request.headers.get("host", "")
+        targets = [f"{request.scope.get('scheme') or 'http'}://{host}", *cors.site_origins()]
+        same_site = any(cors.same_origin(origin, target) for target in targets)
+        cors_cfg = cors.snapshot()
+        explicitly_allowed = (cors_cfg.get("enabled") and cors_cfg.get("mode") == "whitelist"
+                              and cors.origin_allowed(origin, cors_cfg))
+        if not same_site and not explicitly_allowed:
+            raise HTTPException(status_code=403, detail="跨站访问记录已拒绝")
+    elif (request.headers.get("sec-fetch-site", "") or "").lower() == "cross-site":
+        raise HTTPException(status_code=403, detail="跨站访问记录已拒绝")
+
+    event_id = str(payload.get("event_id") or "")
+    if not re.fullmatch(r"[0-9a-f]{32}", event_id):
+        raise HTTPException(status_code=400, detail="访问记录标识无效")
+    try:
+        duration = int(payload.get("duration_seconds"))
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(status_code=400, detail="停留时长无效") from None
+    if isinstance(payload.get("duration_seconds"), bool) or not 1 <= duration <= 3600:
+        raise HTTPException(status_code=400, detail="停留时长超出范围")
+
+    path = str(payload.get("path") or "")
+    if (len(path) > 200 or not re.fullmatch(r"/[A-Za-z0-9._~/%+\-]*", path)
+            or any(part in (".", "..") for part in path.split("/"))
+            or path.startswith(("/api", "/admin"))):
+        raise HTTPException(status_code=400, detail="页面路径无效")
+
+    ip = common.client_ip(request)
+    if _visit_activity_hits.hit("visit-activity:" + ip, window=60) > 120:
+        raise HTTPException(status_code=429, detail="访问记录提交过于频繁")
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    now = security.iso_now()
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO visit_activity(event_id, ts, ip_raw, ip_mask, ip_tag, path, "
+            "duration_seconds, ua, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (event_id, now, ip, security.mask_ip(ip), security.ip_tag(ip), path,
+             duration, (headers.get("user-agent", "") or "")[:200], security.browser_fingerprint(headers)),
+        )
+        conn.commit()
+    return Response(status_code=204)
 
 
 def _media_cache_name(row) -> str:
@@ -127,31 +191,32 @@ def _parse_range(request: Request, size: int):
     return start, end, None
 
 
-# 这些类型如果在同源 /media/ 下按原类型 inline 返回，会变成存储型 XSS：
-# 编辑上传一个 .html / .svg / .js，访客打开就执行脚本（还能带上同域 cookie）。
-# 统一降级成下载，其它图片 / 视频 / 音频仍可 inline 预览。
-UNSAFE_INLINE_MIME = {
-    "text/html", "application/xhtml+xml", "image/svg+xml",
-    "application/xml", "text/xml", "application/javascript",
-    "text/javascript", "application/ecmascript", "text/ecmascript",
-    "application/json", "text/x-json", "text/cache-manifest",
-}
+# 只允许浏览器预览明确支持的栅格图片 / 音视频 MIME。媒体 MIME 来自上传方
+# 或导入备份的元数据；denylist 容易漏掉 application/x-javascript 等别名，
+# 所以任何未明确列出的类型都按附件下载，避免同源 /media 变成主动内容执行点。
+INLINE_SAFE_MEDIA_MIMES = DISPLAY_IMAGE_MIMES | frozenset({
+    "audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg",
+    "audio/wav", "audio/webm", "audio/x-m4a", "audio/x-wav",
+    "video/3gpp", "video/mp2t", "video/mp4", "video/mpeg",
+    "video/ogg", "video/quicktime", "video/webm", "video/x-m4v",
+})
 
 
 def _safe_media_mime(raw: str) -> tuple[str, bool]:
-    """返回 (可安全 inline 的 Content-Type, 是否强制下载)。"""
+    """返回 (安全预览 Content-Type, 是否强制下载)；未知类型默认不 inline。"""
     mime = (raw or "").split(";", 1)[0].strip().lower()
-    # 备份导入的 mime 是外部数据，不能带控制字符 / 引号进响应头
+    # 备份导入的 mime 是外部数据，不能带控制字符 / 引号进响应头。
     mime = re.sub(r"[^a-z0-9!#$&^_.+/-]", "", mime)
-    if not mime or mime in UNSAFE_INLINE_MIME:
+    if mime not in INLINE_SAFE_MEDIA_MIMES:
         return "application/octet-stream", True
     return mime, False
 
 
-def _range_response(path: Path, mime: str, request: Request, attachment: bool = False) -> Response:
+def _range_response(path: Path, mime: str, request: Request, attachment: bool = False,
+                    cache_control: str = "public, max-age=86400, immutable") -> Response:
     """支持 Range 的文件响应（视频 seek）。"""
     size = path.stat().st_size
-    headers = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400, immutable",
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": cache_control,
                "X-Content-Type-Options": "nosniff"}
     if attachment:
         headers["Content-Disposition"] = f'attachment; filename="media-{path.stem}"'
@@ -180,14 +245,14 @@ def _range_response(path: Path, mime: str, request: Request, attachment: bool = 
     return FileResponse(path, media_type=mime, headers=headers)
 
 
-def _thumb_response(path: Path) -> Response:
+def _thumb_response(path: Path, cache_control: str = "private, max-age=604800, immutable") -> Response:
     return FileResponse(
         path,
         media_type="image/jpeg",
         headers={
-            # 缩略图接口默认要求管理员登录，绝不能被 CDN / 共享缓存存成公开资源。
-            # 留言图片也是公开资源，但仍用 private，避免代理缓存跨用户泄漏。
-            "Cache-Control": "private, max-age=604800, immutable",
+            # Admin thumbnails are private; comment attachments use no-store because
+            # moderation can revoke their visibility after a client first fetches them.
+            "Cache-Control": cache_control,
             "X-Content-Type-Options": "nosniff",
         },
     )
@@ -200,9 +265,35 @@ async def media_proxy(media_id: int, request: Request, thumb: int = 0):
         raise HTTPException(status_code=404, detail="媒体不存在")
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
-    if row is None:
+        if row is not None and row["purpose"] == "comment":
+            # Comment attachments are public only while referenced by a visible
+            # comment. Otherwise hidden/deleted moderation images could still be
+            # fetched directly by enumerating the public media IDs.
+            linked = conn.execute(
+                "SELECT 1 FROM comments c "
+                "JOIN json_each(CASE WHEN json_valid(c.images) THEN "
+                "CASE WHEN json_type(c.images) = 'array' THEN c.images ELSE '[]' END ELSE '[]' END) image_id "
+                "WHERE c.visible = 1 AND ((image_id.type = 'integer' AND image_id.value = ?) "
+                "OR (image_id.type = 'text' AND image_id.value = ?)) LIMIT 1",
+                (media_id, str(media_id)),
+            ).fetchone()
+        else:
+            linked = None
+    comment_media = row is not None and row["purpose"] == "comment"
+    if row is None or (comment_media and linked is None):
         raise HTTPException(status_code=404, detail="媒体不存在")
+    # Comment visibility is mutable, so neither browser nor shared caches may retain
+    # an image after moderation hides its source comment.
+    media_cache_control = "private, no-store" if comment_media else "public, max-age=86400, immutable"
     mime, attachment = _safe_media_mime(row["mime"] or "")
+    local_media_path = None
+    if row["storage"] == "local":
+        local_media_path = safe_local_media_path(row["local_path"])
+        if (local_media_path is not None and is_display_image_mime(mime)
+                and not image_signature_matches(local_media_path, mime)):
+            # Imported metadata can lie about an existing local file's MIME. Keep
+            # mismatched bytes downloadable, but never serve them as an inline image.
+            mime, attachment = "application/octet-stream", True
 
     if thumb and not attachment and mime.startswith("image/"):
         # 缩略图默认只给后台媒体库/选择器用；留言图片是公开列表的一部分，
@@ -218,13 +309,16 @@ async def media_proxy(media_id: int, request: Request, thumb: int = 0):
             if local is not None:
                 thumb_path = await asyncio.to_thread(thumbs.for_local, local)
         if thumb_path is not None:
-            return _thumb_response(thumb_path)
+            return _thumb_response(
+                thumb_path,
+                "private, no-store" if comment_media else "private, max-age=604800, immutable",
+            )
 
     if row["storage"] == "local":
-        local = safe_local_media_path(row["local_path"])
+        local = local_media_path
         if local is None:
             raise HTTPException(status_code=404, detail="文件已从服务器磁盘移除")
-        return _range_response(local, mime, request, attachment)
+        return _range_response(local, mime, request, attachment, cache_control=media_cache_control)
 
     from . import parts as parts_mod
     part_rows = parts_mod.load_parts(media_id)
@@ -236,13 +330,19 @@ async def media_proxy(media_id: int, request: Request, thumb: int = 0):
             cache_cap_mb = 64
         cache_file = PROXY_CACHE_DIR / f"{row['id']}_parts"
         if cache_file.is_file():
-            return _range_response(cache_file, mime, request, attachment)
+            if is_display_image_mime(mime) and not image_signature_matches(cache_file, mime):
+                mime, attachment = "application/octet-stream", True
+            return _range_response(cache_file, mime, request, attachment, cache_control=media_cache_control)
         token = common.get_setting("tg_bot_token", "")
         if not token:
             raise HTTPException(status_code=503, detail="Telegram 未配置，且本地缓存缺失")
         client = TelegramClient(token)
 
         if size and size > cache_cap_mb * 1024 * 1024:
+            # Large part files bypass local verification/cache; never trust a backup's
+            # image MIME for that streaming path. Force download until bytes can be checked.
+            if is_display_image_mime(mime):
+                mime, attachment = "application/octet-stream", True
             # 超过代理缓存容量：按 Range 直接从 Telegram 逐片流式中转，全程不写磁盘、内存常量级
             start, end, err = _parse_range(request, size)
             if err:
@@ -268,7 +368,7 @@ async def media_proxy(media_id: int, request: Request, thumb: int = 0):
                     sent += len(chunk)
                     yield chunk
 
-            headers = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400",
+            headers = {"Accept-Ranges": "bytes", "Cache-Control": media_cache_control,
                        "Content-Length": str(want), "X-Content-Type-Options": "nosniff"}
             if attachment:
                 headers["Content-Disposition"] = f'attachment; filename="media-{row["id"]}"'
@@ -293,7 +393,9 @@ async def media_proxy(media_id: int, request: Request, thumb: int = 0):
                     raise HTTPException(status_code=502, detail=f"从 Telegram 拉取分片失败：{e}") from e
                 os.replace(tmp, cache_file)
                 _enforce_cache_limit(cache_cap_mb)
-        return _range_response(cache_file, mime, request, attachment)
+        if is_display_image_mime(mime) and not image_signature_matches(cache_file, mime):
+            mime, attachment = "application/octet-stream", True
+        return _range_response(cache_file, mime, request, attachment, cache_control=media_cache_control)
 
     cache_file = PROXY_CACHE_DIR / _media_cache_name(row)
     if not cache_file.is_file():
@@ -319,7 +421,9 @@ async def media_proxy(media_id: int, request: Request, thumb: int = 0):
                     _enforce_cache_limit(int(common.get_setting("proxy_cache_mb", "64") or "64"))
                 except ValueError:
                     _enforce_cache_limit(64)
-    return _range_response(cache_file, mime, request, attachment)
+    if is_display_image_mime(mime) and not image_signature_matches(cache_file, mime):
+        mime, attachment = "application/octet-stream", True
+    return _range_response(cache_file, mime, request, attachment, cache_control=media_cache_control)
 
 
 DEFAULT_AUTHOR_NAME = "晚风写信"
@@ -378,7 +482,7 @@ def _safe_frame_css(raw: str) -> str:
     css = (raw or "").strip()
     if not css or len(css) > 4000:
         return ""
-    if "</" in css or "@import" in css.lower():
+    if "</" in css.lower() or "@import" in css.lower():
         return ""
     return css if common.css_scope_ok(css) else ""
 

@@ -1,18 +1,21 @@
 """管理后台 API（一）：状态/首次设置/登录/仪表盘/站点与 Telegram 设置/备份到 Telegram"""
 from typing import Optional
 import asyncio
+import hmac
 import json
+import logging
 import os
 import re
+import secrets
 from datetime import timedelta
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import ads, archive_sync, common, community, cors, db, public, security, site_guard, thumbs, turnstile
+from . import ads, archive_sync, common, community, cors, db, parts as parts_mod, public, security, site_guard, thumbs, turnstile
 from .image_types import DISPLAY_IMAGE_MIMES_SQL, display_image_url_ok
-from .config import CONFIG, PROXY_CACHE_DIR, safe_local_media_path
+from .config import CONFIG, DEV_MODE, PROXY_CACHE_DIR, safe_local_media_path
 from .shared_limits import SharedWindow
 from .telegram import TelegramClient, TelegramError
 
@@ -39,6 +42,12 @@ LOGIN_ATTEMPT_LIMIT = 12
 # 默认放到 64MB，仍保留内存保护；更大的站点可以用环境变量调高。
 MAX_BACKUP_IMPORT_MB = max(1, min(512, _safe_int(os.environ.get("MYBLOG_MAX_BACKUP_MB", "64"), 64)))
 MAX_BACKUP_IMPORT_BYTES = MAX_BACKUP_IMPORT_MB * 1024 * 1024
+# Bound json.loads amplification from backups containing huge numbers of tiny values or
+# pathological nesting. Large deployments can tune this alongside the byte limit.
+MAX_BACKUP_JSON_TOKENS = max(10_000, min(5_000_000,
+    _safe_int(os.environ.get("MYBLOG_MAX_BACKUP_JSON_TOKENS", "1000000"), 1_000_000)))
+MAX_BACKUP_JSON_DEPTH = max(16, min(256,
+    _safe_int(os.environ.get("MYBLOG_MAX_BACKUP_JSON_DEPTH", "128"), 128)))
 
 
 def _rate_limited(ip: str) -> bool:
@@ -88,7 +97,9 @@ def _audit_login(username: str, ip: str, ua: str, ok: bool, reason: str = "") ->
             )
             conn.commit()
     except Exception:
-        pass
+        # Do not fail the login response because of an audit-table outage, but never
+        # silently lose the security event.
+        logging.getLogger("myblog").warning("记录后台登录审计失败", exc_info=True)
 
 
 def _recent_failures(username: str, ip: str) -> int:
@@ -117,6 +128,7 @@ def _recent_failures(username: str, ip: str) -> int:
 class SetupPayload(BaseModel):
     username: str = Field(min_length=2, max_length=32)
     password: str = Field(min_length=common.MIN_PASSWORD_LEN, max_length=256)
+    setup_token: str = Field(default="", max_length=128)
 
 
 class LoginPayload(BaseModel):
@@ -133,6 +145,9 @@ _username_re = re.compile(r"^[A-Za-z0-9_.\-一-龥]{2,32}$")
 async def status():
     return {
         "setup_done": common.setup_done(),
+        # Never disclose the secret itself; production installs must present the
+        # one-time code printed by install.sh before creating the first admin.
+        "setup_token_required": bool(CONFIG.get("setup_token")) or not DEV_MODE,
         "version": APP_VERSION,
         "fts_mode": db.fts_mode(),
         "blog_host": CONFIG.get("blog_host", ""),
@@ -146,6 +161,13 @@ async def status():
 async def setup(payload: SetupPayload, request: Request, response: Response):
     if common.setup_done():
         raise HTTPException(status_code=409, detail="系统已完成初始化")
+    setup_token = str(CONFIG.get("setup_token") or "")
+    if setup_token:
+        if not hmac.compare_digest(payload.setup_token.encode("utf-8"), setup_token.encode("utf-8")):
+            raise HTTPException(status_code=403, detail="首次初始化授权码不正确")
+    elif not DEV_MODE:
+        # Fail closed if a production deployment did not receive its bootstrap token.
+        raise HTTPException(status_code=503, detail="缺少首次初始化授权码，请重新运行 install.sh 或联系服务器管理员")
     username = payload.username.strip()
     if not _username_re.match(username):
         raise HTTPException(status_code=400, detail="用户名需为 2-32 位字母、数字、-_. 或中文")
@@ -370,8 +392,8 @@ def clean_frame_css(css: str) -> str:
         return ""
     if len(css) > FRAME_CSS_MAX:
         raise HTTPException(status_code=400, detail=f"自定义头像框 CSS 最多 {FRAME_CSS_MAX} 个字符")
-    if "</" in css:
-        raise HTTPException(status_code=400, detail="CSS 里不能出现「</」")
+    if "</" in css.lower():
+        raise HTTPException(status_code=400, detail="CSS 里不能出现 HTML 结束标签")
     if "@import" in css.lower():
         raise HTTPException(status_code=400, detail="不支持 @import，请把样式直接写在下面")
     depth, bad = common.css_brace_scan(css)
@@ -878,7 +900,7 @@ async def put_settings(payload: SettingsPayload, request: Request):
         try:
             db.prune_visit_log(hours=log_retention_hours)
         except Exception:
-            pass
+            logging.getLogger("myblog").warning("保存日志留存期后清理旧访客记录失败", exc_info=True)
     if any(v is not None for v in (payload.cors_enabled, payload.cors_mode, payload.cors_origins)):
         cors.invalidate_cache()
     return {"ok": True}
@@ -1026,17 +1048,26 @@ def _snapshot_db_file() -> str:
         backup_dir.chmod(0o700)
     except OSError:
         pass
-    name = f"pre-import-{_dt.utcnow().strftime('%Y%m%d-%H%M%S')}.db"
+    name = f"pre-import-{_dt.utcnow().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}.db"
     target = backup_dir / name
-    src = _sqlite3.connect(db.DB_PATH, timeout=15)
-    dst = _sqlite3.connect(target)
+    # Create the sensitive snapshot with restrictive permissions from the first byte,
+    # and O_EXCL prevents concurrent imports from sharing the same timestamped file.
+    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    os.close(fd)
+    src = None
     try:
-        src.backup(dst)
+        src = _sqlite3.connect(db.DB_PATH, timeout=15)
+        dst = _sqlite3.connect(target)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
     finally:
-        dst.close()
-        src.close()
-    # 快照是完整数据库：里面有密码哈希、TG Token、Turnstile 密钥。
-    # 默认 umask 022 会生成 0644，任何本机用户都能读；这里收紧到 0600。
+        if src is not None:
+            src.close()
     try:
         target.chmod(0o600)
     except OSError:
@@ -1051,9 +1082,9 @@ def _snapshot_db_file() -> str:
     return name
 
 
-# 导入时永远不覆盖的键：装好站点的状态、机器人凭据、Turnstile 密钥
+# 导入时永远不覆盖的键：装好站点的状态、机器人凭据、Turnstile 密钥，以及可执行 Xray 二进制的下载源。
 IMPORT_PROTECTED = {"setup_done", "tg_bot_token", "tg_chat_id", "turnstile_secret", "tg_backup_file_id",
-                    "tg_backup_at", "cf_api_token"}
+                    "tg_backup_at", "cf_api_token", "xray_download_url"}
 
 
 def _safe_import_post_css(raw) -> str:
@@ -1065,7 +1096,7 @@ def _safe_import_post_css(raw) -> str:
     css = str(raw or "").strip()[:8000]
     if not css:
         return ""
-    if "</" in css or "@import" in css.lower():
+    if "</" in css.lower() or "@import" in css.lower():
         return ""
     depth, bad = common.css_brace_scan(css)
     if bad is not None or depth != 0:
@@ -1085,31 +1116,309 @@ def _safe_import_post_js(raw) -> str:
         return ""
 
 
+def _validated_import_parts(raw_parts, storage_kind: str) -> tuple[list[dict], int]:
+    """Validate untrusted backup part metadata and cap each media object at 2 GiB."""
+    if raw_parts is None:
+        return [], 0
+    if not isinstance(raw_parts, list):
+        raise ValueError("media parts must be an array")
+    if not raw_parts:
+        return [], 0
+    if storage_kind != "telegram":
+        raise ValueError("local media cannot contain Telegram parts")
+    if len(raw_parts) > parts_mod.MAX_PARTS:
+        raise ValueError("too many Telegram media parts")
+    cleaned: list[dict] = []
+    total = 0
+    for expected_seq, part in enumerate(raw_parts):
+        if not isinstance(part, dict):
+            raise ValueError("invalid Telegram media part")
+        try:
+            seq = int(part.get("seq"))
+            size = int(part.get("size"))
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("invalid Telegram media part metadata") from None
+        raw_file_id = part.get("tg_file_id")
+        file_id = raw_file_id.strip() if isinstance(raw_file_id, str) else ""
+        if seq != expected_seq or not file_id or len(file_id) > 500:
+            raise ValueError("invalid Telegram media part sequence or file id")
+        if not 1 <= size <= parts_mod.PART_SIZE:
+            raise ValueError("invalid Telegram media part size")
+        total += size
+        if total > parts_mod.MAX_PARTS_TOTAL:
+            raise ValueError("Telegram media exceeds the 2 GiB limit")
+        raw_unique_id = part.get("tg_file_unique_id")
+        if raw_unique_id is not None and not isinstance(raw_unique_id, str):
+            raise ValueError("invalid Telegram unique file id")
+        raw_message_id = part.get("message_id")
+        if raw_message_id is not None:
+            try:
+                message_id = int(raw_message_id)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("invalid Telegram message id") from None
+            if not 1 <= message_id <= common.MAX_SQLITE_INT:
+                raise ValueError("invalid Telegram message id")
+        else:
+            message_id = None
+        cleaned.append({
+            "seq": seq,
+            "tg_file_id": file_id,
+            "tg_file_unique_id": (raw_unique_id or "")[:200],
+            "size": size,
+            "message_id": message_id,
+        })
+    return cleaned, total
+
+
+MAX_BACKUP_JSON_ITEM_BYTES = MAX_BACKUP_IMPORT_BYTES
+MAX_BACKUP_JSON_SCALAR_BYTES = 1024 * 1024
+
+
+def _scan_json_value_end(raw: bytes, start: int) -> int:
+    """Return the end offset of one JSON value without constructing Python objects."""
+    n = len(raw)
+    while start < n and raw[start] in b" \t\r\n":
+        start += 1
+    if start >= n:
+        raise ValueError("missing JSON value")
+    first = raw[start]
+    if first not in (0x7B, 0x5B):  # object/array: match delimiters, skipping strings
+        if first == 0x22:
+            i, escaped = start + 1, False
+            while i < n:
+                c = raw[i]
+                if escaped:
+                    escaped = False
+                elif c == 0x5C:
+                    escaped = True
+                elif c == 0x22:
+                    return i + 1
+                i += 1
+            raise ValueError("unterminated JSON string")
+        i = start
+        while i < n and raw[i] not in b" \t\r\n,:]}":
+            i += 1
+        if i == start:
+            raise ValueError("invalid JSON value")
+        return i
+
+    stack = [0x7D if first == 0x7B else 0x5D]
+    in_string = escaped = False
+    i = start + 1
+    while i < n:
+        c = raw[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif c == 0x5C:
+                escaped = True
+            elif c == 0x22:
+                in_string = False
+        elif c == 0x22:
+            in_string = True
+        elif c in (0x7B, 0x5B):
+            stack.append(0x7D if c == 0x7B else 0x5D)
+        elif c in (0x7D, 0x5D):
+            if not stack or stack[-1] != c:
+                raise ValueError("mismatched JSON delimiter")
+            stack.pop()
+            if not stack:
+                return i + 1
+        i += 1
+    raise ValueError("unterminated JSON container")
+
+
+class _BackupArrayView:
+    """A top-level JSON array kept as byte offsets and decoded one record at a time."""
+    def __init__(self, raw: bytes, start: int, end: int):
+        self.raw, self.start, self.end = raw, start, end
+        self._length = None
+
+    def _spans(self):
+        raw = self.raw
+        i = self.start + 1
+        limit = self.end - 1
+        while i < limit and raw[i] in b" \t\r\n":
+            i += 1
+        if i == limit:
+            return
+        while i < limit:
+            item_start = i
+            item_end = _scan_json_value_end(raw, i)
+            if item_end > limit or item_end - item_start > MAX_BACKUP_JSON_ITEM_BYTES:
+                raise ValueError("backup array item too large")
+            yield item_start, item_end
+            i = item_end
+            while i < limit and raw[i] in b" \t\r\n":
+                i += 1
+            if i == limit:
+                break
+            if raw[i] != 0x2C:
+                raise ValueError("expected array comma")
+            i += 1
+            while i < limit and raw[i] in b" \t\r\n":
+                i += 1
+            if i >= limit:
+                raise ValueError("trailing array comma")
+
+    def __iter__(self):
+        count = 0
+        for start, end in self._spans():
+            count += 1
+            yield json.loads(self.raw[start:end])
+        self._length = count
+
+    def __len__(self):
+        if self._length is None:
+            self._length = sum(1 for _ in self._spans())
+        return self._length
+
+
+def _stream_backup_document(raw: bytes) -> dict:
+    """Parse backup metadata and validate arrays while keeping only one array row in RAM."""
+    if len(raw) > MAX_BACKUP_IMPORT_BYTES:
+        raise HTTPException(status_code=400, detail=f"备份文件太大（上限 {MAX_BACKUP_IMPORT_MB}MB）")
+    _check_backup_json_complexity(raw)
+    n = len(raw)
+    i = 0
+    while i < n and raw[i] in b" \t\r\n":
+        i += 1
+    if i >= n or raw[i] != 0x7B:
+        raise ValueError("backup root must be an object")
+    i += 1
+    doc = {}
+    while True:
+        while i < n and raw[i] in b" \t\r\n":
+            i += 1
+        if i < n and raw[i] == 0x7D:
+            i += 1
+            break
+        key_end = _scan_json_value_end(raw, i)
+        key = json.loads(raw[i:key_end])
+        if not isinstance(key, str):
+            raise ValueError("object key is not a string")
+        i = key_end
+        while i < n and raw[i] in b" \t\r\n":
+            i += 1
+        if i >= n or raw[i] != 0x3A:
+            raise ValueError("expected object colon")
+        i += 1
+        while i < n and raw[i] in b" \t\r\n":
+            i += 1
+        value_start = i
+        value_end = _scan_json_value_end(raw, value_start)
+        if value_end - value_start > MAX_BACKUP_JSON_ITEM_BYTES and raw[value_start] == 0x7B:
+            raise ValueError("backup object field too large")
+        if raw[value_start] == 0x5B:
+            value = _BackupArrayView(raw, value_start, value_end)
+            # Validate each record before making a database snapshot; do not retain the
+            # parsed list. Restoration re-parses one record at a time inside its transaction.
+            for _item in value:
+                del _item
+        else:
+            if value_end - value_start > MAX_BACKUP_JSON_SCALAR_BYTES:
+                raise ValueError("backup scalar/object field too large")
+            value = json.loads(raw[value_start:value_end])
+        doc[key] = value
+        i = value_end
+        while i < n and raw[i] in b" \t\r\n":
+            i += 1
+        if i < n and raw[i] == 0x2C:
+            i += 1
+            continue
+        if i < n and raw[i] == 0x7D:
+            i += 1
+            break
+        raise ValueError("expected top-level object delimiter")
+    while i < n and raw[i] in b" \t\r\n":
+        i += 1
+    if i != n:
+        raise ValueError("trailing data after backup JSON")
+    return doc
+
+
+def _check_backup_json_complexity(raw: bytes) -> None:
+    """Bound JSON structural complexity before parsing any backup data."""
+    depth = tokens = 0
+    in_string = escaped = in_scalar = False
+    for byte in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:
+                escaped = True
+            elif byte == 0x22:
+                in_string = False
+            continue
+        if byte == 0x22:
+            tokens += 1
+            in_string = True
+            in_scalar = False
+        elif byte in (0x5B, 0x7B):
+            tokens += 1
+            depth += 1
+            in_scalar = False
+            if depth > MAX_BACKUP_JSON_DEPTH:
+                raise HTTPException(status_code=400, detail="备份 JSON 嵌套层级过深")
+        elif byte in (0x5D, 0x7D):
+            tokens += 1
+            depth -= 1
+            in_scalar = False
+        elif byte in (0x2C, 0x3A):
+            tokens += 1
+            in_scalar = False
+        elif byte in (0x20, 0x09, 0x0A, 0x0D):
+            in_scalar = False
+        elif not in_scalar:
+            tokens += 1
+            in_scalar = True
+        if tokens > MAX_BACKUP_JSON_TOKENS:
+            raise HTTPException(status_code=400, detail="备份 JSON 结构过于复杂，超过服务器安全上限")
+
+
 def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
-    """把导出的 JSON 恢复进数据库：先快照，再一个事务替换文章/媒体/封禁/统计，设置只覆盖安全子集。
+    """Restore a backup with bounded-memory parsing, then transactionally replace data.
 
     allow_post_js 只给管理员：备份文件是上传的，如果副管理员也能借导入把
     post_js 塞进文章，就绕过了「只有管理员能写文章自定义 JS」的限制。
     """
     try:
-        doc = json.loads(raw.decode("utf-8"))
+        doc = _stream_backup_document(raw)
+    except HTTPException:
+        raise
     except Exception:
-        raise HTTPException(status_code=400, detail="这不是一个有效的 JSON 备份文件")
+        raise HTTPException(status_code=400, detail="这不是一个有效或超出安全限制的 JSON 备份文件")
     if not isinstance(doc, dict) or doc.get("format") != "myblog-backup":
         raise HTTPException(status_code=400, detail="备份格式不对：缺少 myblog-backup 标记")
     posts = doc.get("posts")
-    if not isinstance(posts, list):
+    if not isinstance(posts, (list, _BackupArrayView)):
         raise HTTPException(status_code=400, detail="备份里没有文章数据（posts）")
 
-    media = doc.get("media") if isinstance(doc.get("media"), list) else []
+    def array_value(name):
+        value = doc.get(name)
+        return value if isinstance(value, (list, _BackupArrayView)) else []
+
+    media = array_value("media")
     settings = doc.get("settings") if isinstance(doc.get("settings"), dict) else {}
-    counters = doc.get("counters") if isinstance(doc.get("counters"), list) else []
-    stats_daily = doc.get("stats_daily") if isinstance(doc.get("stats_daily"), list) else []
-    blocks = doc.get("ip_blocks") if isinstance(doc.get("ip_blocks"), list) else []
-    friend_links = doc.get("friend_links") if isinstance(doc.get("friend_links"), list) else []
-    albums = doc.get("albums") if isinstance(doc.get("albums"), list) else []
-    album_photos = doc.get("album_photos") if isinstance(doc.get("album_photos"), list) else []
-    comments = doc.get("comments") if isinstance(doc.get("comments"), list) else []
+    # A full backup intentionally omits the Turnstile secret. Validate imported gate
+    # settings against the destination's current secret before snapshot/destructive work;
+    # otherwise restoring on a fresh host could enable a gate with no credentials and
+    # lock administrators out of login.
+    incoming_ts = {}
+    for key, value in settings.items():
+        if key in TURNSTILE_IMPORT_KEYS and key in SETTINGS_EXPORT_KEYS:
+            try:
+                incoming_ts[key] = _sanitize_setting(key, value)
+            except (ValueError, HTTPException):
+                continue
+    _validate_turnstile_import(incoming_ts)
+    counters = array_value("counters")
+    stats_daily = array_value("stats_daily")
+    blocks = array_value("ip_blocks")
+    friend_links = array_value("friend_links")
+    albums = array_value("albums")
+    album_photos = array_value("album_photos")
+    comments = array_value("comments")
 
     snapshot = _snapshot_db_file()
 
@@ -1185,6 +1494,37 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                 local_path = str(restored_local) if restored_local is not None else None
                 kind = "album" if val(m, "kind") == "album" else "library"
                 purpose = "comment" if val(m, "purpose") == "comment" else "library"
+                try:
+                    media_size = int(val(m, "size", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    raise ValueError("invalid media size") from None
+                if not 0 <= media_size <= parts_mod.MAX_PARTS_TOTAL:
+                    raise ValueError("media exceeds the 2 GiB limit")
+                raw_parts = m.get("parts", [])
+                clean_parts, parts_size = _validated_import_parts(raw_parts, storage_kind)
+                # The sum of part metadata is authoritative for disk-space planning;
+                # stale or forged media.size must not understate migration requirements.
+                if clean_parts:
+                    media_size = parts_size
+                raw_tg_file_id = val(m, "tg_file_id")
+                raw_tg_unique_id = val(m, "tg_file_unique_id")
+                if storage_kind == "telegram":
+                    if raw_tg_file_id is not None and (not isinstance(raw_tg_file_id, str) or len(raw_tg_file_id) > 500):
+                        raise ValueError("invalid Telegram file id")
+                    if raw_tg_unique_id is not None and (not isinstance(raw_tg_unique_id, str) or len(raw_tg_unique_id) > 200):
+                        raise ValueError("invalid Telegram unique file id")
+                tg_file_id = str(raw_tg_file_id or "").strip() or None
+                tg_unique_id = str(raw_tg_unique_id or "").strip() or None
+                try:
+                    tg_message_id = int(val(m, "tg_message_id")) if val(m, "tg_message_id") is not None else None
+                except (TypeError, ValueError, OverflowError):
+                    raise ValueError("invalid Telegram message id") from None
+                if tg_message_id is not None and not 1 <= tg_message_id <= common.MAX_SQLITE_INT:
+                    raise ValueError("invalid Telegram message id")
+                if storage_kind == "telegram" and not clean_parts and not tg_file_id:
+                    raise ValueError("Telegram media has no file id")
+                if storage_kind != "telegram":
+                    tg_file_id = tg_unique_id = tg_message_id = None
                 cur = conn.execute(
                     "INSERT INTO media(id, kind, filename, mime, size, storage, tg_file_id, "
                     "tg_file_unique_id, tg_message_id, local_path, purpose, created_at) "
@@ -1192,9 +1532,9 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                     (
                         media_id, kind, str(val(m, "filename", "file"))[:200],
                         str(val(m, "mime", "application/octet-stream"))[:120],
-                        int(val(m, "size", 0) or 0),
+                        media_size,
                         storage_kind,
-                        val(m, "tg_file_id"), val(m, "tg_file_unique_id"), val(m, "tg_message_id"),
+                        tg_file_id, tg_unique_id, tg_message_id,
                         local_path, purpose, str(val(m, "created_at", security.iso_now())),
                     ),
                 )
@@ -1202,23 +1542,13 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                     media_id = cur.lastrowid
                 if media_id:
                     restored_media_ids.add(int(media_id))
-                raw_parts = m.get("parts") if isinstance(m.get("parts"), list) else []
-                for part in raw_parts[:512]:
-                    if not isinstance(part, dict):
-                        continue
-                    try:
-                        seq = int(val(part, "seq", 0) or 0)
-                    except (TypeError, ValueError):
-                        continue
-                    if seq < 0:
-                        continue
+                for part in clean_parts:
                     conn.execute(
-                        "INSERT OR REPLACE INTO media_parts(media_id, seq, tg_file_id, "
+                        "INSERT INTO media_parts(media_id, seq, tg_file_id, "
                         "tg_file_unique_id, size, message_id) VALUES (?, ?, ?, ?, ?, ?)",
                         (
-                            media_id, seq, str(val(part, "tg_file_id", ""))[:500],
-                            str(val(part, "tg_file_unique_id", ""))[:200],
-                            int(val(part, "size", 0) or 0), val(part, "message_id"),
+                            media_id, part["seq"], part["tg_file_id"],
+                            part["tg_file_unique_id"], part["size"], part["message_id"],
                         ),
                     )
             restored_albums = community.restore_albums(conn, albums)
@@ -1362,9 +1692,9 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
 
 
 # ---------- 设置单独导出 / 导入（不碰文章与媒体） ----------
-# 只包含「站点行为」类设置：外观、管理员资料、安全开关、存储偏好、Xray 下载地址等。
+# 只包含可安全迁移的「站点行为」设置：外观、管理员资料、安全开关、存储偏好等。
 # 刻意不含：管理员密码、Telegram Token / Chat ID、Turnstile Secret、代理地址（里面可能带密码）、
-# 以及博客域名 / 端口（每台机器不同，改了会打不开站点）。
+# 可执行 Xray 二进制的下载源，以及博客域名 / 端口（每台机器不同，改了会打不开站点）。
 SETTINGS_EXPORT_KEYS = [
     "site_title", "author_name", "author_bio", "author_avatar", "favicon_url", "author_gender", "author_gender_custom",
     "author_frame", "author_frame_css",
@@ -1383,7 +1713,7 @@ SETTINGS_EXPORT_KEYS = [
     "comments_rate_limit", "comments_rate_window_minutes",
     "comments_sw_overseas", "comments_sw_cn",
     "cors_enabled", "cors_mode", "cors_origins",
-    "xray_download_url", "xray_autostart",
+    "xray_autostart",
 ]
 _SETTINGS_SWITCHES = {
     "auto_backup", "auto_block", "ip_mask_enabled", "turnstile_enabled", "turnstile_login",
@@ -1393,6 +1723,26 @@ _SETTINGS_SWITCHES = {
     "comments_enabled", "comments_turnstile",
     "comments_sw_overseas", "comments_sw_cn",
 }
+TURNSTILE_IMPORT_KEYS = {
+    "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
+    "turnstile_site_key",
+}
+
+
+def _validate_turnstile_import(updates: dict[str, str]) -> None:
+    """Do not apply an import that enables a Turnstile gate without destination secrets."""
+    if not TURNSTILE_IMPORT_KEYS.intersection(updates):
+        return
+    current = common.get_settings_dict([*TURNSTILE_IMPORT_KEYS, "turnstile_secret"])
+    effective = {**current, **updates}
+    required = any(effective.get(key) == "1" for key in (
+        "turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard",
+    ))
+    if required and not (effective.get("turnstile_site_key") and effective.get("turnstile_secret")):
+        raise HTTPException(
+            status_code=400,
+            detail="导入会启用未配置完整的 Turnstile；请先在目标站补齐 Site Key 与 Secret，或关闭相关验证开关。",
+        )
 
 
 def build_settings_payload() -> bytes:
@@ -1498,9 +1848,9 @@ def _sanitize_setting(key: str, value) -> str:
     elif key == "author_frame_css":
         raw = clean_frame_css(raw)
     elif key == "xray_download_url":
-        raw = raw[:500]
-        if raw and not raw.lower().startswith("https://"):
-            raise ValueError("下载地址必须是 https://")
+        # This URL selects a binary that the full-admin-only installer executes.
+        # Never accept it from a portable settings/backup document.
+        raise ValueError("Xray 可执行文件下载源不能通过设置导入修改")
     elif key == "site_title":
         raw = raw[:80]
     elif key == "author_name":
@@ -1546,7 +1896,7 @@ def restore_settings_bundle(raw: bytes) -> dict:
     applied, skipped = [], []
     updates: dict[str, str] = {}
     for key, value in settings.items():
-        if not isinstance(key, str) or key not in SETTINGS_EXPORT_KEYS:
+        if not isinstance(key, str) or key in IMPORT_PROTECTED or key not in SETTINGS_EXPORT_KEYS:
             skipped.append(str(key)[:60])
             continue
         try:
@@ -1556,13 +1906,8 @@ def restore_settings_bundle(raw: bytes) -> dict:
             continue
         updates[key] = cleaned
         applied.append(key)
-    # 避免导入不完整密钥后开启验证，导致访客入口无法使用。
-    current_ts = common.get_settings_dict(["turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard", "turnstile_site_key", "turnstile_secret"])
-    effective_ts = {**current_ts, **updates}
-    ts_required = any(effective_ts.get(k) == "1" for k in ("turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard"))
-    ts_touched = any(k in updates for k in ("turnstile_enabled", "turnstile_login", "turnstile_blog_gate", "turnstile_api_guard", "turnstile_site_key"))
-    if ts_touched and ts_required and not (effective_ts.get("turnstile_site_key") and effective_ts.get("turnstile_secret")):
-        raise HTTPException(status_code=400, detail="导入设置会启用未配置完整的 Turnstile；请补齐密钥后再导入。")
+    # Prevent both settings-only and full-backup imports from enabling an incomplete gate.
+    _validate_turnstile_import(updates)
     # 一次性写入：避免中途数据库报错时只导入了一半设置。
     common.set_settings(updates)
     if any(k.startswith("turnstile_") or k in ("risk_scan_block", "risk_preview_block") for k in applied):

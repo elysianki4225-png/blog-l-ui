@@ -64,8 +64,8 @@ def _clean_post_css(css: str) -> str:
     css = (css or "").strip()
     if not css:
         return ""
-    if "</" in css:
-        raise HTTPException(status_code=400, detail="自定义 CSS 里不能出现「</」")
+    if "</" in css.lower():
+        raise HTTPException(status_code=400, detail="自定义 CSS 里不能出现 HTML 结束标签")
     # @import 不区分大小写；用 lower 防止 @IMPORT 绕过
     if "@import" in css.lower():
         raise HTTPException(status_code=400, detail="自定义 CSS 不支持 @import")
@@ -87,8 +87,8 @@ def _clean_post_js(js: str, user: dict) -> str:
     for bad in JS_FORBIDDEN:
         if bad in low:
             raise HTTPException(status_code=400, detail=f"自定义 JS 里不允许出现 {bad}（防止把访客登录态或数据带出去）")
-    if "</" in js:
-        raise HTTPException(status_code=400, detail="自定义 JS 里不能出现「</」")
+    if "</" in js.lower():
+        raise HTTPException(status_code=400, detail="自定义 JS 里不能出现 HTML 结束标签")
     return js
 
 

@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS visit_log (
   ip_mask TEXT NOT NULL,
   ip_tag TEXT NOT NULL DEFAULT '',
   ua TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT NOT NULL DEFAULT '{}',
   path TEXT NOT NULL DEFAULT '',
   score INTEGER NOT NULL DEFAULT 0,
   malicious INTEGER NOT NULL DEFAULT 0,
@@ -194,6 +195,19 @@ CREATE INDEX IF NOT EXISTS idx_visit_mal ON visit_log(malicious, ts);
 CREATE INDEX IF NOT EXISTS idx_visit_day ON visit_log(day);
 -- 智能封禁按 IP + 时间窗口查询访客日志；没有这个索引时每个动态请求都可能全表扫。
 CREATE INDEX IF NOT EXISTS idx_visit_ip_ts ON visit_log(ip_raw, ts);
+CREATE TABLE IF NOT EXISTS visit_activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL UNIQUE,
+  ts TEXT NOT NULL,
+  ip_raw TEXT NOT NULL,
+  ip_mask TEXT NOT NULL,
+  ip_tag TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL DEFAULT '',
+  duration_seconds INTEGER NOT NULL DEFAULT 0,
+  ua TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_visit_activity_ip_id ON visit_activity(ip_raw, id DESC);
 CREATE TABLE IF NOT EXISTS visit_geo (
   ip_raw TEXT PRIMARY KEY,
   country_code TEXT NOT NULL DEFAULT '??',
@@ -341,6 +355,13 @@ def _migrate_comment_ip_raw(conn) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(comments)").fetchall()}
     if cols and "ip_raw" not in cols:
         conn.execute("ALTER TABLE comments ADD COLUMN ip_raw TEXT NOT NULL DEFAULT ''")
+
+
+def _migrate_visit_fingerprint(conn) -> None:
+    """老库升级：为每条访客日志保存有界的浏览器请求头画像 JSON。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(visit_log)").fetchall()}
+    if cols and "fingerprint" not in cols:
+        conn.execute("ALTER TABLE visit_log ADD COLUMN fingerprint TEXT NOT NULL DEFAULT '{}'")
 
 
 def _migrate_visit_geo_profile(conn) -> None:
@@ -572,6 +593,7 @@ def init_db() -> None:
         _migrate_media_message_ids(conn)
         _migrate_comment_ip_raw(conn)
         _migrate_visit_geo_profile(conn)
+        _migrate_visit_fingerprint(conn)
         _migrate_post_custom(conn)
         fts_existed = bool(conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='posts_fts'"
@@ -718,9 +740,12 @@ def prune_visit_log(hours: int = 48) -> int:
         # visit_log.ts 存的是 ISO 格式（日期和时分秒之间是 T），而
         # datetime('now') 返回的是空格分隔格式；直接比字符串会让同一天的
         # 过期记录永远删不掉（多留最多 24 小时），这里按同一种格式生成截止时间。
+        cutoff = (f"-{hours} hours",)
         cur = conn.execute(
-            "DELETE FROM visit_log WHERE ts < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
-            (f"-{hours} hours",),
+            "DELETE FROM visit_log WHERE ts < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)", cutoff,
+        )
+        conn.execute(
+            "DELETE FROM visit_activity WHERE ts < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)", cutoff,
         )
         conn.commit()
         return cur.rowcount

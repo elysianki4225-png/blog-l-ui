@@ -1,6 +1,7 @@
 """安全工具：密码哈希（PBKDF2）、会话令牌、IP 脱敏/标记、IP/CIDR 解析与封禁匹配、本机/内网地址识别"""
 from typing import Optional
 import hashlib
+import json
 import hmac
 import ipaddress
 import os
@@ -14,6 +15,34 @@ from datetime import datetime, timedelta, timezone
 
 from .config import get_secret_key
 from .shared_limits import SharedWindow
+
+# 明确限定访客指纹采集范围：不保存 Cookie、Authorization、Referer 或任意自定义头。
+# 只保留相对稳定的浏览器/设备特征；Accept 与 Sec-Fetch 会随导航/Beacon 类型变化，不作为设备指纹字段。
+FINGERPRINT_HEADERS = (
+    "user-agent", "accept-language", "sec-ch-ua", "sec-ch-ua-mobile",
+    "sec-ch-ua-platform", "sec-ch-ua-platform-version", "sec-ch-ua-model",
+    "sec-ch-ua-arch", "sec-ch-ua-bitness", "sec-ch-ua-full-version",
+    "sec-ch-ua-full-version-list", "sec-ch-ua-wow64", "sec-ch-prefers-color-scheme",
+    "sec-ch-prefers-reduced-motion", "sec-ch-prefers-reduced-transparency",
+    "sec-ch-viewport-width", "sec-ch-dpr", "viewport-width", "dnt", "sec-gpc",
+)
+
+
+def browser_fingerprint(headers: dict) -> str:
+    """Serialize an allowlisted browser-header profile, bounded to 3 KiB per event."""
+    result = {}
+    for name in FINGERPRINT_HEADERS:
+        value = headers.get(name)
+        if not isinstance(value, str) or not value:
+            continue
+        value = re.sub(r"[\x00-\x1f\x7f]", " ", value)[:256]
+        result[name] = value
+        serialized = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        if len(serialized.encode("utf-8")) > 3072:
+            result.pop(name, None)
+            continue
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
 
 PBKDF2_ITER = 210_000
 _ALGO = "pbkdf2_sha256"

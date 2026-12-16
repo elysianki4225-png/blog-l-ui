@@ -33,10 +33,10 @@ class BindHostPayload(BaseModel):
 
 class BindPayload(BaseModel):
     target: str = Field(default="", max_length=253)   # IP 或 CNAME 目标；留空 = 用探测到的公网 IP
-    hosts: Optional[list[BindHostPayload]] = None     # 新结构：每个域名自己的小黄云 / Zone 设置
-    # 旧版扁平字段：不传 hosts 时仍然可用
+    hosts: Optional[list[BindHostPayload]] = Field(default=None, min_length=1, max_length=2)
+    # Legacy flat inputs from older cached admin UIs.
     proxied: Optional[bool] = None
-    ssl_mode: str = Field(default="", max_length=12)  # 留空 = 不改 Zone 的 SSL 设置
+    ssl_mode: str = Field(default="", max_length=12)
     always_https: Optional[bool] = None
 
 
@@ -101,7 +101,6 @@ def _bind_specs(payload: BindPayload, cfg: site_config.SiteConfig) -> list[dict]
                 "always_https": item.always_https if proxied else None,
             })
         return specs
-    # 旧客户端：沿用保存的分域设置；如果旧表单明确覆盖了全局值，则覆盖两个域名
     for _key, _label, domain in cfg.domains():
         proxied = payload.proxied if payload.proxied is not None else domain.cf_proxy
         specs.append({
@@ -142,8 +141,8 @@ async def cf_status(request: Request, key: Optional[str] = None):
     ]
     data["conflicts"] = _zone_conflicts(cfg, data.get("hosts") or [])
     data["site"] = {
-        "blog_host": cfg.blog_host,
-        "admin_host": cfg.admin_host,
+        "blog_host": cfg.blog.host,
+        "admin_host": cfg.admin.host,
         "cf_proxy": cfg.blog.cf_proxy,
         "tls_mode": cfg.blog.tls_mode,
     }

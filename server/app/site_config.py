@@ -20,9 +20,6 @@
 install.sh 会装一个 systemd path + oneshot 服务，以 root 身份校验并热重载，
 失败自动回滚并写状态文件，面板轮询这个状态显示结果。
 
-兼容旧配置：以前的 data/site_config.json 是一组扁平字段（http_port / https_port /
-tls_mode / cf_proxy 同时作用于两个域名），load() 会把它当作两个域名的默认值读入，
-保存后自动写成新的分域结构。
 """
 from __future__ import annotations
 
@@ -30,6 +27,7 @@ import ipaddress
 import json
 import os
 import re
+import stat
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
@@ -99,7 +97,7 @@ class SiteConfig:
     le_email: str = ""                  # ACME 邮箱（可选，两个域名共用）
     updated_at: str = ""
 
-    # 兼容旧代码 / 旧模板里对扁平字段的读取；真正的数据在 blog / admin 里。
+    # Read-only aliases retained for older scripts and templates.
     @property
     def blog_host(self) -> str:
         return self.blog.host
@@ -144,10 +142,11 @@ def _defaults() -> SiteConfig:
 
 
 def _atomic_write(path: Path, text: str, default_mode: int = 0o600) -> None:
-    """原子写文件，并保留原文件的权限 / 属主；文件不存在时按父目录属主创建。
+    """原子写文件，强制使用调用方指定权限并尽量保留原文件属主。
 
     这些文件有的由 root 助手写（config.json 里含 Telegram / CF Token），如果 replace 后
-    变成 root:root 0644，应用重启就再也读不到自己的配置了。
+    变成 root:root 0644，应用重启就再也读不到自己的配置了；反过来，也不能沿用旧的
+    过宽权限，因此权限总是按 default_mode 收紧，而不继承原文件 mode。
     """
     # mkstemp 用 O_EXCL + 随机名，避免 root 助手被诱导写穿固定名字的 .tmp 符号链接
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
@@ -157,7 +156,7 @@ def _atomic_write(path: Path, text: str, default_mode: int = 0o600) -> None:
             fh.write(text)
         try:
             st = path.stat()
-            os.chmod(tmp, st.st_mode & 0o777)
+            os.chmod(tmp, default_mode)
             try:
                 os.chown(tmp, st.st_uid, st.st_gid)
             except OSError:
@@ -237,12 +236,11 @@ def load() -> SiteConfig:
     if not isinstance(data, dict):
         return base
 
-    # 新格式：{"blog": {...}, "admin": {...}, ...}
+    # 新格式：每个域名分别配置；旧格式是一组扁平字段同时作用于两个域名。
     if isinstance(data.get("blog"), dict) or isinstance(data.get("admin"), dict):
         _apply_domain(base.blog, data.get("blog") or {})
         _apply_domain(base.admin, data.get("admin") or {})
     else:
-        # 旧格式：一组扁平字段同时作用于两个域名；保持原行为，直到用户在面板保存
         for key in ("http_port", "https_port", "tls_mode", "cf_proxy"):
             if key not in data:
                 continue
@@ -262,9 +260,8 @@ def load() -> SiteConfig:
     if "app_port" in data:
         base.app_port = _as_int(data.get("app_port"), base.app_port)
 
-    # 安装脚本真正启动 uvicorn 用的端口写在 config.json。旧版本的 site_config
-    # 可能把面板默认的 8000 保存进去，不能让它盖掉安装端口，否则 Caddy 会反代到
-    # 一个没有进程监听的端口。
+    # 部署实际启动 uvicorn 的端口保存在 config.json；它覆盖站点状态文件中的值，
+    # 避免反代误指向未监听的端口。
     installed_port = _as_int(CONFIG.get("app_port"), 0)
     if 1 <= installed_port <= 65535:
         base.app_port = installed_port
@@ -277,7 +274,7 @@ def load() -> SiteConfig:
 
 
 def to_dict(cfg: SiteConfig) -> dict:
-    """嵌套为主，同时保留扁平别名：旧脚本 / 旧面板仍能读到，不会因为升级变更而报错。"""
+    """Serialize the current nested shape and retain flat aliases for older readers."""
     data = asdict(cfg)
     data.update({
         "blog_host": cfg.blog.host,
@@ -393,8 +390,16 @@ def validate(cfg: SiteConfig) -> list[str]:
 
     if any(domain.tls_mode == "origin" for _key, _label, domain in cfg.domains()) and not origin_cert_ready():
         errors.append("选了「Cloudflare 源站证书」但还没上传证书和私钥（在下面粘贴 PEM 后保存）")
-    if cfg.le_email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", cfg.le_email):
-        errors.append("ACME 邮箱格式不对")
+    if cfg.le_email and not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}@"
+        r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+",
+        cfg.le_email,
+    ):
+        # This value is emitted as a Caddyfile token in the root-applied config.
+        # Keep it to a conservative, whitespace- and delimiter-free email subset;
+        # generic RFC local-part punctuation could otherwise alter Caddyfile syntax.
+        errors.append("ACME 邮箱格式不对（仅支持常见的字母、数字、点、加号、下划线和连字符）")
     return errors
 
 
@@ -550,6 +555,109 @@ def clear_origin_cert() -> None:
             path.unlink()
         except OSError:
             pass
+
+
+def prepare_origin_cert_permissions(caddy_user: str = "") -> bool:
+    """Safely expose the origin cert to Caddy without following app-owned symlinks.
+
+    The root site-apply helper runs after the myblog user updates data/origin. Use
+    directory-relative O_NOFOLLOW opens and fchmod/fchown on verified, single-link file
+    descriptors; pathname checks followed by root chmod/chown would permit a symlink or
+    hardlink attack to alter arbitrary files (or chown a sensitive file to the Caddy account).
+    """
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    opened: list[int] = []
+
+    def open_regular_at(parent_fd: int, name: str, track: bool = True) -> int:
+        fd = os.open(name, file_flags, dir_fd=parent_fd)
+        if track:
+            opened.append(fd)
+        try:
+            info = os.fstat(fd)
+            is_private_regular = stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        except OSError:
+            os.close(fd)
+            if track:
+                opened.remove(fd)
+            raise
+        if not is_private_regular:
+            os.close(fd)
+            if track:
+                opened.remove(fd)
+            raise OSError("not a unique regular file")
+        return fd
+
+    try:
+        data_fd = os.open(str(DATA_DIR), dir_flags)
+        opened.append(data_fd)
+        try:
+            origin_fd = os.open("origin", dir_flags, dir_fd=data_fd)
+        except FileNotFoundError:
+            return True
+        opened.append(origin_fd)
+        try:
+            cert_fd = open_regular_at(origin_fd, "origin_cert.pem")
+            key_fd = open_regular_at(origin_fd, "origin_key.pem")
+        except FileNotFoundError:
+            return True
+
+        # Caddy needs only traversal through data/ and read access to the public cert;
+        # keep every other data child private even when the parent is traversable.
+        os.fchmod(data_fd, 0o701)
+        os.fchmod(origin_fd, 0o755)
+        os.fchmod(cert_fd, 0o644)
+        os.fchmod(key_fd, 0o600)
+        if caddy_user and caddy_user != "root":
+            import pwd
+            os.fchown(key_fd, pwd.getpwnam(caddy_user).pw_uid, -1)
+
+        for private_file in ("blog.db", "blog.db-wal", "blog.db-shm", "blog.db-journal",
+                             "secret_key", "site_config.json", "site_apply_request.json",
+                             "site_apply_status.json"):
+            try:
+                fd = open_regular_at(data_fd, private_file, track=False)
+            except OSError:
+                continue
+            try:
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
+
+        for name in ("localmedia", "proxycache", "thumbcache", "xray", "backups"):
+            try:
+                child_fd = os.open(name, dir_flags, dir_fd=data_fd)
+            except OSError:
+                continue
+            try:
+                os.fchmod(child_fd, 0o700)
+                if name == "backups":
+                    try:
+                        entries = os.listdir(child_fd)
+                    except OSError:
+                        entries = []
+                    for entry in entries:
+                        if not entry.endswith(".db"):
+                            continue
+                        try:
+                            backup_fd = open_regular_at(child_fd, entry, track=False)
+                        except OSError:
+                            continue
+                        try:
+                            os.fchmod(backup_fd, 0o600)
+                        finally:
+                            os.close(backup_fd)
+            finally:
+                os.close(child_fd)
+        return True
+    except (OSError, KeyError):
+        return False
+    finally:
+        for fd in reversed(opened):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 # ---------- 对外访问地址 ----------
@@ -740,7 +848,9 @@ def write_status(state: str, detail: str, cfg: Optional[SiteConfig] = None) -> N
         "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "config": to_dict(cfg) if cfg else None,
     }
-    _atomic_write(STATUS_FILE, json.dumps(payload, ensure_ascii=False, indent=2), 0o644)
+    # Status is consumed by the app and root helper only; it includes the full desired
+    # site configuration, so do not expose domain/proxy metadata to other local users.
+    _atomic_write(STATUS_FILE, json.dumps(payload, ensure_ascii=False, indent=2), 0o600)
 
 
 def _main(argv: list[str]) -> int:
@@ -752,7 +862,15 @@ def _main(argv: list[str]) -> int:
     parser.add_argument("--write-config", action="store_true", help="把域名写进 config.json")
     parser.add_argument("--status", choices=["ok", "fail"], help="写应用状态")
     parser.add_argument("--detail", default="", help="状态说明")
+    parser.add_argument("--prepare-origin-cert", metavar="CADDY_USER",
+                        help="安全设置源站证书读取权限（root 助手调用；空字符串表示 root Caddy）")
     args = parser.parse_args(argv)
+
+    if args.prepare_origin_cert is not None:
+        if prepare_origin_cert_permissions(args.prepare_origin_cert):
+            return 0
+        print("源站证书权限检查失败（路径不是安全的常规文件，或无法应用权限）", file=sys.stderr)
+        return 1
 
     cfg = load()
     errors = validate(cfg)

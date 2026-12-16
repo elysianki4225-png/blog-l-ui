@@ -81,10 +81,16 @@ def _int_or_zero(value) -> int:
         return 0
 
 
-def _media_rows(where: str):
+def _media_rows(storage: str):
+    # Keep the query parameterized even though the sole current caller chooses from
+    # internal migration directions; this helper must not become an SQL-fragment API.
+    if storage not in {"local", "telegram"}:
+        raise ValueError("storage 必须是 local 或 telegram")
     with db.connect() as conn:
         rows = conn.execute(
-            f"SELECT id, filename, mime, size, storage, tg_file_id, tg_file_unique_id, tg_message_id, local_path FROM media {where} ORDER BY id"
+            "SELECT id, filename, mime, size, storage, tg_file_id, tg_file_unique_id, tg_message_id, local_path "
+            "FROM media WHERE storage = ? ORDER BY id",
+            (storage,),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -102,25 +108,63 @@ def _disk_free() -> int:
 
 
 def storage_info() -> dict:
-    auto = "SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS b FROM media WHERE storage = ?"
+    local_query = "SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS b FROM media WHERE storage = 'local'"
     with db.connect() as conn:
-        lt = conn.execute(auto, ("local",)).fetchone()
-        tg = conn.execute(auto, ("telegram",)).fetchone()
+        lt = conn.execute(local_query).fetchone()
+        tg_rows = conn.execute(
+            "SELECT m.id, m.size, p.media_id AS part_media_id, p.size AS part_size "
+            "FROM media m LEFT JOIN media_parts p ON p.media_id = m.id "
+            "WHERE m.storage = 'telegram' ORDER BY m.id, p.seq"
+        )
+        # Iterate rather than fetchall: a large backup can contain many media parts.
+        # Derive each Telegram size from parts when present, clamp to the product's 2
+        # GiB cap, and avoid SQLite SUM overflow on malformed metadata.
+        tg_count = tg_bytes = 0
+        current_id = None
+        media_size = 0
+        part_size_total = 0
+        has_parts = False
+
+        def _flush_tg_media():
+            if current_id is None:
+                return
+            amount = part_size_total if has_parts else _int_or_zero(media_size)
+            return min(parts_mod.MAX_PARTS_TOTAL, amount)
+
+        for row in tg_rows:
+            media_id = row["id"]
+            if media_id != current_id:
+                flushed = _flush_tg_media()
+                if flushed is not None:
+                    tg_bytes += flushed
+                current_id = media_id
+                media_size = row["size"]
+                part_size_total = 0
+                has_parts = False
+                tg_count += 1
+            if row["part_media_id"] is not None:
+                has_parts = True
+                part_size_total = min(
+                    parts_mod.MAX_PARTS_TOTAL,
+                    part_size_total + _int_or_zero(row["part_size"]),
+                )
+        flushed = _flush_tg_media()
+        if flushed is not None:
+            tg_bytes += flushed
     disk_total = disk_free = 0
     try:
         usage = shutil.disk_usage(LOCAL_MEDIA_DIR)
         disk_total, disk_free = usage.total, usage.free
     except OSError:
         pass
-    tg_bytes = int(tg["b"])
     pref = common.get_setting("media_storage", "auto").strip().lower() or "auto"
     token, chat = _tg_binding()
     return {
         "media_storage": pref,
         "telegram_configured": bool(token and chat),
         "local_count": int(lt["c"]),
-        "local_bytes": int(lt["b"]),
-        "tg_count": int(tg["c"]),
+        "local_bytes": max(0, int(lt["b"])),
+        "tg_count": tg_count,
         "tg_bytes": tg_bytes,
         "disk_total": disk_total,
         "disk_free": disk_free,
@@ -197,7 +241,7 @@ async def _run() -> None:
         # 这些初始化必须放在 try 内，否则后台任务直接异常退出，job.state
         # 会永远停在 running，之后所有迁移请求都被 409 拒绝。
         token, chat_id = _tg_binding()
-        rows = _media_rows("WHERE storage = 'local'" if direction == "local_to_tg" else "WHERE storage = 'telegram'")
+        rows = _media_rows("local" if direction == "local_to_tg" else "telegram")
         client = TelegramClient(token) if token else None
         for row in rows:
             if job.cancel_requested:
@@ -247,6 +291,8 @@ async def _migrate_one_local_to_tg(client, chat_id: str, row: dict) -> int:
     # 以磁盘上的真实大小为准：数据库里的 size 可能是旧备份 / 手工改过的值，
     # 用它决定「单文件还是分片」会把小文件误切片，也会让迁移后的 Content-Length 对不上。
     size = src.stat().st_size
+    if not 0 <= size <= parts_mod.MAX_PARTS_TOTAL:
+        raise RuntimeError("本地媒体超过 2GB 分片上限，来源文件保留")
     filename = row["filename"] or src.name
     mime = row["mime"] or "application/octet-stream"
     if client is None:
@@ -312,14 +358,36 @@ async def _migrate_one_tg_to_local(client, chat_id: str, row: dict) -> int:
     unique_name = f"{security.today_str()}_{secrets.token_hex(6)}{ext}"
     tmp = LOCAL_MEDIA_DIR / f".migrating-{row['id']}.tmp"
     written = 0
+    part_rows = parts_mod.load_parts(row["id"])
+    expected_parts: list[int] = []
+    if part_rows:
+        if len(part_rows) > parts_mod.MAX_PARTS:
+            raise RuntimeError("Telegram 分片数量超过安全上限（来源侧数据保留）")
+        total_parts_size = 0
+        for seq, part in enumerate(part_rows):
+            try:
+                part_seq = int(part["seq"])
+                part_size = int(part["size"] or 0)
+            except (TypeError, ValueError, OverflowError):
+                raise RuntimeError("Telegram 分片元数据无效（来源侧数据保留）") from None
+            if part_seq != seq or not 1 <= part_size <= parts_mod.PART_SIZE:
+                raise RuntimeError("Telegram 分片顺序或大小无效（来源侧数据保留）")
+            total_parts_size += part_size
+            if total_parts_size > parts_mod.MAX_PARTS_TOTAL:
+                raise RuntimeError("Telegram 媒体超过 2GB 安全上限（来源侧数据保留）")
+            expected_parts.append(part_size)
     try:
         with tmp.open("wb") as out:
-            part_rows = parts_mod.load_parts(row["id"])
             if part_rows:
-                for part in part_rows:
+                for idx, part in enumerate(part_rows):
+                    expected_size = expected_parts[idx]
                     if job.cancel_requested:
                         raise _Cancelled()
                     data = await parts_mod.download_part(client, part["tg_file_id"])
+                    if len(data) != expected_size:
+                        raise RuntimeError("Telegram 分片大小与记录不符（来源侧数据保留）")
+                    if written + len(data) > parts_mod.MAX_PARTS_TOTAL:
+                        raise RuntimeError("Telegram 媒体超过 2GB 安全上限（来源侧数据保留）")
                     out.write(data)
                     written += len(data)
             else:
@@ -337,15 +405,9 @@ async def _migrate_one_tg_to_local(client, chat_id: str, row: dict) -> int:
         # 随后还会删掉 TG 消息，属于不可逆的数据丢失。
         if not part_rows and written <= 0:
             raise RuntimeError("Telegram 返回了空文件，已中止（来源侧数据保留）")
-        # 以分片记录的总大小为准（旧备份里的 media.size 可能已经过时）
-        expected = 0
-        for part in part_rows:
-            try:
-                expected += max(0, int(part["size"] or 0))
-            except (TypeError, ValueError):
-                expected = 0
-                break
-        if part_rows and expected and written != expected:
+        # 以分片记录的总大小为准（旧备份里的 media.size 可能已经过时）。
+        expected = sum(expected_parts)
+        if part_rows and written != expected:
             raise RuntimeError(f"大小不符（写入 {written} 字节，预期 {expected}）")
         final = LOCAL_MEDIA_DIR / unique_name
         os.replace(tmp, final)
@@ -500,6 +562,8 @@ async def _export_entries():
                        for c in base)[:60] or "file"
         tar_name = f"myblog-export/media/{media_tag}-{base}"
         size = _int_or_zero(r["size"])
+        if size > parts_mod.MAX_PARTS_TOTAL:
+            raise RuntimeError("媒体记录超过 2GB 安全上限，导出中止")
         archive_path = ""
         if r["storage"] == "local":
             p = safe_local_media_path(r["local_path"])
@@ -516,7 +580,26 @@ async def _export_entries():
                 pass  # 未绑定 Telegram：不写「有大小但没有内容」的坏 tar 条目
             else:
                 part_rows = parts_mod.load_parts(r["id"])
-                total = sum(_int_or_zero(p["size"]) for p in part_rows) or size
+                if part_rows:
+                    if len(part_rows) > parts_mod.MAX_PARTS:
+                        raise RuntimeError("Telegram 分片数量超过安全上限，导出中止")
+                    part_sizes = []
+                    for expected_seq, part in enumerate(part_rows):
+                        try:
+                            seq = int(part["seq"])
+                            part_size = int(part["size"] or 0)
+                        except (TypeError, ValueError, OverflowError):
+                            raise RuntimeError("Telegram 分片元数据无效，导出中止") from None
+                        if seq != expected_seq or not 1 <= part_size <= parts_mod.PART_SIZE:
+                            raise RuntimeError("Telegram 分片顺序或大小无效，导出中止")
+                        part_sizes.append(part_size)
+                    total = sum(part_sizes)
+                    if total > parts_mod.MAX_PARTS_TOTAL:
+                        raise RuntimeError("Telegram 媒体超过 2GB 安全上限，导出中止")
+                else:
+                    total = size
+                if not 0 < total <= parts_mod.MAX_PARTS_TOTAL:
+                    raise RuntimeError("Telegram 媒体大小无效或超过 2GB 上限，导出中止")
                 archive_path = tar_name
 
                 async def tg_iter(row=r, parts=part_rows, client=client, total=total):

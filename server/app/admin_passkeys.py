@@ -14,15 +14,17 @@ from . import common, db, passkeys, security
 from .shared_limits import SharedWindow
 from .passkeys import PasskeyError
 from .common import COOKIE_NAME, MIN_PASSWORD_LEN
-from .admin_core import _set_session_cookie
+from .admin_core import _audit_login, _set_session_cookie
 
 router = APIRouter()
 
 # 登录页的 passkey begin 是公开接口，每次都会写 challenge；不限制的话，
 # 匿名请求可以把 passkey_challenges 表和 SQLite 写放大当成 DoS 入口。
 _login_begin_hits = SharedWindow()
+_login_finish_hits = SharedWindow()
 _LOGIN_BEGIN_WINDOW = 60.0
 _LOGIN_BEGIN_PER_MINUTE = 30
+_LOGIN_FINISH_PER_MINUTE = 30
 
 
 class RegisterFinishPayload(BaseModel):
@@ -84,14 +86,20 @@ async def login_begin(request: Request):
 
 @router.post("/passkeys/login/finish")
 async def login_finish(payload: LoginFinishPayload, request: Request, response: Response):
+    ip = common.client_ip(request)
+    if _login_finish_hits.hit("passkey-finish:" + ip, window=_LOGIN_BEGIN_WINDOW) > _LOGIN_FINISH_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="操作太频繁，请稍后再试")
+    ua = common.ua_of(request)
     try:
         row = passkeys.authentication_finish(request, payload.credential, "login")
     except PasskeyError as e:
+        _audit_login("", ip, ua, False, "安全密钥登录失败")
         raise HTTPException(status_code=400, detail=str(e))
     days = 30 if payload.remember else 7
     with db.connect() as conn:
-        token, _ = common.make_session(conn, row["user_id"], common.ua_of(request), days=days)
+        token, _ = common.make_session(conn, row["user_id"], ua, days=days)
         conn.commit()
+    _audit_login(row["username"], ip, ua, True, "")
     _set_session_cookie(response, token, request, remember=payload.remember)
     return {"ok": True, **common.user_payload({"username": row["username"], "role": row["role"]})}
 
