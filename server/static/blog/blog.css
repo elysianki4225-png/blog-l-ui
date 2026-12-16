@@ -869,6 +869,8 @@ body.blog-body {
   --paper-line: rgba(112, 81, 42, .18);
   --paper-line-strong: rgba(112, 81, 42, .34);
   --paper-blush: rgba(255, 189, 202, .55);
+  --paper-tape: rgba(231, 198, 132, .44);
+  --paper-rule: rgba(112, 81, 42, .045);
   --paper-sheen: rgba(255, 255, 255, .72);
   --paper-shadow: inset 0 1px 0 var(--paper-sheen), 0 1px 2px rgba(112, 81, 42, .05), 0 18px 34px -30px rgba(112, 81, 42, .45);
   --paper-shadow-lift: inset 0 1px 0 var(--paper-sheen), 0 2px 4px rgba(112, 81, 42, .06), 0 24px 42px -30px rgba(112, 81, 42, .52);
@@ -923,6 +925,8 @@ body.blog-body {
   --paper-line: rgba(243, 184, 166, .18);
   --paper-line-strong: rgba(243, 184, 166, .34);
   --paper-blush: rgba(255, 189, 202, .22);
+  --paper-tape: rgba(201, 165, 109, .20);
+  --paper-rule: rgba(243, 184, 166, .035);
   --paper-sheen: rgba(255, 255, 255, .05);
   --paper-shadow: inset 0 1px 0 var(--paper-sheen), 0 1px 2px rgba(0, 0, 0, .28), 0 18px 34px -30px rgba(0, 0, 0, .75);
   --paper-shadow-lift: inset 0 1px 0 var(--paper-sheen), 0 2px 4px rgba(0, 0, 0, .30), 0 24px 42px -30px rgba(0, 0, 0, .82);
@@ -2223,4 +2227,95 @@ body.blog-body .comment-reply { background: var(--paper-bg-warm); }
   .comment-image { width: 72px; height: 72px; }
   .comment-gallery { padding: 12px; }
   .comment-gallery-thumbs { padding-bottom: 8px; }
+}
+
+/* ============================================================
+   纸笔细节 · 轻页纹、手写旁注与和纸胶带
+   ============================================================ */
+body.blog-body {
+  background-image:
+    radial-gradient(ellipse at 8% 0%, color-mix(in srgb, var(--paper-bg-warm) 42%, transparent), transparent 44%),
+    repeating-linear-gradient(180deg, transparent 0 31px, var(--paper-rule) 31px 32px);
+  background-size: 100% 760px, 100% 32px;
+  background-position: center top, 0 3px;
+  background-repeat: no-repeat, repeat;
+}
+
+body.blog-body .page-title::after {
+  content: "手写 · 慢读";
+  flex: none;
+  margin: 5px 2px 0 auto;
+  padding: 2px 1px 4px;
+  border-bottom: 1px solid var(--paper-line-strong);
+  color: var(--paper-faint);
+  font-family: var(--font-reading);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: .12em;
+  white-space: nowrap;
+  transform: rotate(-2deg);
+}
+
+body.blog-body .post-card::after {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: 24px;
+  z-index: 2;
+  width: 54px;
+  height: 14px;
+  border: 1px solid color-mix(in srgb, var(--paper-tape) 70%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--paper-tape) 88%, white), var(--paper-tape));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--paper-ink) 10%, transparent);
+  opacity: .84;
+  pointer-events: none;
+  transform: rotate(-3deg);
+  transition: transform .35s var(--ease-back), opacity .25s ease;
+}
+body.blog-body .post-card:hover::after {
+  opacity: 1;
+  transform: translateY(-1px) rotate(-6deg);
+}
+
+body.blog-body .reader-meta {
+  border-bottom-style: dashed;
+  border-bottom-color: var(--paper-line-strong);
+}
+body.blog-body .site-footer {
+  position: relative;
+  border-top: 1px dashed var(--paper-line);
+}
+body.blog-body .site-footer::before {
+  content: "";
+  display: block;
+  width: 38px;
+  height: 2px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background: var(--md-primary);
+  opacity: .48;
+  transform: rotate(-2deg);
+}
+
+@media (min-width: 1025px) {
+  body.blog-body .main { position: relative; }
+  body.blog-body .main::before {
+    content: "";
+    position: absolute;
+    left: 14px;
+    top: 18px;
+    bottom: 12px;
+    border-left: 1px dashed var(--paper-line);
+    opacity: .72;
+    pointer-events: none;
+  }
+}
+
+@media (max-width: 640px) {
+  body.blog-body .page-title::after { display: none; }
+  body.blog-body .post-card::after { left: 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.blog-body .post-card::after { transform: none !important; }
 }
