@@ -81,8 +81,8 @@
         <label for="setupPass2">确认密码</label>
         <div class="field-box"><input id="setupPass2" name="password2" type="password" placeholder="再次输入密码" autocomplete="new-password" required minlength="8" maxlength="256"></div>
       </div>
-      <div class="field"><span class="field-error" id="setupError"></span></div>
-      <button type="submit" class="btn btn-filled"><span data-icon="check"></span>完成设置并进入后台</button>
+      <div class="field"><span class="field-error" id="setupError" role="alert" aria-live="polite"></span></div>
+      <button type="submit" id="setupSubmitBtn" class="btn btn-filled"><span data-icon="check"></span>完成设置并进入后台</button>
     </form>
     <p class="auth-extra">设置完成后可在「设置」中绑定 Telegram 机器人用于媒体存储</p>
   </div>
@@ -1980,6 +1980,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261213f"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261218m"></script>
+<script src="/static/admin/admin.js?v=20261218n"></script>
 </body>
 </html>
