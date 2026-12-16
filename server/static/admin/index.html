@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#FEF7FF" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F3F7FC" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0D1727" media="(prefers-color-scheme: dark)">
 <title>我的博客 · 管理后台</title>
 <script>
 /* 首帧前先定主题（避免亮暗闪烁）：light / dark / system */
@@ -15,16 +15,16 @@
     var dark = m === 'dark' || (m === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
     document.documentElement.setAttribute('data-theme-mode', m);
-    // 管理后台固定使用 Material 3 baseline 紫色，不受博客前台配色影响
-    document.documentElement.setAttribute('data-palette', 'purple');
+    // 管理后台固定使用蓝白配色，不受博客前台配色影响
+    document.documentElement.setAttribute('data-palette', 'blue');
   } catch (e) { /* ignore */ }
 })();
 </script>
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261215a">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261215a">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261214k">
-<link rel="stylesheet" href="/static/admin/bento.css?v=20261214b">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261214m">
+<link rel="stylesheet" href="/static/admin/flat.css?v=20261214d">
 </head>
 <body class="admin-body">
 
@@ -107,7 +107,7 @@
 </div>
 
 <!-- ========== 后台主界面 ========== -->
-<div id="viewApp" class="admin-shell bento-admin" hidden>
+<div id="viewApp" class="admin-shell flat-admin" hidden>
 
   <aside class="sidenav" id="sidenav" aria-label="主导航" aria-hidden="false">
     <a class="sidenav-brand" href="#/">
@@ -587,19 +587,19 @@
           <h2><span data-icon="settings" data-icon-class="sm"></span>留言设置 <small id="commentsSettingsHint">保存后立即生效</small></h2>
           <div class="setting-row">
             <div class="lbl"><b>开启留言板</b><span>关闭后博客侧栏和留言接口都会隐藏</span></div>
-            <label class="switch"><input type="checkbox" id="commentsEnabled" checked><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            <label class="switch"><input type="checkbox" id="commentsEnabled" aria-label="开启留言板" checked><span class="switch-track"></span><span class="switch-thumb"></span></label>
           </div>
           <div class="setting-row">
             <div class="lbl"><b>Cloudflare Turnstile 验证</b><span id="commentsTurnstileHint">需要先在「安全与登录」配置全局 Turnstile</span></div>
-            <label class="switch"><input type="checkbox" id="commentsTurnstile"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            <label class="switch"><input type="checkbox" id="commentsTurnstile" aria-label="启用留言 Turnstile 验证"><span class="switch-track"></span><span class="switch-thumb"></span></label>
           </div>
           <div class="setting-row">
             <div class="lbl"><b>海外法规敏感词库</b><span>内置词库（恐怖主义 / 儿童剥削 / 仇恨欺诈等海外法律风险词），命中即拒绝该条留言；访客只会看到一条通用失败提示，看不到具体原因，两套词库可同时开启</span></div>
-            <label class="switch"><input type="checkbox" id="commentsSwOverseas"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            <label class="switch"><input type="checkbox" id="commentsSwOverseas" aria-label="启用海外法规敏感词库"><span class="switch-track"></span><span class="switch-thumb"></span></label>
           </div>
           <div class="setting-row">
             <div class="lbl"><b>中国大陆敏感词库</b><span>内置词库（政治敏感 / 暴恐色情 / 赌博毒品等中国大陆合规词），命中即拒绝该条留言；访客只会看到一条通用失败提示，看不到具体原因，两套词库可同时开启</span></div>
-            <label class="switch"><input type="checkbox" id="commentsSwCn"><span class="switch-track"></span><span class="switch-thumb"></span></label>
+            <label class="switch"><input type="checkbox" id="commentsSwCn" aria-label="启用中国大陆敏感词库"><span class="switch-track"></span><span class="switch-thumb"></span></label>
           </div>
           <div class="comment-rate-fields">
             <div class="field">
