@@ -66,8 +66,8 @@
     <form id="setupForm" novalidate>
       <div class="field" id="setupTokenField" hidden>
         <label for="setupToken">首次初始化授权码</label>
-        <div class="field-box"><input id="setupToken" name="setup_token" type="password" placeholder="输入安装脚本显示的一次性授权码" autocomplete="one-time-code" maxlength="128"></div>
-        <p class="field-hint">授权码由安装脚本生成，用于确认你拥有服务器安装终端的访问权；它只在首次设置管理员时有效。</p>
+        <div class="field-box"><input id="setupToken" name="setup_token" type="password" inputmode="numeric" pattern="[0-9]{8}" placeholder="输入 8 位数字授权码" autocomplete="one-time-code" maxlength="8" autocapitalize="off" spellcheck="false"></div>
+        <p class="field-hint">授权码为安装脚本显示的 8 位数字，仅用于首次设置管理员。</p>
       </div>
       <div class="field">
         <label for="setupUser">管理员用户名</label>
@@ -1980,6 +1980,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261213f"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261218n"></script>
+<script src="/static/admin/admin.js?v=20261218o"></script>
 </body>
 </html>
