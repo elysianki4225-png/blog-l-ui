@@ -3415,10 +3415,19 @@ function renderVisitDetails(id) {
   const profiles = state.fingerprints.length ? state.fingerprints.map(item => {
     const entries = Object.entries(item.fingerprint || {});
     const fp = item.fingerprint || {};
-    const mobile = fp['sec-ch-ua-mobile'] === '?1' ? '移动设备' : fp['sec-ch-ua-mobile'] === '?0' ? '非移动设备' : '';
+    const mobileHint = fp['sec-ch-ua-mobile'];
+    const ua = String(item.ua || '');
+    const isTablet = /iPad|Tablet|Android(?!.*Mobile)/i.test(ua);
+    const deviceType = isTablet ? '平板（UA 推测）'
+      : mobileHint === '?1' || /iPhone|iPod|Android.*Mobile|Windows Phone/i.test(ua) ? '手机/移动设备'
+        : mobileHint === '?0' ? '非移动设备（浏览器提示）'
+          : /Windows NT|Macintosh|X11; Linux/i.test(ua) ? '桌面设备（UA 推测）' : '设备类别未知';
     const platform = String(fp['sec-ch-ua-platform'] || '').replace(/^\"|\"$/g, '');
     const model = String(fp['sec-ch-ua-model'] || '').replace(/^\"|\"$/g, '');
-    const deviceSummary = [mobile, platform, model].filter(Boolean).join(' · ') || '未提供明确设备提示';
+    const viewport = fp['sec-ch-viewport-width'] || fp['viewport-width'];
+    const dpr = fp['sec-ch-dpr'];
+    const displayHint = [viewport && `视口 ${viewport} CSS px`, dpr && `DPR ${dpr}`].filter(Boolean).join(' · ');
+    const deviceSummary = [deviceType, platform, model, displayHint].filter(Boolean).join(' · ');
     const fields = entries.length
       ? entries.map(([key, value]) => `<div><b>${esc(visitFingerprintLabels[key] || key)}</b><span>${esc(value)}</span></div>`).join('')
       : '<p class="visit-detail-empty">浏览器没有发送额外客户端提示</p>';
@@ -3435,7 +3444,7 @@ function renderVisitDetails(id) {
   const panel = detailRow && detailRow.querySelector('.visit-details-panel');
   if (panel) panel.innerHTML = `
     <div class="visit-details-heading"><b>${esc(state.ipDisplay || '')} · IP 详情</b><span>仅显示日志保留期内的数据</span></div>
-    <section class="visit-detail-section"><h4>浏览器 / 设备指纹 <small>${fmtNum(state.fingerprintsTotal)} 种组合</small></h4><div class="visit-profile-list">${profiles}</div>${fpMore}</section>
+    <section class="visit-detail-section"><h4>浏览器与设备提示 <small>${fmtNum(state.fingerprintsTotal)} 种组合 · 仅显示浏览器实际提供的字段</small></h4><div class="visit-profile-list">${profiles}</div>${fpMore}</section>
     <section class="visit-detail-section"><h4>页面停留记录 <small>${fmtNum(state.activitiesTotal)} 段 · 前台时长客户端估算，约 30 秒分段</small></h4><div class="visit-activity-list">${activities}</div>${activityMore}</section>`;
 }
 async function loadVisitDetails(id, moreKind = '') {

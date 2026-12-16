@@ -1210,24 +1210,54 @@ function setActiveNav(id) {
 const mobileNavQuery = window.matchMedia ? window.matchMedia('(max-width: 1024px)') : null;
 function isMobileNav() { return !!(mobileNavQuery && mobileNavQuery.matches); }
 function drawerOpen() { return $('#sidebar').classList.contains('open'); }
-function setDrawer(open) {
+function setDrawer(open, restoreFocus = false) {
   const bar = $('#sidebar');
   const scrim = $('#navScrim');
+  const mobile = isMobileNav();
   bar.classList.toggle('open', !!open);
   scrim.classList.toggle('open', !!open);
   $('#navOpen').setAttribute('aria-expanded', open ? 'true' : 'false');
-  bar.setAttribute('aria-hidden', open || !isMobileNav() ? 'false' : 'true');
+  bar.setAttribute('aria-hidden', open || !mobile ? 'false' : 'true');
+  if (mobile && open) {
+    bar.setAttribute('role', 'dialog');
+    bar.setAttribute('aria-modal', 'true');
+  } else {
+    bar.setAttribute('role', 'complementary');
+    bar.removeAttribute('aria-modal');
+  }
   document.body.classList.toggle('nav-open', !!open);
+  if (mobile && open) $('#navClose')?.focus();
+  else if (restoreFocus && mobile) $('#navOpen').focus();
 }
-$('#navOpen').addEventListener('click', () => setDrawer(!drawerOpen()));
-$('#navScrim').addEventListener('click', () => setDrawer(false));
+$('#navOpen').addEventListener('click', () => {
+  const wasOpen = drawerOpen();
+  setDrawer(!wasOpen, wasOpen);
+});
+$('#navClose').addEventListener('click', () => setDrawer(false, true));
+$('#navScrim').addEventListener('click', () => setDrawer(false, true));
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && drawerOpen()) { setDrawer(false); $('#navOpen').focus(); }
+  if (!drawerOpen() || !isMobileNav()) return;
+  if (e.key === 'Escape') { setDrawer(false, true); return; }
+  if (e.key === 'Tab') {
+    const items = Array.from($('#sidebar').querySelectorAll('a[href], button:not([disabled]), [tabindex="0"]'))
+      .filter((item) => item.getClientRects().length > 0);
+    if (!items.length) return;
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !$('#sidebar').contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !$('#sidebar').contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  }
 });
 if (mobileNavQuery) {
   // 视口切回手机时也要把抽屉关掉：从桌面缩到手机时，若只处理「变成桌面」，
   // aria-hidden 会停留在 false，读屏软件仍能读到屏幕外的导航。
-  const onViewport = () => setDrawer(false);
+  const onViewport = () => {
+    const wasOpen = drawerOpen();
+    setDrawer(false);
+    if (wasOpen) (isMobileNav() ? $('#navOpen') : $('#mainContent')).focus();
+  };
   if (mobileNavQuery.addEventListener) mobileNavQuery.addEventListener('change', onViewport);
   else if (mobileNavQuery.addListener) mobileNavQuery.addListener(onViewport);
 }
@@ -1235,7 +1265,7 @@ if (isMobileNav()) setDrawer(false);
 
 /* ---------- 导航按钮 ---------- */
 $('#navHome').addEventListener('click', () => {
-  setDrawer(false);
+  setDrawer(false, true);
   // 首页按钮统一回到「无筛选 + 第一页」，否则从搜索结果 / 标签 / 文章页回来会保留旧条件
   setTagState('');
   state.q = '';
@@ -1248,7 +1278,7 @@ $('#navHome').addEventListener('click', () => {
   }
 });
 $('#navSearch').addEventListener('click', () => {
-  setDrawer(false);
+  setDrawer(false, true);
   if (location.hash && location.hash !== '#/') location.hash = '#/';
   setTimeout(() => {
     searchInput.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1256,20 +1286,20 @@ $('#navSearch').addEventListener('click', () => {
   }, 60);
 });
 $('#navAbout').addEventListener('click', () => {
-  setDrawer(false);
+  setDrawer(false, true);
   if (location.hash !== '#/about') location.hash = '#/about';
 });
 $('#navComments')?.addEventListener('click', () => {
-  setDrawer(false);
+  setDrawer(false, true);
   openCommentBoard();
 });
 $('#navFriends')?.addEventListener('click', () => {
-  setDrawer(false);
+  setDrawer(false, true);
   if (location.hash !== '#/friends') location.hash = '#/friends';
   else showFriends();
 });
 $('#navAlbum')?.addEventListener('click', () => {
-  setDrawer(false);
+  setDrawer(false, true);
   if (location.hash !== '#/album') location.hash = '#/album';
   else showAlbum();
 });
