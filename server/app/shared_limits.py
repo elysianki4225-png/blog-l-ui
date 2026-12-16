@@ -21,9 +21,18 @@ from . import db
 class SharedWindow:
     """SQLite 中的固定窗口计数器。
 
-    ``hit`` 记录一次并返回当前窗口计数；``count`` 只读；``clear`` 清掉某个
-    base_key 的所有窗口（例如登录成功后清空该 IP 的失败计数）。
+    每个限流场景应传入独立的 ``namespace``，避免不同计数器在相同 IP 与窗口
+    长度下互相污染或被 ``clear`` 误清。``hit`` 记录一次并返回当前窗口计数；
+    ``count`` 只读；``clear`` 只清掉当前命名空间下某个 key 的窗口计数。
     """
+
+    def __init__(self, namespace: str = "") -> None:
+        ns = "".join(ch for ch in str(namespace or "").strip() if ch.isalnum() or ch in "-_.")[:40]
+        self._prefix = f"rl:{ns}:" if ns else ""
+
+    def _base_key(self, key: str) -> str:
+        raw = str(key)
+        return (self._prefix + raw)[:200] if self._prefix else raw[:200]
 
     def _bucket(self, window: float) -> tuple[int, int, float]:
         span = max(1, int(window))
@@ -35,7 +44,7 @@ class SharedWindow:
 
     def hit(self, key: str, window: float = 60.0) -> int:
         span, bucket, expires = self._bucket(window)
-        base_key = str(key)[:200]
+        base_key = self._base_key(key)
         with db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
@@ -56,16 +65,21 @@ class SharedWindow:
 
     def count(self, key: str, window: float = 60.0) -> int:
         span, bucket, _ = self._bucket(window)
+        base_key = self._base_key(key)
         with db.connect() as conn:
             row = conn.execute(
                 "SELECT count FROM rate_limits WHERE base_key = ? AND window_seconds = ? AND bucket = ?",
-                (str(key)[:200], span, bucket),
+                (base_key, span, bucket),
             ).fetchone()
         return int(row["count"]) if row else 0
 
     def clear(self, key: str) -> None:
+        base_key = self._base_key(key)
         with db.connect() as conn:
-            conn.execute("DELETE FROM rate_limits WHERE base_key = ?", (str(key)[:200],))
+            conn.execute(
+                "DELETE FROM rate_limits WHERE base_key = ? AND window_seconds > 0",
+                (base_key,),
+            )
             conn.commit()
 
 

@@ -20,7 +20,6 @@ import re
 import shutil
 import signal
 import subprocess
-import threading
 import time
 import zipfile
 from pathlib import Path
@@ -168,7 +167,7 @@ def version() -> str:
     if not installed():
         return ""
     try:
-        out = subprocess.run([str(BIN), "-version"], capture_output=True, timeout=6, text=True)
+        out = subprocess.run([str(BIN), "-version"], capture_output=True, timeout=6, text=True, check=False)
         first = (out.stdout or out.stderr or "").strip().splitlines()
         m = re.search(r"Xray\s+([0-9][\w.\-]*)", first[0] if first else "")
         return m.group(1) if m else (first[0][:40] if first else "")
@@ -868,7 +867,7 @@ def _validate_config(path: Path) -> None:
         return
     try:
         proc = subprocess.run([str(BIN), "run", "-test", "-c", str(path)],
-                              capture_output=True, text=True, timeout=15)
+                              capture_output=True, text=True, timeout=15, check=False)
     except Exception:
         return
     out = ((proc.stdout or "") + (proc.stderr or "")).strip()

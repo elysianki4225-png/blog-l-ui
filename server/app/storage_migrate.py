@@ -547,7 +547,7 @@ async def _export_entries():
     manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
     yield ("myblog-export/manifest.json", len(manifest_bytes), time.time(), _chunk_bytes(manifest_bytes))
 
-    token, chat_id = _tg_binding()
+    token, _chat_id = _tg_binding()
     client = TelegramClient(token) if token else None
     index_entries = []
     for r in media_rows:

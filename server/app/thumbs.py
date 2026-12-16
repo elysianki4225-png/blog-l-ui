@@ -69,22 +69,22 @@ def _encode(src: Path, dst: Path) -> bool:
         with Image.open(src) as im:
             if im.width * im.height > MAX_SOURCE_PIXELS:
                 return False
-            im = ImageOps.exif_transpose(im)
-            im.thumbnail((THUMB_MAX_SIDE, THUMB_MAX_SIDE), Image.Resampling.LANCZOS)
+            work = ImageOps.exif_transpose(im)
+            work.thumbnail((THUMB_MAX_SIDE, THUMB_MAX_SIDE), Image.Resampling.LANCZOS)
             # 透明 PNG 转 JPEG 时铺一层接近纸张的底色，避免透明区域变黑。
-            if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
-                rgba = im.convert("RGBA")
+            if work.mode in ("RGBA", "LA") or (work.mode == "P" and "transparency" in work.info):
+                rgba = work.convert("RGBA")
                 bg = Image.new("RGB", rgba.size, (250, 249, 246))
                 bg.paste(rgba, mask=rgba.getchannel("A"))
-                im = bg
+                out_im = bg
             else:
-                im = im.convert("RGB")
+                out_im = work.convert("RGB")
             ensure_dir()
             tmp_name = ""
             try:
                 fd, tmp_name = tempfile.mkstemp(prefix="thumb-", suffix=".jpg", dir=str(THUMB_DIR))
                 os.close(fd)
-                im.save(tmp_name, "JPEG", quality=82, optimize=True, progressive=True)
+                out_im.save(tmp_name, "JPEG", quality=82, optimize=True, progressive=True)
                 os.replace(tmp_name, dst)
                 return True
             finally:

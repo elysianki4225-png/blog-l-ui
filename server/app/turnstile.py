@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import html as html_lib
 import json
+import re
 import time
 from pathlib import Path
 
@@ -58,18 +59,20 @@ def keys_configured() -> bool:
     return bool((s["turnstile_site_key"] or "").strip() and (s["turnstile_secret"] or "").strip())
 
 
-_cfg_cache = {"ts": 0.0, "cfg": None}
+_cfg_cache = {"ts": 0.0, "ver": -1, "cfg": None}
 
 
 def invalidate_cache() -> None:
     _cfg_cache["ts"] = 0.0
+    _cfg_cache["ver"] = -1
     _cfg_cache["cfg"] = None
 
 
 def config() -> dict:
-    """给前端用的公开配置（绝不包含 Secret Key）。5 秒缓存，避免每个请求都查库。"""
+    """给前端用的公开配置（绝不包含 Secret Key）。5 秒缓存 + 设置版本号联动。"""
     now = time.time()
-    if _cfg_cache["cfg"] is not None and now - _cfg_cache["ts"] < 5:
+    ver = common.settings_cache_version()
+    if _cfg_cache["cfg"] is not None and _cfg_cache["ver"] == ver and now - _cfg_cache["ts"] < 5:
         return _cfg_cache["cfg"]
     s = _settings()
     site_key = (s["turnstile_site_key"] or "").strip()
@@ -89,6 +92,7 @@ def config() -> dict:
         "pass_minutes": _int(s["turnstile_pass_minutes"], DEFAULT_PASS_MINUTES, 5, 1440),
     }
     _cfg_cache["cfg"] = cfg
+    _cfg_cache["ver"] = ver
     _cfg_cache["ts"] = now
     return cfg
 
@@ -168,9 +172,10 @@ async def verify_token(token: str, ip: str = "") -> tuple[bool, str]:
 
 
 # ---------- 接口高频挑战 ----------
-# 用 SQLite 固定窗口，多 worker 时共享同一份计数。
-_api_hits = SharedWindow()
-_verify_hits = SharedWindow()
+# 用 SQLite 固定窗口，多 worker 时共享同一份计数；各自独立命名空间，避免
+# 触发接口高频挑战（>40）后把 /api/turnstile/verify（>20）一并锁死。
+_api_hits = SharedWindow("ts-api")
+_verify_hits = SharedWindow("ts-verify")
 _VERIFY_WINDOW = 60.0
 _VERIFY_PER_MINUTE = 20
 
@@ -185,19 +190,24 @@ def api_rate_exceeded(ip: str, limit: int, window: float = 60.0) -> bool:
         return False
 
 
+_GATE_TOKEN_RE = re.compile(r"__(?:SITE_NAME|SITE_KEY|NEXT_URL)__")
+
+
 def render_gate(site_key: str, site_name: str, next_url: str) -> str:
     """渲染「正在进行安全验证」整页（和 Cloudflare 那样的拦截页体验）。"""
     template = GATE_FILE.read_text(encoding="utf-8")
     # JSON is embedded in a raw-text <script>; escape '<' before HTML parsing so
     # mixed-case </script> sequences in the request path/query cannot terminate it.
+    # Single-pass replacement ensures a site_name containing "__SITE_KEY__" or
+    # "__NEXT_URL__" is never substituted a second time.
     safe_next = json.dumps(next_url, ensure_ascii=False).replace("<", "\\u003c")
     safe_key = json.dumps(site_key or "", ensure_ascii=False).replace("<", "\\u003c")
-    return (
-        template
-        .replace("__SITE_NAME__", html_lib.escape(site_name or "我的博客"))
-        .replace("__SITE_KEY__", safe_key)
-        .replace("__NEXT_URL__", safe_next)
-    )
+    replacements = {
+        "__SITE_NAME__": html_lib.escape(site_name or "我的博客"),
+        "__SITE_KEY__": safe_key,
+        "__NEXT_URL__": safe_next,
+    }
+    return _GATE_TOKEN_RE.sub(lambda m: replacements[m.group(0)], template)
 
 
 def gate_body(site_key: str = "") -> dict:
@@ -228,21 +238,7 @@ async def public_config(request: Request):
 
 
 def _cookie_secure(request: Request) -> bool:
-    """按浏览器实际访问的协议决定 Secure 属性。
-
-    和后台登录 Cookie 一样：配置里是 https、但这次实际走 HTTP（证书签发失败、
-    反代异常、临时用 IP 访问）时，如果仍写 Secure，浏览器会丢掉这张通行证，
-    验证通过后又被拦回验证页，形成死循环。
-    """
-    origin = (request.headers.get("origin") or request.headers.get("referer") or "").lower()
-    if origin.startswith("http"):
-        return origin.startswith("https://")
-    proto = (request.headers.get("x-forwarded-proto") or "").lower()
-    if proto:
-        return proto == "https"
-    if request.url.scheme:
-        return request.url.scheme == "https"
-    return common.session_cookie_secure()
+    return common.cookie_secure(request)
 
 
 @router.post("/api/turnstile/verify")

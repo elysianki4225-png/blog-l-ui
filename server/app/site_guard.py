@@ -45,18 +45,20 @@ ARCHIVE_NETS = tuple(ipaddress.ip_network(cidr) for cidr in (
     "208.70.24.0/21",
 ))
 
-_cache = {"ts": 0.0, "cfg": None}
+_cache = {"ts": 0.0, "ver": -1, "cfg": None}
 
 
 def invalidate_cache() -> None:
     _cache["ts"] = 0.0
+    _cache["ver"] = -1
     _cache["cfg"] = None
 
 
 def snapshot() -> dict:
-    """5 秒缓存，避免每个请求都查一次设置；后台保存后会立即失效。"""
+    """5 秒缓存 + 设置版本号联动，后台保存/导入/恢复后会立即失效。"""
     now = time.time()
-    if _cache["cfg"] is not None and now - _cache["ts"] < 5:
+    ver = common.settings_cache_version()
+    if _cache["cfg"] is not None and _cache["ver"] == ver and now - _cache["ts"] < 5:
         return _cache["cfg"]
     s = common.get_settings_dict((
         "antiscrape_enabled", "maintenance_enabled", "maintenance_message",
@@ -68,13 +70,15 @@ def snapshot() -> dict:
         "message": message,
     }
     _cache["cfg"] = cfg
+    _cache["ver"] = ver
     _cache["ts"] = now
     return cfg
 
 
 def log_retention_hours() -> int:
     try:
-        value = int(common.get_setting("log_retention_hours", str(DEFAULT_LOG_RETENTION_HOURS)) or 0)
+        raw = common.get_setting("log_retention_hours", str(DEFAULT_LOG_RETENTION_HOURS))
+        value = int(raw.strip() if isinstance(raw, str) else raw) if str(raw or "").strip() else DEFAULT_LOG_RETENTION_HOURS
     except (TypeError, ValueError):
         value = DEFAULT_LOG_RETENTION_HOURS
     return min(MAX_LOG_RETENTION_HOURS, max(1, value))

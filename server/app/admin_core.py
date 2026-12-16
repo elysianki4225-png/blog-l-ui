@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -33,12 +34,12 @@ def _safe_int(value, default: int = 0) -> int:
 # ---------- 登录限流（SQLite 固定窗口，跨进程共享） ----------
 # 不再放进程内：多 worker 时每个进程各算一份，登录阈值会被成倍放大。
 # 固定窗口在边界处可能瞬时放宽到 2 倍，作为防撞库闸门可以接受。
-_login_attempts = SharedWindow()
+_login_attempts = SharedWindow("admin-login")
 LOGIN_ATTEMPT_WINDOW = 300.0
 LOGIN_ATTEMPT_LIMIT = 12
 # Eight-digit bootstrap codes are convenient to type but need a strict online
 # guessing limit. Track setup attempts separately so login failures don't consume it.
-_setup_attempts = SharedWindow()
+_setup_attempts = SharedWindow("admin-setup")
 SETUP_ATTEMPT_WINDOW = 300.0
 SETUP_ATTEMPT_LIMIT = 12
 
@@ -205,6 +206,7 @@ async def setup(payload: SetupPayload, request: Request, response: Response):
             (security.iso_now(),),
         )
         conn.commit()
+    common.invalidate_settings_cache()
     _set_session_cookie(response, token, request)
     return {"ok": True, **common.user_payload({"username": username, "role": "admin"})}
 
@@ -266,22 +268,7 @@ async def login(payload: LoginPayload, request: Request, response: Response):
 
 
 def _cookie_secure(request: Request) -> bool:
-    """按浏览器实际看到的连接决定 Secure 属性。
-
-    修复历史 bug：配置里 https=True 但站点实际通过 HTTP 访问（例如 nip.io 证书签发失败、
-    或反代层异常）时，浏览器会拒收 Secure cookie → 登录后每个 API 都 401 →
-    被弹回登录页，表现为“退出一次后怎么也登不进去”。
-    优先信任 Origin/Referer（浏览器永远能如实报告地址栏协议），其次 forwarded 头，
-    最后回退到 request.url.scheme / 配置。"""
-    origin = (request.headers.get("origin") or request.headers.get("referer") or "").lower()
-    if origin.startswith("http"):
-        return origin.startswith("https://")
-    proto = (request.headers.get("x-forwarded-proto") or "").lower()
-    if proto:
-        return proto == "https"
-    if request.url.scheme:
-        return request.url.scheme == "https"
-    return common.session_cookie_secure()
+    return common.cookie_secure(request)
 
 
 def _set_session_cookie(response: Response, token: str, request: Request,
@@ -506,10 +493,7 @@ def _mark_missing_ad_images(items: list) -> None:
     ids = []
     for item in items:
         if isinstance(item, dict) and item.get("kind") == "image":
-            try:
-                mid = int(item.get("media_id") or 0)
-            except (TypeError, ValueError):
-                mid = 0
+            mid = common.safe_row_id(item.get("media_id"))
             if mid:
                 ids.append(mid)
     if not ids:
@@ -526,10 +510,7 @@ def _mark_missing_ad_images(items: list) -> None:
     for item in items:
         if not isinstance(item, dict) or item.get("kind") != "image":
             continue
-        try:
-            mid = int(item.get("media_id") or 0)
-        except (TypeError, ValueError):
-            mid = 0
+        mid = common.safe_row_id(item.get("media_id"))
         if mid and mid not in good:
             item["missing"] = True
 
@@ -972,15 +953,18 @@ def build_backup_payload() -> bytes:
         "cors_enabled", "cors_mode", "cors_origins",
     ]
     settings = common.get_settings_dict(safe_settings)
-    # comments_enabled 的默认值是「开」，而备份里的空字符串在恢复时会被
-    # _sanitize_setting 收敛成 0。把未设置过的值写成显式默认，避免一份
-    # 默认配置的整站备份恢复后把留言板关掉。
-    if not str(settings.get("comments_enabled") or "").strip():
-        settings["comments_enabled"] = "1"
-    # ip_mask_enabled 默认是「开」；空字符串在恢复时会被开关清洗成 0。
-    # 备份一份默认配置再恢复时，不能把「默认脱敏」悄悄变成「显示完整 IP」。
-    if not str(settings.get("ip_mask_enabled") or "").strip():
-        settings["ip_mask_enabled"] = "1"
+    # 以下设置的默认值并非 0/空；而备份里的空字符串在恢复时会被 _sanitize_setting
+    # 收敛成 0。把未设置过的值写成显式默认，避免默认配置备份恢复后静默关闭留言、
+    # IP 脱敏、扫描器拦截、防扒站或代理缓存。
+    for default_key, default_val in (
+        ("comments_enabled", "1"),
+        ("ip_mask_enabled", "1"),
+        ("risk_scan_block", "1"),
+        ("antiscrape_enabled", "1"),
+        ("proxy_cache_mb", "64"),
+    ):
+        if not str(settings.get(default_key) or "").strip():
+            settings[default_key] = default_val
     with db.connect() as conn:
         posts = [dict(r) for r in conn.execute(
             "SELECT id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
@@ -1047,7 +1031,6 @@ def build_backup_payload() -> bytes:
 def _snapshot_db_file() -> str:
     """导入前先把当前数据库完整备份一份（回滚用），返回文件名。"""
     import sqlite3 as _sqlite3
-    from datetime import datetime as _dt
     from .config import DATA_DIR
 
     backup_dir = DATA_DIR / "backups"
@@ -1056,7 +1039,7 @@ def _snapshot_db_file() -> str:
         backup_dir.chmod(0o700)
     except OSError:
         pass
-    name = f"pre-import-{_dt.utcnow().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}.db"
+    name = f"pre-import-{security.utcnow().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}.db"
     target = backup_dir / name
     # Create the sensitive snapshot with restrictive permissions from the first byte,
     # and O_EXCL prevents concurrent imports from sharing the same timestamped file.
@@ -1417,7 +1400,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
         if key in TURNSTILE_IMPORT_KEYS and key in SETTINGS_EXPORT_KEYS:
             try:
                 incoming_ts[key] = _sanitize_setting(key, value)
-            except (ValueError, HTTPException):
+            except (ValueError, OverflowError, HTTPException):
                 continue
     _validate_turnstile_import(incoming_ts)
     counters = array_value("counters")
@@ -1451,6 +1434,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
             # 备份里不包含访问明細 / 地理聚合；不全清掉会出现「统计已恢复、
             # 访客明细还是旧站」的错乱。visit_geo 只是 IP→国家的缓存，也一起清。
             conn.execute("DELETE FROM visit_log")
+            conn.execute("DELETE FROM visit_activity")
             conn.execute("DELETE FROM visit_geo")
             conn.execute("DELETE FROM geo_daily")
             for p in posts:
@@ -1458,7 +1442,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                 pinned_at = val(p, "pinned_at") if post_status == "published" else None
                 if pinned_at is not None:
                     pinned_at = str(pinned_at).strip()[:40] or None
-                conn.execute(
+                cur = conn.execute(
                     "INSERT INTO posts(id, title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, "
                     "view_count, created_at, updated_at, published_at, pinned_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1474,6 +1458,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                         val(p, "published_at"), pinned_at,
                     ),
                 )
+                post_id = cur.lastrowid if val(p, "id") is None else val(p, "id")
                 raw_tags = p.get("tags") if isinstance(p.get("tags"), list) else []
                 clean, seen = [], set()
                 for t in raw_tags[:8]:
@@ -1482,12 +1467,12 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                         continue
                     seen.add(tag.casefold())
                     clean.append(tag)
-                if clean:
+                if clean and post_id is not None:
                     conn.executemany(
                         "INSERT OR IGNORE INTO post_tags(post_id, tag) VALUES (?, ?)",
-                        [(val(p, "id"), t) for t in clean],
+                        [(post_id, t) for t in clean],
                     )
-            restored_media_ids: set[int] = set()
+            restored_comment_media_ids: set[int] = set()
             for m in media:
                 try:
                     media_id = int(val(m, "id"))
@@ -1548,8 +1533,8 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                 )
                 if media_id is None:
                     media_id = cur.lastrowid
-                if media_id:
-                    restored_media_ids.add(int(media_id))
+                if media_id and purpose == "comment":
+                    restored_comment_media_ids.add(int(media_id))
                 for part in clean_parts:
                     conn.execute(
                         "INSERT INTO media_parts(media_id, seq, tg_file_id, "
@@ -1582,7 +1567,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                 image_ids: list[int] = []
                 for raw_id in parsed_images[:7]:
                     mid = common.safe_row_id(raw_id)
-                    if mid and mid in restored_media_ids and mid not in image_ids:
+                    if mid and mid in restored_comment_media_ids and mid not in image_ids:
                         image_ids.append(mid)
                 reply = str(val(c, "reply", ""))[:1000]
                 # JSON 备份里 visible 可能是字符串 "0"/"false"；直接用
@@ -1646,7 +1631,7 @@ def restore_from_bundle(raw: bytes, allow_post_js: bool = False) -> dict:
                 # proxy_cache_mb="abc" 之类会让「设置」页 500。
                 try:
                     cleaned = _sanitize_setting(key, value)
-                except (ValueError, HTTPException):
+                except (ValueError, OverflowError, HTTPException):
                     continue
                 conn.execute(
                     "INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) "
@@ -1770,8 +1755,12 @@ def _sanitize_setting(key: str, value) -> str:
     """把导入值收敛成安全的字符串；不合法时抛 ValueError（调用方跳过该键）。"""
     if isinstance(value, bool):
         raw = "1" if value else "0"
-    elif isinstance(value, (int, float)):
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("数值无效")
         raw = str(int(value))
+    elif isinstance(value, int):
+        raw = str(value)
     elif isinstance(value, str):
         raw = value.strip()
     else:
@@ -1814,7 +1803,7 @@ def _sanitize_setting(key: str, value) -> str:
         return raw[:300] or site_guard.DEFAULT_MAINTENANCE_TEXT
     raw = raw[:4000]
     if key in _SETTINGS_SWITCHES:
-        return "1" if raw in ("1", "true", "yes", "on") or value is True else "0"
+        return "1" if raw.lower() in ("1", "true", "yes", "on") or value is True else "0"
     if key == "cors_mode":
         if raw not in ("whitelist", "blacklist"):
             raise ValueError("cors_mode 只能是 whitelist / blacklist")
@@ -1909,7 +1898,7 @@ def restore_settings_bundle(raw: bytes) -> dict:
             continue
         try:
             cleaned = _sanitize_setting(key, value)
-        except (ValueError, HTTPException):
+        except (ValueError, OverflowError, HTTPException):
             skipped.append(key)
             continue
         updates[key] = cleaned

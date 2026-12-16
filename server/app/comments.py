@@ -19,6 +19,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.formparsers import MultiPartException
 
 from . import common, db, media_store, security, sensitive_words, turnstile
 from .config import DATA_DIR
@@ -47,9 +48,9 @@ COMMENT_SETTING_KEYS = [
     "comments_sw_overseas", "comments_sw_cn",
 ]
 
-# 留言次数限流改为 SQLite 固定窗口：多 worker 时不会各算一份。
-_comment_hits = SharedWindow()
-_comment_turnstile_hits = SharedWindow()
+# 留言次数限流改为 SQLite 固定窗口：多 worker 时不会各算一份，且独立命名空间。
+_comment_hits = SharedWindow("comment")
+_comment_turnstile_hits = SharedWindow("comment-ts")
 _COMMENT_TURNSTILE_WINDOW = 60.0
 _COMMENT_TURNSTILE_PER_MINUTE = 20
 
@@ -302,7 +303,19 @@ def _estimated_upload_bytes(files: list[UploadFile]) -> int:
 
 
 async def _delete_media_later(ids: list[int]) -> None:
-    for mid in sorted(set(ids)):
+    unique = [mid for mid in (common.safe_row_id(v) for v in ids) if mid]
+    if not unique:
+        return
+    # 仅允许删除 purpose='comment' 的附件，防止异常/篡改备份将留言指向媒体库或封面后误删。
+    placeholders = ",".join("?" * len(unique))
+    with db.connect() as conn:
+        allowed = [
+            int(r["id"]) for r in conn.execute(
+                f"SELECT id FROM media WHERE purpose = 'comment' AND id IN ({placeholders})",
+                tuple(unique),
+            ).fetchall()
+        ]
+    for mid in sorted(set(allowed)):
         try:
             await media_store.delete_media(mid)
         except Exception:
@@ -325,8 +338,8 @@ async def create_comment(request: Request):
                 text_field("name"), text_field("email"), text_field("content"),
                 text_field("turnstile_token"), images,
             )
-    except HTTPException:
-        raise
+    except MultiPartException as exc:
+        raise HTTPException(status_code=400, detail=f"留言表单超出限制或格式无效（最多 {MAX_IMAGES} 张图片）") from exc
 
 
 async def _create_comment_impl(request: Request, name: str, email: str, content: str,
@@ -493,7 +506,7 @@ async def admin_list_comments(
         total = int(conn.execute(f"SELECT COUNT(*) FROM comments{clause}", tuple(params)).fetchone()[0])
         rows = conn.execute(
             f"SELECT * FROM comments{clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-            tuple(params + [per_page, offset]),
+            (*params, per_page, offset),
         ).fetchall()
         all_ids: list[int] = []
         for row in rows:

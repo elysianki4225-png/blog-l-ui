@@ -10,8 +10,8 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import secrets
-import shutil
 import tempfile
 from pathlib import Path
 
@@ -85,7 +85,7 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
     try:
         if size == 0:
             raise HTTPException(status_code=400, detail="这个文件是空的，换一个再试")
-        filename = (file.filename or "file").replace("/", "_").replace("\\", "_")[:120] or "file"
+        filename = (file.filename or "file").replace("\x00", "").replace("/", "_").replace("\\", "_")[:120] or "file"
         mime = (file.content_type or "").strip()
         if not mime or mime == "application/octet-stream":
             mime = mimetypes.guess_type(filename)[0] or mime or "application/octet-stream"
@@ -116,7 +116,7 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
         use_tg = pref in ("telegram", "auto") and tg_ready
 
         if use_tg and size <= MAX_BOT_DOWNLOAD:
-            content = Path(tmp_path).read_bytes()
+            content = await asyncio.to_thread(Path(tmp_path).read_bytes)
             try:
                 remote_client = TelegramClient(s["tg_bot_token"])
                 tg_file_id, tg_unique, storage, tg_message_id, tg_size = await upload_to_storage(
@@ -145,13 +145,14 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
                 ) from e
 
         if storage == "local":
-            ext = Path(filename).suffix[:10]
+            ext = re.sub(r"[^A-Za-z0-9.]", "", Path(filename).suffix[:10])
+            if ext == ".":
+                ext = ""
             name = f"{security.today_str()}_{secrets.token_hex(6)}{ext}"
             path = LOCAL_MEDIA_DIR / name
-            # Track the destination before copying: copyfile may create a partial
-            # file and then fail (for example ENOSPC), which must not be orphaned.
+            # tmp_path 已位于 LOCAL_MEDIA_DIR：直接原子 rename，避免 2GB 文件再拷贝一遍占双倍磁盘。
             local_file = path
-            shutil.copyfile(tmp_path, path)
+            os.replace(tmp_path, path)
             local_path = str(path)
         else:
             local_path = None
@@ -205,7 +206,8 @@ async def store_upload(file: UploadFile, kind: str = "library", image_only: bool
         if (mime or "").lower().startswith("image/"):
             try:
                 stamp = f"{size or 0}:{created_at}:{mime or ''}"
-                await asyncio.to_thread(thumbs.save_for_media, Path(tmp_path), media_id, stamp)
+                thumb_src = local_file if (storage == "local" and local_file is not None) else Path(tmp_path)
+                await asyncio.to_thread(thumbs.save_for_media, thumb_src, media_id, stamp)
             except Exception:
                 pass
         via = "parts" if sent_parts else ("local" if storage == "local" else "bot_api")
@@ -291,11 +293,8 @@ def _comment_images(raw) -> list[int]:
         return []
     out = []
     for value in values:
-        try:
-            mid = int(value)
-        except (TypeError, ValueError):
-            continue
-        if mid > 0 and mid not in out:
+        mid = common.safe_row_id(value)
+        if mid and mid not in out:
             out.append(mid)
     return out
 
@@ -341,7 +340,9 @@ async def cleanup_orphan_comment_media(hours: int = 1) -> int:
 
 async def delete_media(media_id: int) -> Optional[dict]:
     """删除媒体索引、磁盘文件、缓存、缩略图，并尽力删除 Telegram 消息。"""
-    media_id = int(media_id)
+    media_id = common.safe_row_id(media_id)
+    if not media_id:
+        return None
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
         if row is None:

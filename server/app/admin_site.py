@@ -448,7 +448,7 @@ async def test_site(payload: SitePayload, request: Request, only: Optional[str] 
 
     # DNS 并行查，避免一个慢把总时间拖到 30 秒以上
     dns_results = await asyncio.gather(*[_check_dns(domain.host) for _key, _label, domain in domains])
-    for (_key, label, _domain), res in zip(domains, dns_results):  # noqa: B905
+    for (_key, label, _domain), res in zip(domains, dns_results):  # Py3.9 无 zip(strict=)
         res["name"] = f"{label} DNS"
         checks.append(res)
 
@@ -480,14 +480,14 @@ async def test_site(payload: SitePayload, request: Request, only: Optional[str] 
     caddy_results = await asyncio.gather(*[
         _check_through_caddy(domain.host, domain) for _key, _label, domain in domains
     ])
-    for (_key, label, _domain), res in zip(domains, caddy_results):  # noqa: B905
+    for (_key, label, _domain), res in zip(domains, caddy_results):  # Py3.9 无 zip(strict=)
         res["name"] = f"{label} Caddy 路由"
         checks.append(res)
 
     public_results = await asyncio.gather(*[
         _check_public(domain.host, domain) for _key, _label, domain in domains
     ])
-    for (_key, label, domain), res in zip(domains, public_results):  # noqa: B905
+    for (_key, label, domain), res in zip(domains, public_results):  # Py3.9 无 zip(strict=)
         via_cf = res.pop("_via_cf", None)
         dns_cf = res.pop("_dns_cf", None)
         proxied = res.pop("_proxied", False)

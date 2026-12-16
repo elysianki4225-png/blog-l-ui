@@ -29,7 +29,7 @@ _flight_guard = asyncio.Lock()
 # 以前每次 GET 都 UPDATE posts，爬虫 / 反复刷新会把 SQLite 写放大；
 # 这里用进程内有界 TTL 集合兜底（多 worker 时每个进程各算一次，仍比每请求写库好）。
 _VIEWED = ExpiringSet(ttl=6 * 3600, max_keys=20000)
-_visit_activity_hits = SharedWindow()
+_visit_activity_hits = SharedWindow("visit-activity")
 
 
 @router.post("/api/visit/activity", status_code=204)
@@ -51,7 +51,9 @@ async def record_visit_activity(request: Request):
         raise HTTPException(status_code=403, detail="访问来源无效")
     if origin:
         host = request.headers.get("host", "")
-        targets = [f"{request.scope.get('scheme') or 'http'}://{host}", *cors.site_origins()]
+        peer = request.client.host if request.client else ""
+        scheme = common.trusted_request_scheme(peer, request.headers, fallback=request.scope.get("scheme") or "http")
+        targets = [f"{scheme}://{host}", *cors.site_origins()]
         same_site = any(cors.same_origin(origin, target) for target in targets)
         cors_cfg = cors.snapshot()
         explicitly_allowed = (cors_cfg.get("enabled") and cors_cfg.get("mode") == "whitelist"
@@ -78,7 +80,9 @@ async def record_visit_activity(request: Request):
         raise HTTPException(status_code=400, detail="页面路径无效")
 
     ip = common.client_ip(request)
-    if _visit_activity_hits.hit("visit-activity:" + ip, window=60) > 120:
+    if security.is_self_ip(ip):
+        return Response(status_code=204)
+    if _visit_activity_hits.hit(ip, window=60) > 120:
         raise HTTPException(status_code=429, detail="访问记录提交过于频繁")
     headers = {k.lower(): v for k, v in request.headers.items()}
     now = security.iso_now()
@@ -280,7 +284,13 @@ async def media_proxy(media_id: int, request: Request, thumb: int = 0):
         else:
             linked = None
     comment_media = row is not None and row["purpose"] == "comment"
-    if row is None or (comment_media and linked is None):
+    if comment_media and linked is None:
+        # 隐藏留言的图片不对公众开放；允许具备 content 权限的已登录管理员在审核时预览（仍带 private, no-store）。
+        try:
+            common.require_cap(request, "content")
+        except HTTPException:
+            raise HTTPException(status_code=404, detail="媒体不存在") from None
+    if row is None:
         raise HTTPException(status_code=404, detail="媒体不存在")
     # Comment visibility is mutable, so neither browser nor shared caches may retain
     # an image after moderation hides its source comment.
@@ -490,8 +500,8 @@ def _safe_frame_css(raw: str) -> str:
 def normalize_social_links(raw: str) -> str:
     """把「名称|https://…」多行文本清洗成固定格式，非法行直接丢弃。"""
     lines = []
-    for line in str(raw or "").splitlines()[:30]:
-        line = line.strip()
+    for raw_line in str(raw or "").splitlines()[:30]:
+        line = raw_line.strip()
         if not line:
             continue
         label, sep, url = line.partition("|")
@@ -671,10 +681,10 @@ def get_ads(s: Optional[dict] = None, conn=None) -> dict:
     }
 
 
-HOME_SETTING_KEYS = list(dict.fromkeys(
-    ["site_title", "favicon_url", "announcement_enabled", "announcement_text", "icp_enabled", "icp_number"]
-    + AUTHOR_SETTING_KEYS + ADS_SETTING_KEYS
-))
+HOME_SETTING_KEYS = list(dict.fromkeys([
+    "site_title", "favicon_url", "announcement_enabled", "announcement_text", "icp_enabled", "icp_number",
+    *AUTHOR_SETTING_KEYS, *ADS_SETTING_KEYS,
+]))
 
 
 def get_home_boot_data() -> dict:

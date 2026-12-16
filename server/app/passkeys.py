@@ -191,7 +191,11 @@ def registration_finish(request: Request, user: dict, credential: dict, label: s
             raise PasskeyError(f"安全密钥验证失败：{e}") from e
         credential_id_b64 = bytes_to_base64url(verified.credential_id)
         label = (label or "").strip()[:60] or "我的密钥"
-        transports = credential.get("response", {}).get("transports") or []
+        raw_transports = credential.get("response", {}).get("transports")
+        transports = (
+            [str(t)[:32] for t in raw_transports[:8] if isinstance(t, str) and t.strip()]
+            if isinstance(raw_transports, list) else []
+        )
         exists = conn.execute(
             "SELECT id FROM passkey_credentials WHERE credential_id = ?", (credential_id_b64,)
         ).fetchone()
@@ -240,9 +244,9 @@ def authentication_finish(request: Request, credential: dict, purpose: str,
                           user_id: Optional[int] = None) -> sqlite3.Row:
     rp_id, origin = request_context(request)
     challenge = client_challenge(credential)
-    cred_id_b64 = credential.get("id") or ""
-    if not cred_id_b64:
-        raise PasskeyError("缺少凭据 id")
+    cred_id_b64 = credential.get("id")
+    if not isinstance(cred_id_b64, str) or not cred_id_b64 or len(cred_id_b64) > 2048:
+        raise PasskeyError("缺少或无效的凭据 id")
     with db.connect() as conn:
         _consume_challenge(conn, challenge, purpose, user_id if purpose != "login" else None)
         row = conn.execute(

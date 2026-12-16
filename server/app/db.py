@@ -28,9 +28,19 @@ class _PooledConnection(sqlite3.Connection):
     def __exit__(self, exc_type, exc, tb):
         try:
             if exc_type is None:
-                self.commit()
+                try:
+                    self.commit()
+                except BaseException:
+                    try:
+                        self.rollback()
+                    except BaseException:
+                        self.close()
+                    raise
             else:
-                self.rollback()
+                try:
+                    self.rollback()
+                except BaseException:
+                    self.close()
         finally:
             if getattr(self, "_pooled", True):
                 _local.active_contexts = max(0, getattr(_local, "active_contexts", 1) - 1)
@@ -699,7 +709,7 @@ def fts_search(conn, query: str, only_published: bool, status: Optional[str],
     if q:
         # 空格分隔的多个关键词按 AND 处理：搜索「中文 内容」应该同时命中
         # 两个词，而不是把整串当成一个必须连续出现的短语。
-        terms = q.split()
+        terms = q.split()[:10]
         use_fts = _fts_mode != "none" and all(len(term) >= 3 for term in terms) and not _force_like
         for term in terms:
             term_like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -725,7 +735,7 @@ def fts_search(conn, query: str, only_published: bool, status: Optional[str],
              "COALESCE(p.published_at, p.created_at) DESC, p.id DESC LIMIT ? OFFSET ?")
     try:
         total = conn.execute(f"SELECT COUNT(*) {base_from}{where_sql}", params).fetchone()[0]
-        rows = conn.execute(f"{select}{base_from}{where_sql}{order}", params + [limit, offset]).fetchall()
+        rows = conn.execute(f"{select}{base_from}{where_sql}{order}", [*params, limit, offset]).fetchall()
     except sqlite3.OperationalError:
         if use_fts:
             return fts_search(conn, query, only_published, status, limit, offset, tag=tag, _force_like=True)

@@ -35,20 +35,52 @@ APP_VERSION = admin_core.APP_VERSION
 
 
 def _host_scope(host: str) -> str:
-    host = (host or "").split(":")[0].lower()
-    admin_host = (CONFIG.get("admin_host") or "").lower()
-    blog_host = (CONFIG.get("blog_host") or "").lower()
-    if admin_host and host == admin_host:
+    try:
+        name = (urlparse(f"//{host or ''}").hostname or "").lower().rstrip(".")
+    except ValueError:
+        name = ""
+    admin_host = (CONFIG.get("admin_host") or "").lower().rstrip(".")
+    blog_host = (CONFIG.get("blog_host") or "").lower().rstrip(".")
+    if admin_host and name == admin_host:
         return "admin"
-    if blog_host and host == blog_host:
+    if blog_host and name == blog_host:
         return "blog"
     # 两个域名都没配置（开发 / 端口直连）时，只把 admin. 开头的子域当后台入口。
     # 不能用 startswith("admin")：adminx.example.com、administrator.example.com
     # 会被误判成后台域名，进而跳过博客侧的封禁 / 维护 / 风控闸门，还会把后台
     # 面板页面暴露在任意主机名下。配置了任一域名时一律精确匹配，不做前缀猜测。
-    if not admin_host and not blog_host and host.startswith("admin."):
+    if not admin_host and not blog_host and name.startswith("admin."):
         return "admin"
     return "blog"
+
+
+def _is_admin_request(path: str, host: str) -> bool:
+    """判断请求是否属于管理后台操作面（含独立 admin_host 根路径与子路由，不含公开数据 API）。"""
+    if path == "/admin" or path.startswith("/admin/") or path.startswith("/api/admin"):
+        return True
+    return _host_scope(host) == "admin" and not _public_data_api(path)
+
+
+def _scope_headers(scope) -> dict:
+    """按 RFC 9110 合并 ASGI scope 中的重复请求头（Cookie 用 '; '，其余用 ', '）。"""
+    headers: dict[str, str] = {}
+    for k, v in scope.get("headers", []):
+        try:
+            name = k.decode("latin-1").lower()
+            value = v.decode("latin-1")
+        except Exception:
+            continue
+        if name in headers:
+            sep = "; " if name == "cookie" else ", "
+            headers[name] = headers[name] + sep + value
+        else:
+            headers[name] = value
+    return headers
+
+
+def _peer_ip(scope) -> str:
+    client = scope.get("client")
+    return str(client[0] if isinstance(client, (list, tuple)) else client or "").strip()
 
 
 def _public_data_api(path: str) -> bool:
@@ -112,39 +144,8 @@ ADMIN_CSP = (
 )
 
 
-def _trusted_cloudflare_scheme(scope, headers: Headers) -> str:
-    """从经验证的 Cloudflare 代理请求读取访客协议（Flexible 模式会用到）。
-
-    Cloudflare Flexible 会以 HTTP 回源，即使浏览器到 Cloudflare 的连接是 HTTPS；
-    Caddy 因此把 X-Forwarded-Proto 设为 http。只在代理链末端确实是 Cloudflare
-    网段、且 CF-Connecting-IP / CF-Visitor 格式有效时才采信外部协议，避免客户端
-    直接伪造这些头来绕过 CSRF 同源校验。
-    """
-    client = scope.get("client")
-    peer = str(client[0] if isinstance(client, (list, tuple)) else client or "").strip()
-    xff = (headers.get("x-forwarded-for", "") or "").split(",")
-    last_hop = xff[-1].strip() if xff else ""
-    try:
-        peer_is_loopback = ipaddress.ip_address(peer).is_loopback
-    except ValueError:
-        peer_is_loopback = False
-    # XFF is only trustworthy here when the direct peer is our local Caddy; otherwise
-    # accept a peer already rewritten by Uvicorn only if that peer is itself Cloudflare.
-    through_cloudflare = common._is_cf_ip(peer) or (
-        peer_is_loopback and common._is_cf_ip(last_hop)
-    )
-    if not through_cloudflare:
-        return ""
-
-    # CF-Connecting-IP is expected on proxied requests; require a valid IP as an
-    # additional sanity check before trusting CF-Visitor's scheme field.
-    try:
-        ipaddress.ip_address((headers.get("cf-connecting-ip", "") or "").strip())
-        visitor = json.loads(headers.get("cf-visitor", "") or "")
-    except (ValueError, TypeError, json.JSONDecodeError):
-        return ""
-    scheme = visitor.get("scheme") if isinstance(visitor, dict) else ""
-    return scheme.lower() if scheme in ("http", "https") else ""
+def _trusted_cloudflare_scheme(scope, headers) -> str:
+    return common.trusted_cloudflare_scheme(_peer_ip(scope), headers)
 
 
 def _origin_ok(scope) -> bool:
@@ -179,15 +180,11 @@ def _origin_ok(scope) -> bool:
         req_port = req_parts.port
     except ValueError:
         return False
-    forwarded_proto = (headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
-    req_scheme = forwarded_proto if forwarded_proto in ("http", "https") else (scope.get("scheme") or "http").lower()
-    if host == req_host and scheme != req_scheme:
-        # Cloudflare Flexible：浏览器是 HTTPS，Cloudflare 到 Caddy / 应用却是 HTTP。
-        # 仅对已由代理链 IP 验证的 Cloudflare 请求采信 CF-Visitor，普通请求仍按
-        # 实际 scheme 严格校验，不能通过伪造 X-Forwarded-Proto / CF 头绕过 CSRF。
-        cf_scheme = _trusted_cloudflare_scheme(scope, headers)
-        if cf_scheme == scheme:
-            req_scheme = cf_scheme
+    # 仅对已验证的 Cloudflare 边缘或本机回环反代（Caddy）采信转发协议头，
+    # 防止直连客户端伪造 X-Forwarded-Proto / CF-Visitor 绕过 CSRF 同源校验。
+    req_scheme = common.trusted_request_scheme(
+        _peer_ip(scope), headers, fallback=(scope.get("scheme") or "http"),
+    )
     req_effective_port = req_port or (443 if req_scheme == "https" else 80)
     if host == req_host and scheme == req_scheme and port == req_effective_port:
         return True
@@ -201,8 +198,11 @@ def _origin_ok(scope) -> bool:
             # blog-domain Origin must never be accepted as a fallback for admin CSRF.
             domain = cfg.admin
             if domain.host == host:
-                external_scheme = "http" if domain.tls_mode == "off" else "https"
-                external_port = domain.http_port if external_scheme == "http" else domain.https_port
+                if domain.cf_proxy:
+                    external_scheme, external_port = "https", 443
+                else:
+                    external_scheme = "http" if domain.tls_mode == "off" else "https"
+                    external_port = domain.http_port if external_scheme == "http" else domain.https_port
                 if scheme == external_scheme and port == external_port:
                     return True
         except Exception:
@@ -245,10 +245,12 @@ class CorsMiddleware:
         if not cfg.get("enabled"):
             await self.app(scope, receive, send)
             return
-        # 本站永远放行真正同源的请求。不能采信 X-Forwarded-Host：浏览器跨站
-        # 请求可以自带这个头。反代改写 Host 时，再用站点配置中的完整公开 Origin
-        # 兜底；scheme 与有效端口必须完全相同，避免其他端口的服务绕过跨域策略。
-        request_scheme = _trusted_cloudflare_scheme(scope, headers) or (scope.get("scheme") or "http")
+        # 本站永远放行真正同源的请求。uvicorn 默认以 HTTP 监听 127.0.0.1 接收
+        # Caddy 反代，需通过受信任的 X-Forwarded-Proto / CF-Visitor 还原外部协议，
+        # 否则启用 CORS 白名单后 HTTPS 同源 POST（如留言）会被误判为跨站 403。
+        request_scheme = common.trusted_request_scheme(
+            _peer_ip(scope), headers, fallback=(scope.get("scheme") or "http"),
+        )
         targets = []
         request_host = headers.get("host", "")
         if request_host:
@@ -317,8 +319,8 @@ class AdminSecurityMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "") or ""
-        is_admin = path == "/admin" or path.startswith("/admin/") or path.startswith("/api/admin")
-        if not is_admin:
+        host = Headers(scope=scope).get("host", "")
+        if not _is_admin_request(path, host):
             await self.app(scope, receive, send)
             return
         if path.startswith("/api/admin") and scope.get("method") in ("POST", "PUT", "PATCH", "DELETE"):
@@ -330,6 +332,8 @@ class AdminSecurityMiddleware:
                 await send({"type": "http.response.body", "body": body})
                 return
 
+        keep_cache = path.startswith(("/api/admin", "/static/", "/media/"))
+
         async def send_wrapper(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
@@ -338,7 +342,7 @@ class AdminSecurityMiddleware:
                 headers["Referrer-Policy"] = "no-referrer"
                 headers["X-Robots-Tag"] = "noindex, nofollow"
                 headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-                if not path.startswith("/api/admin"):
+                if not keep_cache:
                     headers["Cache-Control"] = "no-store"
                 ctype = (headers.get("content-type") or "").lower()
                 if "text/html" in ctype:
@@ -351,8 +355,8 @@ class AdminSecurityMiddleware:
 class BlogSecurityMiddleware:
     """博客前台安全头：补齐应用层 CSP / 点击劫持 / 嗅探 / 权限策略。
 
-    后台由 AdminSecurityMiddleware 单独处理；这里只给非后台 HTML 响应加头，
-    静态资源与媒体仍由 CacheControlMiddleware 管缓存。
+    后台（含独立 admin_host）由 AdminSecurityMiddleware 单独处理；这里只给
+    非后台 HTML 响应加头，静态资源与媒体仍由 CacheControlMiddleware 管缓存。
     """
 
     def __init__(self, app):
@@ -363,8 +367,8 @@ class BlogSecurityMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "") or ""
-        if (path == "/admin" or path.startswith("/admin/")
-                or path.startswith("/api/admin")):
+        host = Headers(scope=scope).get("host", "")
+        if _is_admin_request(path, host):
             await self.app(scope, receive, send)
             return
 
@@ -436,38 +440,54 @@ class CacheControlMiddleware:
 _visit_queue: "collections.deque" = collections.deque()
 _visit_queue_lock = threading.Lock()
 _VISIT_FLUSH_THRESHOLD = 500
+_VISIT_QUEUE_MAX = 10_000
+_visit_flush_inflight = False
+_visit_flush_backoff_until = 0.0
 def _browser_fingerprint(headers: dict) -> str:
     """Shared bounded header profile; retained here for visitor-log call sites."""
     return security.browser_fingerprint(headers)
 
 
 def _enqueue_visit(rec: dict) -> None:
+    global _visit_flush_inflight
+    batch = None
+    now_mono = time.monotonic()
     with _visit_queue_lock:
+        if len(_visit_queue) >= _VISIT_QUEUE_MAX:
+            _visit_queue.popleft()
         _visit_queue.append(rec)
-        over = len(_visit_queue) >= _VISIT_FLUSH_THRESHOLD
-        if over:
+        if (len(_visit_queue) >= _VISIT_FLUSH_THRESHOLD
+                and not _visit_flush_inflight
+                and now_mono >= _visit_flush_backoff_until):
             batch = list(_visit_queue)
             _visit_queue.clear()
-        else:
-            batch = None
-    if over:
+            _visit_flush_inflight = True
+    if batch is not None:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             # 无运行中的事件循环时只可能出现在同步运维/测试调用里，兜底保证数据落库。
-            _flush_visits(batch)
+            _flush_visits(batch, _already_inflight=True)
         else:
-            _spawn_background(asyncio.to_thread(_flush_visits, batch))
+            try:
+                _spawn_background(asyncio.to_thread(_flush_visits, batch, True))
+            except BaseException:
+                with _visit_queue_lock:
+                    _visit_flush_inflight = False
+                raise
 
 
-def _flush_visits(batch: "list | None" = None) -> None:
-    if batch is None:
+def _flush_visits(batch: "list | None" = None, _already_inflight: bool = False) -> None:
+    global _visit_flush_inflight, _visit_flush_backoff_until
+    if not _already_inflight:
         with _visit_queue_lock:
-            batch = list(_visit_queue)
-            _visit_queue.clear()
-    if not batch:
-        return
+            _visit_flush_inflight = True
+            if batch is None:
+                batch = list(_visit_queue)
+                _visit_queue.clear()
     try:
+        if not batch:
+            return
         with db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.executemany(
@@ -488,12 +508,22 @@ def _flush_visits(batch: "list | None" = None) -> None:
                 except Exception:
                     pass
             conn.commit()
-    except Exception:
-        # 与原实现「单次写失败只影响该次日志，之后请求继续写」一致，同时把批次放回队首重试。
-        # 避免临时 SQLITE_BUSY / 磁盘抖动直接永久丢弃整批访问记录。
         with _visit_queue_lock:
-            _visit_queue.extendleft(reversed(batch))
+            _visit_flush_backoff_until = 0.0
+    except Exception:
+        # 与原实现「单次写失败只影响该次日志，之后请求继续写」一致，同时把批次放回队首重试；
+        # 严格限制总容量并退避 2 秒，避免数据库持续不可用时无限占内存或每请求起线程。
+        if batch:
+            with _visit_queue_lock:
+                room = max(0, _VISIT_QUEUE_MAX - len(_visit_queue))
+                if room > 0:
+                    keep = batch[-room:]
+                    _visit_queue.extendleft(reversed(keep))
+                _visit_flush_backoff_until = time.monotonic() + 2.0
         logging.getLogger("myblog").exception("批量写入访客日志失败；已保留队列等待重试")
+    finally:
+        with _visit_queue_lock:
+            _visit_flush_inflight = False
 
 
 async def _visit_flush_loop() -> None:
@@ -509,6 +539,8 @@ def _process_auto_block(ip: str, now: str, malicious: int) -> None:
     """自动封禁的配置读取、画像检查与 SQLite 写入均在线程池执行。"""
     if common.get_setting("auto_block", "0") != "1":
         return
+    # 先把内存队列刷入 visit_log，避免刚触发阈值的短突发请求因 2 秒缓冲尚未落库而漏判。
+    _flush_visits()
     verdict = security.assess_ip(ip)
     # 可疑 IP 顺手补查机房 / 代理画像；本次判定先用已有缓存，
     # 下一次判定就能把机房特征算进去。脚本探测 / 大量 4xx 不一定
@@ -549,12 +581,7 @@ class VisitGuardMiddleware:
             return
         path = scope.get("path", "")
         method = scope.get("method", "GET")
-        headers = {}
-        for k, v in scope.get("headers", []):
-            try:
-                headers[k.decode("latin-1").lower()] = v.decode("latin-1")
-            except Exception:
-                continue
+        headers = _scope_headers(scope)
         host = headers.get("host", "")
         scope_kind = _host_scope(host)
         ip = _client_ip(scope, headers)
@@ -569,14 +596,7 @@ class VisitGuardMiddleware:
         if (not is_self and not admin_surface
                 and (scope_kind != "admin" or _public_data_api(path))
                 and security.ip_is_blocked(ip, db.connect)):
-            body = BLOCKED_PAGE.encode("utf-8")
-            await send({
-                "type": "http.response.start",
-                "status": 403,
-                "headers": [(b"content-type", b"text/html; charset=utf-8"),
-                            (b"content-length", str(len(body)).encode())],
-            })
-            await send({"type": "http.response.body", "body": body})
+            await _send_blocked(send)
             return
 
         status_holder = {"status": 200}
@@ -645,25 +665,39 @@ async def _send_json(send, status: int, payload: dict, extra_headers=()) -> None
     await send({"type": "http.response.body", "body": body})
 
 
-async def _send_blocked(send) -> None:
-    body = BLOCKED_PAGE.encode("utf-8")
+async def _send_html(send, status: int, html_text: str, extra_headers=()) -> None:
+    """外层中间件提前返回 HTML 时补齐基线安全头（这些响应不经过内层 BlogSecurityMiddleware）。"""
+    body = html_text.encode("utf-8")
     await send({
         "type": "http.response.start",
-        "status": 403,
-        "headers": [(b"content-type", b"text/html; charset=utf-8"),
-                    (b"content-length", str(len(body)).encode()),
-                    (b"cache-control", b"no-store")],
+        "status": status,
+        "headers": [
+            (b"content-type", b"text/html; charset=utf-8"),
+            (b"content-length", str(len(body)).encode()),
+            (b"cache-control", b"no-store"),
+            (b"x-frame-options", b"SAMEORIGIN"),
+            (b"x-content-type-options", b"nosniff"),
+            (b"referrer-policy", b"strict-origin-when-cross-origin"),
+            (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+            (b"content-security-policy", BLOG_CSP.encode("latin-1")),
+            *extra_headers,
+        ],
     })
     await send({"type": "http.response.body", "body": body})
 
 
-_risk_cache = {"ts": 0.0, "cfg": None}
+async def _send_blocked(send) -> None:
+    await _send_html(send, 403, BLOCKED_PAGE, ((b"x-robots-tag", b"noindex, nofollow"),))
+
+
+_risk_cache = {"ts": 0.0, "ver": -1, "cfg": None}
 
 
 def _risk_settings() -> dict:
-    """风控两个开关：5 秒缓存，避免每个请求都打库。默认拦扫描器、不拦预览。"""
+    """风控两个开关：5 秒缓存 + 设置版本号联动，后台保存或导入后即时生效。"""
     now = time.time()
-    if _risk_cache["cfg"] is not None and now - _risk_cache["ts"] < 5:
+    ver = common.settings_cache_version()
+    if _risk_cache["cfg"] is not None and _risk_cache["ver"] == ver and now - _risk_cache["ts"] < 5:
         return _risk_cache["cfg"]
     vals = common.get_settings_dict(["risk_scan_block", "risk_preview_block"])
     cfg = {
@@ -671,6 +705,7 @@ def _risk_settings() -> dict:
         "preview": (vals["risk_preview_block"] or "0") == "1",
     }
     _risk_cache["cfg"] = cfg
+    _risk_cache["ver"] = ver
     _risk_cache["ts"] = now
     return cfg
 
@@ -726,12 +761,7 @@ class SiteGuardMiddleware:
         # root 助手改完 config.json 不会重启进程；这里按 mtime 热加载域名 / HTTPS 设置
         refresh_config()
         path = scope.get("path", "") or ""
-        headers = {}
-        for k, v in scope.get("headers", []):
-            try:
-                headers[k.decode("latin-1").lower()] = v.decode("latin-1")
-            except Exception:
-                continue
+        headers = _scope_headers(scope)
         host_scope = _host_scope(headers.get("host", ""))
         # Turnstile 是后台登录可能用到的组件；单域名部署时它不在 /api/admin 下面，
         # 维护模式必须放行，否则开启人机验证后管理员会被锁在登录页外面。
@@ -758,19 +788,10 @@ class SiteGuardMiddleware:
             if path.startswith("/api/"):
                 await _send_json(send, 503, {"detail": cfg["message"], "maintenance": True}, ((b"retry-after", b"3600"),))
             else:
-                body = site_guard.render_maintenance(title, cfg["message"]).encode("utf-8")
-                await send({
-                    "type": "http.response.start",
-                    "status": 503,
-                    "headers": [
-                        (b"content-type", b"text/html; charset=utf-8"),
-                        (b"content-length", str(len(body)).encode()),
-                        (b"cache-control", b"no-store"),
-                        (b"retry-after", b"3600"),
-                        (b"x-robots-tag", b"noindex, nofollow"),
-                    ],
-                })
-                await send({"type": "http.response.body", "body": body})
+                await _send_html(
+                    send, 503, site_guard.render_maintenance(title, cfg["message"]),
+                    ((b"retry-after", b"3600"), (b"x-robots-tag", b"noindex, nofollow")),
+                )
             return
 
         if not cfg["antiscrape"]:
@@ -790,23 +811,15 @@ class SiteGuardMiddleware:
                 blocked_reason = "防扒站：站外盗链前端资源"
 
         if blocked_reason:
-            _log_blocked(ip, headers, path, blocked_reason)
+            await asyncio.to_thread(_log_blocked, ip, headers, path, blocked_reason)
             if path.startswith("/api/"):
                 await _send_json(send, 403, {"detail": "本站不允许批量抓取，请用正常浏览器访问"})
             else:
                 title = common.get_setting("site_title", "我的博客")
-                body = site_guard.render_scrape_blocked(title).encode("utf-8")
-                await send({
-                    "type": "http.response.start",
-                    "status": 403,
-                    "headers": [
-                        (b"content-type", b"text/html; charset=utf-8"),
-                        (b"content-length", str(len(body)).encode()),
-                        (b"cache-control", b"no-store"),
-                        (b"vary", b"User-Agent, Referer, Sec-Fetch-Site"),
-                    ],
-                })
-                await send({"type": "http.response.body", "body": body})
+                await _send_html(
+                    send, 403, site_guard.render_scrape_blocked(title),
+                    ((b"vary", b"User-Agent, Referer, Sec-Fetch-Site"), (b"x-robots-tag", b"noindex, nofollow")),
+                )
             return
 
         async def send_wrapper(message):
@@ -833,12 +846,7 @@ class RiskGuardMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        headers = {}
-        for k, v in scope.get("headers", []):
-            try:
-                headers[k.decode("latin-1").lower()] = v.decode("latin-1")
-            except Exception:
-                continue
+        headers = _scope_headers(scope)
         if (path.startswith(self.SKIP_PREFIXES)
                 or path == "/admin" or path.startswith("/admin/")):
             await self.app(scope, receive, send)
@@ -877,7 +885,7 @@ class RiskGuardMiddleware:
         if security.is_self_ip(ip):
             await self.app(scope, receive, send)
             return
-        _log_blocked(ip, headers, path, reason)
+        await asyncio.to_thread(_log_blocked, ip, headers, path, reason)
         await _send_blocked(send)
 
 
@@ -895,7 +903,7 @@ class TurnstileMiddleware:
 
     # 文章、搜索、标签、统计、站点元信息都是访客数据；开了入口验证就一起挡住，
     # 否则没验证的脚本仍能直接读标签 / 统计 / 站点资料。
-    GATED_PREFIXES = ("/api/posts", "/api/search", "/api/tags", "/api/stats", "/api/site/meta", "/api/friends", "/api/albums", "/api/album", "/api/comments")
+    GATED_PREFIXES = ("/api/posts", "/api/search", "/api/tags", "/api/stats", "/api/site/meta", "/api/friends", "/api/albums", "/api/album", "/api/comments", "/api/visit/activity")
     SKIP_HTML_PREFIXES = ("/static", "/api", "/media")
     SKIP_HTML_EXACT = ("/favicon.ico", "/robots.txt", "/healthz")
     # 相册缩略图是页面上的图片资源，不是公开数据接口。一个相册页有几十张图，
@@ -916,12 +924,7 @@ class TurnstileMiddleware:
             return
         path = scope.get("path", "")
         method = scope.get("method", "GET")
-        headers = {}
-        for k, v in scope.get("headers", []):
-            try:
-                headers[k.decode("latin-1").lower()] = v.decode("latin-1")
-            except Exception:
-                continue
+        headers = _scope_headers(scope)
         is_api = self._under(path, self.GATED_PREFIXES)
         admin_host = _host_scope(headers.get("host", "")) == "admin"
         # 后台页面 / 后台接口，以及后台域名上的同源静态与媒体资源直接放行；
@@ -975,21 +978,19 @@ class TurnstileMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # 开启了入口/API 验证但缺少 Site/Secret Key：明确报配置错误，
-        # 不能让访客在无感的情况下绕过验证。admin 登录保护的 fail-closed 由
-        # verify_token 的「未配置 Secret」分支负责。
-        if (cfg["blog_gate"] or cfg["api_guard"]) and not cfg["configured"]:
+        # 开启了入口/API 验证但缺少 Site/Secret Key：仅对受该开关保护的请求报 503
+        # （例如只开了 api_guard 时不拦截 GET / 页面）。
+        needs_key = (wants_html and cfg["blog_gate"]) or (is_api and (cfg["blog_gate"] or cfg["api_guard"]))
+        if needs_key and not cfg["configured"]:
             detail = "人机验证已开启，但还没有配置 Site Key / Secret Key，请管理员先完成配置"
             if is_api:
                 await _send_json(send, 503, {"detail": detail})
             else:
-                body = f"<!DOCTYPE html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>配置不完整</title><p>{detail}</p></html>".encode("utf-8")
-                await send({"type": "http.response.start", "status": 503, "headers": [
-                    (b"content-type", b"text/html; charset=utf-8"),
-                    (b"content-length", str(len(body)).encode()),
-                    (b"cache-control", b"no-store"),
-                ]})
-                await send({"type": "http.response.body", "body": body})
+                await _send_html(
+                    send, 503,
+                    f'<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><title>配置不完整</title><p>{detail}</p></html>',
+                    ((b"x-robots-tag", b"noindex, nofollow"),),
+                )
             return
 
         if cfg["blog_gate"]:
@@ -1007,18 +1008,7 @@ class TurnstileMiddleware:
                 site_name,
                 next_url,
             )
-            body = html.encode("utf-8")
-            await send({
-                "type": "http.response.start",
-                "status": 200,
-                "headers": [
-                    (b"content-type", b"text/html; charset=utf-8"),
-                    (b"content-length", str(len(body)).encode()),
-                    (b"cache-control", b"no-store"),
-                    (b"x-robots-tag", b"noindex, nofollow"),
-                ],
-            })
-            await send({"type": "http.response.body", "body": body})
+            await _send_html(send, 200, html, ((b"x-robots-tag", b"noindex, nofollow"),))
             return
 
         if is_api and cfg["api_guard"] and not self.THUMB_RE.match(path):
@@ -1126,7 +1116,9 @@ def create_app() -> FastAPI:
     app.include_router(admin_health.router, prefix="/api/admin")
 
     @app.get("/robots.txt")
-    async def robots():
+    async def robots(request: Request):
+        if _host_scope(request.headers.get("host", "")) == "admin":
+            return HTMLResponse("User-agent: *\nDisallow: /\n", media_type="text/plain")
         return HTMLResponse("User-agent: *\nAllow: /\n", media_type="text/plain")
 
     @app.get("/favicon.ico")
@@ -1148,7 +1140,6 @@ def create_app() -> FastAPI:
         elif custom.startswith("/static/") or custom.startswith("http://") or custom.startswith("https://"):
             target = custom
         if target:
-            from fastapi.responses import RedirectResponse
             return RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-cache"})
         icon = APP_DIR / "shared" / "icon.svg"
         if icon.is_file():
@@ -1317,7 +1308,6 @@ def serve_spa(full_path: str, request: Request):
 
     # 未匹配到的 /api/* 一律 404，不能把首页 HTML 当成接口返回（否则前端等 JSON 会莫名其妙失败）
     if rel == "api" or rel.startswith("api/"):
-        from fastapi.responses import JSONResponse
         return JSONResponse({"detail": "接口不存在"}, status_code=404)
 
     # /static/* 静态资源（找不到一律 404，绝不回退 SPA）
@@ -1331,6 +1321,9 @@ def serve_spa(full_path: str, request: Request):
     base = ADMIN_DIR if scope == "admin" else BLOG_DIR
     if base == ADMIN_DIR and rel in ("", "index.html"):
         return render_admin_index()
+    # /index.html 需注入首屏数据；/gate.html 是内部 Turnstile 模板，不直接暴露原始占位符。
+    if base == BLOG_DIR and rel in ("", "index.html", "gate.html"):
+        return render_blog_index()
     candidate = _safe_join(base, rel)
     if candidate is not None:
         media_type, _ = mimetypes.guess_type(str(candidate))
@@ -1347,6 +1340,7 @@ def serve_spa(full_path: str, request: Request):
 
 
 _blog_tpl = {"mtime": 0.0, "text": ""}
+_admin_tpl = {"mtime": 0.0, "text": ""}
 _HOME_HTML_CACHE_TTL = 2.0
 _home_html_cache = {"expires": 0.0, "template_mtime": 0.0, "settings_version": -1, "page": ""}
 _home_html_cache_lock = threading.Lock()
@@ -1384,9 +1378,6 @@ def render_admin_index() -> HTMLResponse:
     title = _html.escape(public.get_site_title())
     page = tpl.replace("我的博客", title)
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
-
-
-_admin_tpl = {"mtime": 0.0, "text": ""}
 
 
 def render_blog_index() -> HTMLResponse:

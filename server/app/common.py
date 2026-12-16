@@ -1,6 +1,7 @@
 """公共助手：设置读写、客户端真实 IP、管理员会话鉴权"""
 from datetime import datetime, timezone
 import ipaddress
+import json
 import re
 import threading
 import time
@@ -31,9 +32,11 @@ def clamp_page(page, default: int = 1) -> int:
 
 def safe_row_id(value) -> int:
     """把外部传进来的主键收敛成 0（不存在）或合法 SQLite 正整数。"""
+    if isinstance(value, bool):
+        return 0
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return number if 1 <= number <= MAX_SQLITE_INT else 0
 
@@ -241,8 +244,8 @@ def css_scope_ok(css: str, scope: str = ".avatar-frame-host") -> bool:
             else:
                 buf.append(ch)
         selectors.append("".join(buf))
-        for selector in selectors:
-            selector = selector.strip()
+        for raw_selector in selectors:
+            selector = raw_selector.strip()
             if not selector.startswith(scope):
                 return False
             tail = selector[len(scope):len(scope) + 1]
@@ -414,7 +417,59 @@ def _canonical_ip(value: str) -> str:
 
 def _is_cf_ip(value: str) -> bool:
     ip = _ip_or_none(value)
-    return bool(ip and any(ip in net for net in _CF_NETS))
+    if ip is None:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return any(ip in net for net in _CF_NETS)
+
+
+def is_loopback_ip(value: str) -> bool:
+    """判断地址是否为回环（兼容 IPv4-mapped IPv6，如 ::ffff:127.0.0.1）。"""
+    ip = _ip_or_none(value)
+    if ip is None:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return bool(ip.is_loopback)
+
+
+def trusted_cloudflare_scheme(peer: str, headers) -> str:
+    """从经验证的 Cloudflare 代理请求读取访客协议（Flexible 模式会用到）。
+
+    Cloudflare Flexible 会以 HTTP 回源，即使浏览器到 Cloudflare 的连接是 HTTPS；
+    只在代理链末端确实是 Cloudflare 网段、且 CF-Connecting-IP / CF-Visitor 格式
+    有效时才采信外部协议，避免客户端直接伪造这些头绕过同源校验。
+    """
+    peer_raw = str(peer or "").strip()
+    peer_ip = _canonical_ip(peer_raw) or peer_raw
+    xff = str((headers.get("x-forwarded-for", "") if headers else "") or "").split(",")
+    last_hop = xff[-1].strip() if xff else ""
+    through_cloudflare = _is_cf_ip(peer_ip) or (is_loopback_ip(peer_ip) and _is_cf_ip(last_hop))
+    if not through_cloudflare:
+        return ""
+    try:
+        cf_ip = str((headers.get("cf-connecting-ip", "") if headers else "") or "").strip()
+        if _ip_or_none(cf_ip) is None:
+            return ""
+        visitor = json.loads(str((headers.get("cf-visitor", "") if headers else "") or ""))
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return ""
+    scheme = visitor.get("scheme") if isinstance(visitor, dict) else ""
+    return scheme.lower() if scheme in ("http", "https") else ""
+
+
+def trusted_request_scheme(peer: str, headers, fallback: str = "http") -> str:
+    """解析对外协议：仅对已验证的 Cloudflare 边缘或本机回环反代采信转发头。"""
+    cf_scheme = trusted_cloudflare_scheme(peer, headers)
+    if cf_scheme:
+        return cf_scheme
+    if is_loopback_ip(peer) and headers:
+        proto = str(headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+        if proto in ("http", "https"):
+            return proto
+    fb = str(fallback or "http").strip().lower()
+    return fb if fb in ("http", "https") else "http"
 
 
 def client_ip_from_parts(peer: str, headers) -> str:
@@ -424,23 +479,22 @@ def client_ip_from_parts(peer: str, headers) -> str:
     官方网段，才使用 ``CF-Connecting-IP``；直连访客伪造这个头会被忽略，因为
     其 XFF 末段不是 CF 地址。
 
-    注意 Uvicorn 默认开着 proxy-headers，且只信任 127.0.0.1 的 Caddy；它会把
-    ``scope["client"]`` 改写成 XFF 里的地址。所以部署后 peer 不一定是
-    127.0.0.1：经 Cloudflare 时可能是 CF 边缘节点本身。这里同时接受
-    「peer 是回环地址」和「peer 本身是 CF 网段」两种情况，否则开了 CF 小黄云
-    后所有访客都会被记成同一个边缘 IP，登录限流和访问统计全部失真。
+    注意 Uvicorn 若开启 proxy-headers，会把 ``scope["client"]`` 改写成 XFF 里的
+    地址，经 Cloudflare 时 peer 可能是 CF 边缘节点本身（此时 XFF 也可能为空）。
+    因此同时接受「peer 是回环地址且 XFF 末段是 CF」和「peer 本身是 CF 网段」。
     """
     peer_raw = str(peer or "").strip()
     # 先把 peer 规范成普通 IP 文本，再判断它是不是回环 / CF 边缘。
     peer = _canonical_ip(peer_raw) or peer_raw
     xff = headers.get("x-forwarded-for", "") if headers else ""
     candidate = str(xff).split(",")[-1].strip() if xff else ""
-    peer_trusted = peer in ("127.0.0.1", "::1") or _is_cf_ip(peer)
-    if peer_trusted and candidate:
-        if _is_cf_ip(candidate) or _is_cf_ip(peer):
-            cf_ip = headers.get("cf-connecting-ip", "") if headers else ""
-            if cf_ip and _ip_or_none(cf_ip):
-                return _canonical_ip(cf_ip) or str(cf_ip).strip()
+    peer_is_loopback = peer in ("127.0.0.1", "::1")
+    peer_is_cf = _is_cf_ip(peer)
+    if peer_is_cf or (peer_is_loopback and candidate and _is_cf_ip(candidate)):
+        cf_ip = headers.get("cf-connecting-ip", "") if headers else ""
+        if cf_ip and _ip_or_none(cf_ip):
+            return _canonical_ip(cf_ip) or str(cf_ip).strip()
+    if (peer_is_loopback or peer_is_cf) and candidate:
         # 只规范化“确实是 IP”的值；非法 XFF 保持原样，避免把它回退成
         # 本机 peer（那会让伪造 X-Forwarded-For 的请求被当成 self 跳过风控）。
         return _canonical_ip(candidate) or candidate
@@ -459,6 +513,21 @@ def ua_of(request: Request, limit: int = 200) -> str:
 def session_cookie_secure() -> bool:
     from .config import CONFIG
     return (CONFIG.get("https") and not DEV_MODE)
+
+
+def cookie_secure(request: Request) -> bool:
+    """按浏览器实际访问的协议决定 Cookie 的 Secure 属性。
+
+    配置里 https=True 但实际通过 HTTP 访问（证书签发失败、反代异常、临时用 IP）
+    时，若仍写 Secure 浏览器会拒收 Cookie，导致登录后或过完 Turnstile 后死循环。
+    优先读取 Origin/Referer（浏览器如实报告地址栏协议），再按受信任转发头判断。
+    """
+    origin = (request.headers.get("origin") or request.headers.get("referer") or "").strip().lower()
+    if origin.startswith("http"):
+        return origin.startswith("https://")
+    peer = request.client.host if request.client else ""
+    fallback = request.url.scheme or ("https" if session_cookie_secure() else "http")
+    return trusted_request_scheme(peer, request.headers, fallback=fallback) == "https"
 
 
 def make_session(conn, user_id: int, ua: str, days: int = 7, ip: str = "") -> tuple[str, str]:
@@ -508,14 +577,15 @@ def current_admin(request: Request) -> dict:
 
 
 _COOKIE_TOKEN_RE = re.compile(r"(?:^|;\s*)myblog_session=(\"[^\"]*\"|[^;]*)")
+MAX_SESSION_COOKIES = 16
 
 
 def session_tokens(request: Request) -> list[str]:
-    """按出现顺序返回 Cookie 头里全部 myblog_session 值（去重、去引号）。
+    """按出现顺序返回 Cookie 头里全部 myblog_session 值（去重、去引号，有界）。
 
     浏览器把同名的 Secure / 非 Secure cookie 当成两个条目（cookie shadowing），
     Cookie 头里就可能出现两个 myblog_session。只取第一个时，失效的旧 token
-    排在前面就会把正常登录误判成未登录。
+    排在前面就会把正常登录误判成未登录。限制最多 16 个，避免重复 Cookie 放大查询。
     """
     raw = request.headers.get("cookie", "") or ""
     out: list[str] = []
@@ -525,6 +595,8 @@ def session_tokens(request: Request) -> list[str]:
             value = value[1:-1]
         if value and value not in out:
             out.append(value)
+            if len(out) >= MAX_SESSION_COOKIES:
+                break
     return out
 
 

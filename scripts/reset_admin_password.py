@@ -131,7 +131,7 @@ def admin_host() -> str:
 def factory_reset() -> int:
     """创建 / 重置应急管理员 root，使用一次性随机强密码（不再使用公开默认口令）。"""
     try:
-        from app import db, security  # noqa: WPS433
+        from app import db, security
     except Exception as e:
         print(f"[x] 无法加载应用模块（{INSTALL_DIR}）：{e}")
         return 1
@@ -206,7 +206,7 @@ def _main() -> int:
         print("[x] 密码至少需要 8 位")
         return 1
     try:
-        from app import db, security  # noqa: WPS433
+        from app import db, security
     except Exception as e:
         print(f"[x] 无法加载应用模块（{INSTALL_DIR}）：{e}")
         return 1

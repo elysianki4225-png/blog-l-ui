@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import secrets
+import sqlite3
 import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -335,16 +336,16 @@ async def get_post(post_id: int, request: Request):
     user = common.require_admin(request)
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM posts WHERE id = ?", (post_id,)).fetchone()
-    if row is None or (user.get("role") == "viewer" and row["status"] != "published"):
-        raise HTTPException(status_code=404, detail="文章不存在")
+        if row is None or (user.get("role") == "viewer" and row["status"] != "published"):
+            raise HTTPException(status_code=404, detail="文章不存在")
+        tags = [t["tag"] for t in conn.execute(
+            "SELECT tag FROM post_tags WHERE post_id = ? ORDER BY tag", (post_id,)
+        ).fetchall()]
     data = _row_to_post(row)
     data["content_md"] = row["content_md"]
     data["post_css"] = row["post_css"] or ""
     data["post_js"] = row["post_js"] or ""
-    with db.connect() as conn:
-        data["tags"] = [t["tag"] for t in conn.execute(
-            "SELECT tag FROM post_tags WHERE post_id = ? ORDER BY tag", (post_id,)
-        ).fetchall()]
+    data["tags"] = tags
     return data
 
 
@@ -374,11 +375,14 @@ async def create_post(payload: PostPayload, request: Request):
         post_js = _clean_post_js(payload.post_js, user)
         cover_id = _clean_cover(payload.cover_media_id)
         pinned_at = _pin_stamp() if payload.pinned and status == "published" else None
-        cur = conn.execute(
-            "INSERT INTO posts(title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, created_at, updated_at, published_at, pinned_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (title, slug, payload.content_md, excerpt, status, cover_id, post_css, post_js, now, now, published_at, pinned_at),
-        )
+        try:
+            cur = conn.execute(
+                "INSERT INTO posts(title, slug, content_md, excerpt, status, cover_media_id, post_css, post_js, created_at, updated_at, published_at, pinned_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (title, slug, payload.content_md, excerpt, status, cover_id, post_css, post_js, now, now, published_at, pinned_at),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="该链接已被其他文章占用，换一个或留空自动生成") from exc
         post_id = cur.lastrowid
         db.set_post_tags(conn, post_id, tags)
         db.fts_sync(conn, post_id, title, excerpt, payload.content_md)
@@ -442,12 +446,15 @@ async def update_post(post_id: int, payload: PostPayload, request: Request):
             pinned_at = row["pinned_at"] or _pin_stamp()
         else:
             pinned_at = None
-        conn.execute(
-            "UPDATE posts SET title=?, slug=?, content_md=?, excerpt=?, status=?, cover_media_id=?, "
-            "post_css=?, post_js=?, updated_at=?, published_at=?, pinned_at=? WHERE id=?",
-            (title, slug, content_md, excerpt, new_status, cover_id,
-             post_css, post_js, now, published_at, pinned_at, post_id),
-        )
+        try:
+            conn.execute(
+                "UPDATE posts SET title=?, slug=?, content_md=?, excerpt=?, status=?, cover_media_id=?, "
+                "post_css=?, post_js=?, updated_at=?, published_at=?, pinned_at=? WHERE id=?",
+                (title, slug, content_md, excerpt, new_status, cover_id,
+                 post_css, post_js, now, published_at, pinned_at, post_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="该链接已被其他文章占用") from exc
         if tags is not None:
             db.set_post_tags(conn, post_id, tags)
         db.fts_sync(conn, post_id, title, excerpt, content_md)
@@ -509,10 +516,11 @@ async def delete_post(post_id: int, request: Request):
 
 @router.get("/tags")
 async def list_all_tags(request: Request, limit: int = 100):
-    """后台标签建议：草稿也算，方便复用已有标签。"""
-    common.require_admin(request)
+    """后台标签建议：只读账号仅看已发布文章标签，其余角色含草稿以方便复用。"""
+    user = common.require_admin(request)
+    only_pub = user.get("role") == "viewer"
     with db.connect() as conn:
-        return {"items": db.tag_cloud(conn, only_published=False, limit=min(300, max(1, limit)))}
+        return {"items": db.tag_cloud(conn, only_published=only_pub, limit=min(300, max(1, limit)))}
 
 
 # ---------- 媒体 ----------
@@ -542,7 +550,7 @@ async def list_media(request: Request, page: int = 1, per_page: int = 30,
         total = conn.execute(f"SELECT COUNT(*) AS c FROM media{clause}", tuple(params)).fetchone()["c"]
         rows = conn.execute(
             f"SELECT * FROM media{clause} ORDER BY id DESC LIMIT ? OFFSET ?",
-            tuple(params + [per_page, offset]),
+            (*params, per_page, offset),
         ).fetchall()
     items = [{
         "id": r["id"], "filename": r["filename"], "mime": r["mime"], "size": r["size"],

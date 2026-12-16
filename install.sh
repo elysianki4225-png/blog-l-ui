@@ -1107,10 +1107,26 @@ step caddy done "$(command -v caddy >/dev/null 2>&1 && caddy version 2>/dev/null
 # ============================================================
 step app running "正在获取应用代码…"
 fetch_app() {
+  local tar_excludes=(
+    --exclude='./.git'
+    --exclude='./data'
+    --exclude='./config.json'
+    --exclude='./.env'
+    --exclude='./venv'
+    --exclude='./.venv'
+    --exclude='./.venv-audit'
+    --exclude='./.pytest_cache'
+    --exclude='./.ruff_cache'
+    --exclude='./tests'
+    --exclude='./docs'
+    --exclude='./pyproject.toml'
+    --exclude='__pycache__'
+    --exclude='*.pyc'
+  )
   if [ -f "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/server/requirements.txt" ]; then
     SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     log "使用脚本旁的本地代码: $SCRIPT_DIR"
-    # 从已安装目录里的 install.sh 重跑时（README 的升级方式），源目录就是目标目录。
+    # 从已安装目录里的 install.sh 重跑时，源目录就是目标目录。
     # 再 tar 覆盖自己会把正在读取的文件截断，轻则报 “file changed as we read it”，
     # 重则留下半截代码；这种情况直接保留现有代码，只重装依赖和服务。
     local src_real="" dst_real=""
@@ -1122,7 +1138,7 @@ fetch_app() {
     fi
     run "mkdir -p $INSTALL_DIR_Q"
     if [ "$DRY_RUN" = "1" ]; then printf '[dry-run] tar 复制 %s → %s\n' "$SCRIPT_DIR" "$INSTALL_DIR"; return 0; fi
-    ( cd "$SCRIPT_DIR" && tar --exclude='./.git' --exclude='./data' --exclude='./venv' -cf - . ) | tar -xf - -C "$INSTALL_DIR"
+    ( cd "$SCRIPT_DIR" && tar "${tar_excludes[@]}" -cf - . ) | tar -xf - -C "$INSTALL_DIR"
     return 0
   fi
   if [[ "$REPO_TARBALL" != "$REPO_TARBALL_DEFAULT" && -z "$REPO_SHA256" ]]; then
@@ -1144,8 +1160,9 @@ fetch_app() {
   run "tar -xzf '$tmpdir/src.tar.gz' -C '$tmpdir'"
   if [ "$DRY_RUN" != "1" ]; then
     local src
-    src=$(find "$tmpdir" -maxdepth 2 -mindepth 1 -type d | head -1)
-    ( cd "$src" && tar --exclude='./.git' --exclude='./data' --exclude='./venv' -cf - . ) | tar -xf - -C "$INSTALL_DIR"
+    src=$(find "$tmpdir" -maxdepth 1 -mindepth 1 -type d | head -1)
+    [ -n "$src" ] || { rm -rf "$tmpdir"; die "代码包解压后未找到根目录"; }
+    ( cd "$src" && tar "${tar_excludes[@]}" -cf - . ) | tar -xf - -C "$INSTALL_DIR"
     rm -rf "$tmpdir"
   fi
 }
