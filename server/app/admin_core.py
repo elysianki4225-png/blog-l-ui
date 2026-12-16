@@ -36,6 +36,11 @@ def _safe_int(value, default: int = 0) -> int:
 _login_attempts = SharedWindow()
 LOGIN_ATTEMPT_WINDOW = 300.0
 LOGIN_ATTEMPT_LIMIT = 12
+# Eight-digit bootstrap codes are convenient to type but need a strict online
+# guessing limit. Track setup attempts separately so login failures don't consume it.
+_setup_attempts = SharedWindow()
+SETUP_ATTEMPT_WINDOW = 300.0
+SETUP_ATTEMPT_LIMIT = 12
 
 # 整站备份的导入上限。导出没有 20MB 限制，旧实现却硬编码 20MB：
 # 一个 22MB 的合法备份（约 11 篇 2MB 正文）下载后会被自己的导入接口拒绝。
@@ -161,6 +166,9 @@ async def status():
 async def setup(payload: SetupPayload, request: Request, response: Response):
     if common.setup_done():
         raise HTTPException(status_code=409, detail="系统已完成初始化")
+    ip = common.client_ip(request)
+    if _setup_attempts.hit(f"setup:{ip}", window=SETUP_ATTEMPT_WINDOW) > SETUP_ATTEMPT_LIMIT:
+        raise HTTPException(status_code=429, detail="首次设置尝试过于频繁，请 5 分钟后再试")
     setup_token = str(CONFIG.get("setup_token") or "")
     if setup_token:
         if not hmac.compare_digest(payload.setup_token.encode("utf-8"), setup_token.encode("utf-8")):

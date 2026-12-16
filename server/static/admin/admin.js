@@ -1032,7 +1032,7 @@ function setupErrorMessage(err) {
   if (err && err.status === 503 && /授权码/.test(message)) return '服务器缺少首次初始化授权码，请重新运行安装脚本或联系服务器管理员。';
   if (/username|用户名/i.test(message)) return '管理员用户名格式不正确：请输入 2–32 位字母、数字、点、下划线、短横线或中文。';
   if (/password|密码/i.test(message)) return '管理员密码不符合要求，请确认密码至少 8 位并重新输入。';
-  if (/setup_token|授权码/i.test(message)) return '首次初始化授权码无效或格式不正确，请核对安装脚本显示的授权码。';
+  if (/setup_token|授权码/i.test(message)) return '首次初始化授权码无效或格式不正确，请输入安装脚本显示的 8 位数字。';
   return message;
 }
 for (const selector of ['#setupToken', '#setupUser', '#setupPass', '#setupPass2']) {
@@ -1046,8 +1046,8 @@ $('#setupForm').addEventListener('submit', async (e) => {
   const pass = $('#setupPass').value;
   const pass2 = $('#setupPass2').value;
   const setupToken = $('#setupToken').value.trim();
-  if (!$('#setupTokenField').hidden && !setupToken) {
-    setSetupFeedback('请输入安装脚本显示的一次性授权码。', '#setupToken'); return;
+  if (!$('#setupTokenField').hidden && !/^[0-9]{8}$/.test(setupToken)) {
+    setSetupFeedback('授权码必须是安装脚本显示的 8 位数字。', '#setupToken'); return;
   }
   if (![...username].length || [...username].length < 2 || [...username].length > 32 || !/^[A-Za-z0-9_.一-龥-]+$/.test(username)) {
     setSetupFeedback('管理员用户名格式不正确：请输入 2–32 位字母、数字、点、下划线、短横线或中文。', '#setupUser'); return;

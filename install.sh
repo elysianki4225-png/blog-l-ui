@@ -1204,7 +1204,7 @@ log "写入站点配置……"
 if [ "$DRY_RUN" != "1" ]; then
   SETUP_TOKEN=$(TG_BOT_TOKEN="$TG_BOT_TOKEN" TG_CHAT_ID="$TG_CHAT_ID" \
     python3 - "$INSTALL_DIR/config.json" "$BLOG_HOST" "$ADMIN_HOST" "$APP_PORT" <<'PY'
-import grp, json, os, pwd, secrets, sys, tempfile
+import grp, json, os, pwd, re, secrets, sys, tempfile
 path, blog, admin, app_port = sys.argv[1:5]
 tg_token = os.environ.get("TG_BOT_TOKEN", "")
 tg_chat = os.environ.get("TG_CHAT_ID", "")
@@ -1220,8 +1220,10 @@ if tg_token:
 if tg_chat:
     cfg["telegram_chat_id"] = tg_chat
 setup_token = str(cfg.get("setup_token") or "").strip()
-if not setup_token or len(setup_token) > 128:
-    setup_token = secrets.token_urlsafe(32)
+# Use an easy-to-enter but still unpredictable eight-digit bootstrap code.
+# Regenerate legacy tokens (or malformed values) during installer upgrades.
+if not re.fullmatch(r"[0-9]{8}", setup_token):
+    setup_token = f"{secrets.randbelow(100_000_000):08d}"
 cfg["setup_token"] = setup_token
 # Never create/truncate config.json with the process umask (often 0644): it contains
 # the bootstrap token and other credentials. Write a private same-directory temp file

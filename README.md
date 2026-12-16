@@ -32,7 +32,7 @@
 curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo bash
 ```
 
-按提示输入域名（留空可走 nip.io 方案），确认安装后等待完成。安装器会输出博客与后台地址，以及首次管理员初始化授权码；打开后台创建管理员时输入该授权码即可开始写文章。授权码只应保存在可信的终端/密码管理器中，不要贴到公开日志或聊天里。
+按提示输入域名（留空可走 nip.io 方案），确认安装后等待完成。安装器会输出博客与后台地址，以及首次管理员初始化用的 8 位数字授权码；打开后台创建管理员时输入该授权码即可开始写文章。授权码只应保存在可信的终端/密码管理器中，不要贴到公开日志或聊天里。
 
 > 生产环境建议先检查安装脚本内容和版本，再执行；域名解析及云厂商安全组也要允许 80、443 入站。安装完成后请立即做一次备份并妥善保存管理员凭据。
 
@@ -102,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/in
 管理后台  https://admin.example.com
 ```
 
-首次打开后台，先输入安装器显示的一次性授权码，再按页面引导创建管理员账号。若丢失授权码，可在服务器执行 `sudo python3 -c 'import json; print(json.load(open("/opt/myblog/config.json"))["setup_token"])'` 查看。建议第一时间：
+首次打开后台，先输入安装器显示的一次性 8 位数字授权码，再按页面引导创建管理员账号。若丢失授权码，可在服务器执行 `sudo python3 -c 'import json; print(json.load(open("/opt/myblog/config.json"))["setup_token"])'` 查看。建议第一时间：
 
 1. 设置强且唯一的管理员密码，保存到密码管理器。
 2. 到「站点与访问」检查博客域名、后台域名、HTTPS 与 Cloudflare 状态。
