@@ -1,0 +1,67 @@
+/* Screen-reader and keyboard support for the admin workspace. */
+/* Author display rules must not accidentally override the HTML hidden state. */
+.admin-body [hidden] { display: none !important; }
+
+.skip-link {
+  position: fixed;
+  z-index: 1000;
+  top: 10px;
+  left: 10px;
+  padding: 10px 14px;
+  border: 2px solid #FFFFFF;
+  border-radius: 8px;
+  background: #123A75;
+  color: #FFFFFF;
+  font-size: 15px;
+  font-weight: 700;
+  text-decoration: none;
+  transform: translateY(calc(-100% - 16px));
+  transition: transform 120ms ease;
+}
+.skip-link:focus { transform: translateY(0); outline: 3px solid #F59E0B; outline-offset: 2px; }
+#adminMain:focus { outline: none; }
+.admin-filter-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+
+.sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+/* Keep native table headers in the accessibility tree when the visual layout becomes cards. */
+@media (max-width: 640px) {
+  .flat-admin .table-cards thead {
+    display: table-header-group !important;
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    padding: 0 !important;
+    margin: -1px !important;
+    overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important;
+    white-space: nowrap !important;
+    border: 0 !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .skip-link { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: HighlightText; }
+  .flat-admin :focus-visible,
+  body.admin-body :focus-visible { outline: 2px solid Highlight !important; outline-offset: 3px; }
+  .flat-admin .nav-item[aria-current="page"] { outline: 2px solid Highlight; }
+  .flat-admin .switch-track { forced-color-adjust: none; border: 2px solid ButtonText; background: Canvas; }
+  .flat-admin .switch input:checked ~ .switch-track { background: Highlight; border-color: Highlight; }
+  .flat-admin .switch-thumb { background: ButtonText; }
+  .flat-admin .switch input:checked ~ .switch-thumb { background: HighlightText; }
+  .flat-admin .card,
+  .flat-admin .panel,
+  .flat-admin .table-wrap,
+  .flat-admin .comment-admin-item { border: 1px solid CanvasText; }
+}
+@media (prefers-reduced-motion: reduce) { .skip-link { transition: none; } }

@@ -1,0 +1,71 @@
+/* Responsive refinements and small interaction feedback for the admin workspace. */
+.flat-admin .admin-top {
+  position: sticky;
+  top: 0;
+  z-index: 45;
+  min-height: 64px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.flat-admin .admin-content { padding-top: 24px; padding-bottom: max(48px, env(safe-area-inset-bottom)); }
+.flat-admin .admin-page.active { animation: flat-page-in 160ms ease-out both; }
+@keyframes flat-page-in { from { opacity: .82; } to { opacity: 1; } }
+
+/* Consistent focus and pressed states, without hover-only effects on touchscreens. */
+.flat-admin .btn,
+.flat-admin .icon-btn,
+.flat-admin .filter-chip,
+.flat-admin .nav-item,
+.flat-admin .friend-status-toggle {
+  -webkit-tap-highlight-color: transparent;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 100ms ease;
+}
+.flat-admin .btn:active,
+.flat-admin .icon-btn:active,
+.flat-admin .filter-chip:active,
+.flat-admin .friend-status-toggle:active { transform: translateY(1px); }
+.flat-admin :focus-visible,
+body.admin-body :focus-visible { outline: 3px solid color-mix(in srgb, var(--md-primary) 35%, transparent); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  .flat-admin .btn:not(:disabled):hover { filter: brightness(.97); }
+  .flat-admin .icon-btn:hover,
+  .flat-admin .filter-chip:hover { border-color: color-mix(in srgb, var(--md-primary) 35%, var(--flat-border)); }
+  .flat-admin .friend-admin-item:hover { border-color: color-mix(in srgb, var(--md-primary) 35%, var(--flat-border)); }
+}
+
+/* Desktop gets comfortable reading width; smaller viewports keep controls in-flow. */
+@media (min-width: 1081px) {
+  .flat-admin .admin-content { padding-left: clamp(24px, 3vw, 42px); padding-right: clamp(24px, 3vw, 42px); }
+  .flat-admin .admin-top { padding-left: 24px; padding-right: 24px; }
+  .flat-admin .table-wrap { scrollbar-gutter: stable; }
+}
+@media (max-width: 1080px) {
+  .flat-admin .admin-content { padding-top: 16px; }
+  .flat-admin .admin-top { min-height: calc(58px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); }
+  .flat-admin .sidenav { width: min(84vw, 320px); }
+}
+@media (max-width: 640px) {
+  .flat-admin .admin-content { padding: 14px 12px calc(28px + env(safe-area-inset-bottom)); }
+  .flat-admin .admin-top { gap: 4px; padding-left: 8px; padding-right: 8px; }
+  .flat-admin .admin-top .page-heading { flex: 1 1 0; width: 0; max-width: 48vw; }
+  .flat-admin .admin-top .page-title { font-size: 15px; }
+  .flat-admin .admin-top .icon-btn { width: 42px; height: 42px; flex: 0 0 42px; }
+  .flat-admin .toolbar .search-inline,
+  .flat-admin .comment-search-box { flex: 1 1 100%; min-width: 0; max-width: none; }
+  .flat-admin .btn:not(.btn-sm) { min-height: 44px; }
+  .flat-admin .filter-chip { min-height: 40px; }
+  .flat-admin .community-grid,
+  .flat-admin .community-grid-friends { grid-template-columns: minmax(0, 1fr); }
+  .flat-admin .comment-admin-toolbar { align-items: stretch; }
+  .flat-admin .comment-admin-toolbar > .icon-btn { align-self: flex-end; }
+  .flat-admin .comment-admin-actions .btn { min-height: 38px; }
+}
+@media (max-width: 360px) {
+  .flat-admin .admin-top .page-heading { max-width: 43vw; }
+  .flat-admin .admin-top .icon-btn { width: 40px; height: 40px; flex-basis: 40px; }
+  .flat-admin .comment-admin-toolbar { gap: 7px; }
+  .flat-admin .filter-chip { padding-left: 10px; padding-right: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flat-admin *, body.admin-body * { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+}
