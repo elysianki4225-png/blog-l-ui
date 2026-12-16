@@ -422,7 +422,7 @@ ${C_BOLD}l-ui${C_RESET} v${VERSION} —— 我的博客 · VPS 管理台
   l-ui help             显示本帮助
 
 管理面板里也能改密码：登录后 设置 →「修改我的密码」。
-升级方式：先备份 data/，再执行 sudo MYBLOG_ALLOW_REINSTALL=1 bash /opt/myblog/install.sh（本项目不提供在线热更新；本菜单的「彻底重装」会清空数据）。
+升级方式：先备份 data/，再从仓库拉取最新安装脚本重跑（curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo MYBLOG_ALLOW_REINSTALL=1 bash）；直接重跑 /opt/myblog/install.sh 只会用本地现有代码重装依赖与服务，不会拉取新代码。本项目不提供在线热更新；本菜单的「彻底重装」会清空数据。
 忘记面板密码且进不去时：l-ui password 或 l-ui factory-reset。
 
 提示：SSH 里不论大小写输入 l-ui（L-UI / l-Ui / L-Ui …）都能识别。

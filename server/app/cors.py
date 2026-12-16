@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from . import common
 
 CACHE_TTL = 10.0
-_cache: dict = {"at": 0.0, "cfg": None}
+_cache: dict = {"at": 0.0, "ver": -1, "cfg": None}
 
 _ORIGIN_RE = re.compile(r"^(?:https?://)?(?:\*\.)?[a-z0-9.-]+(?::[0-9]{1,5})?$")
 
@@ -62,20 +62,23 @@ def load_config() -> dict:
 
 def snapshot() -> dict:
     now = time.monotonic()
+    ver = common.settings_cache_version()
     cfg = _cache["cfg"]
-    if cfg is not None and now - _cache["at"] < CACHE_TTL:
+    if cfg is not None and _cache["ver"] == ver and now - _cache["at"] < CACHE_TTL:
         return cfg
     try:
         cfg = load_config()
     except Exception:  # 数据库还没就绪时按「关闭」处理，绝不让中间件崩掉
         cfg = {"enabled": False, "mode": "whitelist", "origins": []}
     _cache["cfg"] = cfg
+    _cache["ver"] = ver
     _cache["at"] = now
     return cfg
 
 
 def invalidate_cache() -> None:
     _cache["cfg"] = None
+    _cache["ver"] = -1
     _cache["at"] = 0.0
     _hosts_cache["at"] = 0.0
 

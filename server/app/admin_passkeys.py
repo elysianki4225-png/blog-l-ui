@@ -13,15 +13,15 @@ import asyncio
 from . import common, db, passkeys, security
 from .shared_limits import SharedWindow
 from .passkeys import PasskeyError
-from .common import COOKIE_NAME, MIN_PASSWORD_LEN
+from .common import MIN_PASSWORD_LEN
 from .admin_core import _audit_login, _set_session_cookie
 
 router = APIRouter()
 
 # 登录页的 passkey begin 是公开接口，每次都会写 challenge；不限制的话，
 # 匿名请求可以把 passkey_challenges 表和 SQLite 写放大当成 DoS 入口。
-_login_begin_hits = SharedWindow()
-_login_finish_hits = SharedWindow()
+_login_begin_hits = SharedWindow("passkey-begin")
+_login_finish_hits = SharedWindow("passkey-finish")
 _LOGIN_BEGIN_WINDOW = 60.0
 _LOGIN_BEGIN_PER_MINUTE = 30
 _LOGIN_FINISH_PER_MINUTE = 30
@@ -97,7 +97,7 @@ async def login_finish(payload: LoginFinishPayload, request: Request, response: 
         raise HTTPException(status_code=400, detail=str(e))
     days = 30 if payload.remember else 7
     with db.connect() as conn:
-        token, _ = common.make_session(conn, row["user_id"], ua, days=days)
+        token, _ = common.make_session(conn, row["user_id"], ua, days=days, ip=ip)
         conn.commit()
     _audit_login(row["username"], ip, ua, True, "")
     _set_session_cookie(response, token, request, remember=payload.remember)

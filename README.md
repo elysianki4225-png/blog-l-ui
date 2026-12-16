@@ -268,12 +268,14 @@ systemctl reload caddy
 
 ### 升级
 
-项目不在后台自动拉取或热替换代码。升级前先备份数据，再允许安装器重跑：
+项目不在后台自动拉取或热替换代码。升级前先备份数据，再从仓库拉取最新安装脚本重跑（或在单独的 git 克隆目录中先 `git pull` 再执行 `bash install.sh`）：
 
 ```bash
 sudo tar czf ~/myblog-data-$(date +%F).tar.gz -C /opt/myblog data
-sudo MYBLOG_ALLOW_REINSTALL=1 bash /opt/myblog/install.sh
+curl -fsSL https://raw.githubusercontent.com/elysianki4225-png/blog-l-ui/main/install.sh | sudo MYBLOG_ALLOW_REINSTALL=1 bash
 ```
+
+> 说明：直接执行 `sudo MYBLOG_ALLOW_REINSTALL=1 bash /opt/myblog/install.sh` 会保留现有代码并跳过拉取，仅用于重装依赖与修复 systemd/Caddy 服务配置。
 
 重跑会保留数据目录和 `config.json`。生产环境建议先阅读发布说明，在维护窗口操作，并在升级后检查后台状态与备份。
 
@@ -303,8 +305,7 @@ l-ui uninstall --purge
 
 后台「备份与数据」支持：
 
-- 导出/导入整站 JSON（文章、媒体索引、设置、统计、封禁等；不包含密码和敏感 Token）。
-- 调整整站 JSON 导入上限，默认 64 MB，最高 512 MB；导出不设同样的输入上限。
+- 导出/导入整站 JSON（文章、媒体索引、设置、统计、封禁等；不包含密码和敏感 Token）。整站 JSON 导入上限默认 64 MB，可通过服务端环境变量 `MYBLOG_MAX_BACKUP_MB` 调整（1–512 MB）；导出不设同样的输入上限。
 - 仅导出/导入设置。
 - 导入前自动创建当前数据库快照。
 - 流式打包下载媒体与文章/媒体索引为 `.tar.gz`，尽量避免把整包临时写入服务器磁盘。
@@ -420,13 +421,15 @@ MYBLOG_HOME="$PWD/data/devhome" MYBLOG_DEV=1 PYTHONPATH=server \
 
 打开 `http://127.0.0.1:8080/admin/` 初始化本地开发站点；数据写入 `data/devhome/`，不会覆盖生产 `/opt/myblog`。开发环境不要绑定 `0.0.0.0` 暴露到不可信网络。
 
-常用静态检查：
+常用静态检查与测试：
 
 ```bash
 python -m compileall -q server/app scripts
 find server/static -name '*.js' -print0 | xargs -0 -n1 node --check
 bash -n install.sh scripts/*.sh
 git diff --check
+ruff check server/app scripts tests
+pytest
 ```
 
 ---
@@ -435,11 +438,14 @@ git diff --check
 
 ```text
 install.sh                 # 安装、依赖与部署流程
+pyproject.toml             # Ruff（兼容 Python 3.9）与 Pytest 配置
+docs/
+  archive/                 # 历史审计与安全复查报告归档
 scripts/
   l-ui.sh                  # SSH 运维命令
   reset_admin_password.py  # 交互式密码重置 / 应急恢复
   uninstall.sh             # 卸载
-  site_apply.sh             # root 助手：应用域名与 TLS 配置
+  site_apply.sh            # root 助手：应用域名与 TLS 配置
 server/
   app/                     # FastAPI 应用、路由、中间件与业务模块
   static/
@@ -447,8 +453,9 @@ server/
     blog/                  # 博客前台
     shared/                # 共用样式、脚本、图标、字体
   requirements.txt         # Python 依赖清单
+tests/                     # 后端与静态资源自动化测试
 data/                      # 运行时数据，已加入 gitignore
-config.json                # 安装器生成的站点配置
+config.json                # 安装器生成的站点配置，已加入 gitignore
 ```
 
 ---

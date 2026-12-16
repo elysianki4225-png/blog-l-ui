@@ -97,14 +97,17 @@ def refresh() -> dict:
         mtime = 0
     except OSError:
         return CONFIG
-    if mtime != _config_mtime:
-        fresh = load_config()
-        with _config_lock:
+    changed = False
+    with _config_lock:
+        if mtime != _config_mtime:
+            fresh = load_config()
             for key in list(CONFIG):
                 if key not in fresh:
                     CONFIG.pop(key, None)
             CONFIG.update(fresh)
-        _config_mtime = mtime
+            _config_mtime = mtime
+            changed = True
+    if changed:
         # 域名 / HTTPS 可能变了；CORS 的同源缓存里存着旧 host，必须一起失效
         try:
             from . import cors
@@ -152,7 +155,22 @@ def get_secret_key() -> str:
                     fh.write(key)
                     fh.flush()
                     os.fsync(fh.fileno())
-                os.replace(tmp, SECRET_FILE)
+                try:
+                    # 优先原子硬链接创建：多 worker 冷启动同时生成密钥时，只有一个会落盘，
+                    # 其余 worker 读取先落盘的那一份，避免各进程持有不同签名密钥。
+                    os.link(tmp, SECRET_FILE)
+                except FileExistsError:
+                    try:
+                        existing = SECRET_FILE.read_text(encoding="utf-8").strip()
+                    except (OSError, ValueError):
+                        existing = ""
+                    if len(existing) >= 16:
+                        key = existing
+                    else:
+                        os.replace(tmp, SECRET_FILE)
+                except OSError:
+                    # 少数文件系统不支持硬链接，退回原子替换。
+                    os.replace(tmp, SECRET_FILE)
                 try:
                     os.chmod(SECRET_FILE, 0o600)
                 except OSError:

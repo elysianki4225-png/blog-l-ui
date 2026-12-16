@@ -1,0 +1,28 @@
+[tool.ruff]
+# Keep compatibility with Debian 11's system Python 3.9 (see server/requirements.txt).
+target-version = "py39"
+src = ["server"]
+extend-exclude = [".venv", ".venv-audit", "venv", "data"]
+
+[tool.ruff.lint]
+select = ["F", "E", "W", "B", "ASYNC", "PLE", "PLW", "RUF"]
+ignore = [
+    "E501",
+    "E402",
+    "E701",
+    "E702",
+    "B008",
+    "B904",
+    "PLW0603",
+    # Chinese prose and comments legitimately use fullwidth punctuation.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["B017", "PLW0602"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["server"]

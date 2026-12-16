@@ -6,6 +6,7 @@
   · 分片后每片 ≤16MB，getFile / sendDocument 都能正常工作，文件依然只存 TG，VPS 不落盘；
   · 代价是频道里每个文件会多条消息（分片数 = ceil(size / 16MB)），由媒体记录关联还原。
 """
+import asyncio
 import math
 
 from . import db
@@ -20,6 +21,12 @@ def part_count(total_size: int) -> int:
     return math.ceil(total_size / PART_SIZE) if total_size else 0
 
 
+def _read_part_chunk(file_path: str, offset: int, size: int) -> bytes:
+    with open(file_path, "rb") as f:
+        f.seek(offset)
+        return f.read(size)
+
+
 async def send_parts(client: TelegramClient, chat_id: str, filename: str,
                      file_path: str, total_size: int) -> list[dict]:
     """把 file_path 按 16MB 分片 sendDocument 到 TG，返回 [{seq, file_id, unique_id, size, message_id}]。
@@ -30,27 +37,26 @@ async def send_parts(client: TelegramClient, chat_id: str, filename: str,
     stem = filename.rsplit(".", 1)[0][:60] or "media"
     ext = ("." + filename.rsplit(".", 1)[-1]) if "." in filename else ""
     try:
-        with open(file_path, "rb") as f:
-            for seq in range(part_count(total_size)):
-                chunk = f.read(PART_SIZE)
-                if not chunk:
-                    break
-                part_name = f"{stem}.part{seq:04d}{ext}"
-                result = await client.send_document_bytes(
-                    chat_id, part_name, chunk, "application/octet-stream",
-                    caption=f"{filename} · 分片 {seq + 1}",
-                )
-                doc = result.get("document") or {}
-                fid = doc.get("file_id")
-                if not fid:
-                    raise TelegramError("Telegram 未返回分片文件信息")
-                sent.append({
-                    "seq": seq,
-                    "file_id": fid,
-                    "unique_id": doc.get("file_unique_id", ""),
-                    "size": len(chunk),
-                    "message_id": result.get("message_id"),
-                })
+        for seq in range(part_count(total_size)):
+            chunk = await asyncio.to_thread(_read_part_chunk, file_path, seq * PART_SIZE, PART_SIZE)
+            if not chunk:
+                break
+            part_name = f"{stem}.part{seq:04d}{ext}"
+            result = await client.send_document_bytes(
+                chat_id, part_name, chunk, "application/octet-stream",
+                caption=f"{filename} · 分片 {seq + 1}",
+            )
+            doc = result.get("document") or {}
+            fid = doc.get("file_id")
+            if not fid:
+                raise TelegramError("Telegram 未返回分片文件信息")
+            sent.append({
+                "seq": seq,
+                "file_id": fid,
+                "unique_id": doc.get("file_unique_id", ""),
+                "size": len(chunk),
+                "message_id": result.get("message_id"),
+            })
         return sent
     except BaseException:
         for p in sent:  # 回滚：删除已发送的分片消息（best-effort，删除不了也不影响用户重试）

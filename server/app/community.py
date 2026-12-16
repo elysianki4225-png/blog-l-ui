@@ -64,7 +64,7 @@ def _prepare_friend(data: dict, check_media: bool = True) -> dict:
         raise ValueError("友链头像只支持浏览器能显示的位图（PNG / JPG / WebP / GIF / AVIF / BMP / ICO）")
     try:
         order = int(data.get("sort_order") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         order = 0
     order = max(-9999, min(9999, order))
     enabled = data.get("enabled", True)
@@ -285,7 +285,7 @@ def _album_query(admin: bool, page: int, per_page: int, album_id: Optional[int] 
             "FROM album_photos a JOIN media m ON m.id = a.media_id "
             "JOIN albums al ON al.id = a.album_id" + where +
             " ORDER BY a.sort_order ASC, a.id DESC LIMIT ? OFFSET ?",
-            tuple(params) + (per_page, offset),
+            (*params, per_page, offset),
         ).fetchall()
     pages = max(1, (int(total) + per_page - 1) // per_page)
     return {
@@ -373,13 +373,13 @@ def restore_albums(conn, rows) -> int:
         name = str(raw.get("name") or "").strip()[:80]
         if not name:
             continue
-        try:
-            album_id = int(raw.get("id"))
-        except (TypeError, ValueError):
+        raw_album_id = raw.get("id")
+        album_id = common.safe_row_id(raw_album_id) if raw_album_id is not None else 0
+        if not album_id:
             album_id = None
         try:
             sort_order = max(-999999, min(999999, int(raw.get("sort_order") or 0)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             sort_order = 0
         try:
             cur = conn.execute(
@@ -494,12 +494,14 @@ def restore_album(conn, rows) -> int:
     for raw in rows if rows is not None else []:
         if not isinstance(raw, dict):
             continue
-        try:
-            media_id = int(raw.get("media_id"))
-            album_id = int(raw.get("album_id") or 1)
-            sort_order = max(-999999, min(999999, int(raw.get("sort_order") or 0)))
-        except (TypeError, ValueError):
+        media_id = common.safe_row_id(raw.get("media_id"))
+        if not media_id:
             continue
+        album_id = common.safe_row_id(raw.get("album_id")) or 1
+        try:
+            sort_order = max(-999999, min(999999, int(raw.get("sort_order") or 0)))
+        except (TypeError, ValueError, OverflowError):
+            sort_order = 0
         if not conn.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
             row = conn.execute("SELECT id FROM albums ORDER BY sort_order ASC, id ASC LIMIT 1").fetchone()
             if not row:
@@ -699,9 +701,9 @@ async def _album_thumb_response(photo_id: int, request: Request):
             media_type="image/jpeg",
             headers={"Cache-Control": "public, max-age=604800, immutable"},
         )
-    # 老图片可能没有缩略图缓存；退回原图，保证相册不会出现空白。
-    base = str(request.base_url).rstrip("/")
-    return RedirectResponse(url=f"{base}/media/{int(row['media_id'])}", status_code=307)
+    # 老图片可能没有缩略图缓存；退回相对路径原图，避免反代/CF Flexible 下
+    # request.base_url 为 http:// 导致 HTTPS 页面触发混合内容拦截。
+    return RedirectResponse(url=f"/media/{int(row['media_id'])}", status_code=307)
 
 
 @router.get("/api/album/{photo_id}/thumb")

@@ -232,8 +232,8 @@ def _iface_ips() -> set[str]:
                     out.add(socket.inet_ntop(socket.AF_INET6, bytes.fromhex(raw)))
     except Exception:
         pass
-    for item in (os.environ.get(_SELF_ENV) or "").replace(";", ",").split(","):
-        item = item.strip()
+    for raw_item in (os.environ.get(_SELF_ENV) or "").replace(";", ",").split(","):
+        item = raw_item.strip()
         if item:
             try:
                 out.add(str(ipaddress.ip_address(item)))
@@ -266,8 +266,8 @@ def _setting_ips() -> set[str]:
         raw = common.get_setting("server_public_ip", "") or ""
     except Exception:
         raw = ""
-    for item in raw.replace(";", ",").split(","):
-        item = item.strip()
+    for raw_item in raw.replace(";", ",").split(","):
+        item = raw_item.strip()
         if item:
             try:
                 out.add(str(ipaddress.ip_address(item)))
@@ -545,9 +545,9 @@ def score_request(path: str, status: int, ua: str) -> tuple[int, list[str]]:
 # 短时间刷新几页就被封」。
 AUTO_BLOCK_WINDOW_MINUTES = 15
 _AUTO_EVAL_MIN_REQUESTS = 6
-# 跨进程计数：多 worker 下 IP 请求数不会各自归零。
-_AUTO_TRAFFIC = SharedWindow()
-_AUTO_EVAL_GATE = SharedWindow()
+# 跨进程计数：多 worker 下 IP 请求数不会各自归零；独立命名空间防串台。
+_AUTO_TRAFFIC = SharedWindow("auto-traffic")
+_AUTO_EVAL_GATE = SharedWindow("auto-eval")
 
 
 def auto_block_due(ip: str) -> bool:
@@ -608,7 +608,7 @@ def assess_ip(ip: str, window_minutes: int = AUTO_BLOCK_WINDOW_MINUTES) -> dict:
             errors += 1
         if not ua.strip():
             empty_ua += 1
-        if "扫描器 UA" in reasons or any(sign in ua for sign in SCANNER_UA_SIGNS):
+        if "扫描器 UA" in reasons or "扫描器 User-Agent" in reasons or any(sign in ua for sign in SCANNER_UA_SIGNS):
             scanner = True
 
     hosting = bool(profile and profile["is_hosting"] == 1)

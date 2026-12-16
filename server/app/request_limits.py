@@ -144,7 +144,7 @@ class RequestBodyLimitMiddleware:
         response_replaced = False
         replacement_body_sent = False
         response_body = too_large_body
-        is_comment_post = scope.get("path") == "/api/comments"
+        is_comment_post = method == "POST" and scope.get("path") == "/api/comments"
         comment_deadline: float | None = None
         lease_failed = asyncio.Event()
         request_task = asyncio.current_task()

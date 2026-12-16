@@ -1,8 +1,14 @@
 __pycache__/
-*.pyc
+*.py[cod]
 data/
+config.json
 .env
 venv/
+.venv/
 .venv-audit/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 .DS_Store
 server/static/build/

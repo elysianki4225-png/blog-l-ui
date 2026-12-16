@@ -403,8 +403,15 @@ async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
     # 先解析全部条目，再在线程池里批量算好 PBKDF2（每条 ~0.2s，几百行就是分钟级）：
     # 既不能在事件循环上逐条算，也不能拿着写事务逐条算。
     prepared: list = []  # (username, password, gen)
+    seen_names: set[str] = set()
     invalid: list[str] = []  # 保留旧响应字段的字符串数组形状，不回传明文密码
     invalid_details: list[dict] = []
+    skipped: list[str] = []
+    with db.connect() as conn:
+        existing_names = {
+            str(r["username"]).casefold()
+            for r in conn.execute("SELECT username FROM admin_users").fetchall()
+        }
     for line_number, raw in enumerate(payload.text.splitlines(), start=1):
         # 仅整行注释：# 是合法密码字符，不能把行内内容静默截断。
         if not raw.strip() or raw.lstrip().startswith("#"):
@@ -429,17 +436,25 @@ async def create_accounts_bulk(payload: AccountBulkPayload, request: Request):
             invalid.append(username)
             invalid_details.append({"line": line_number, "username": username, "reason": f"密码长度须为 {common.MIN_PASSWORD_LEN}–256 位"})
             continue
+        # 先去重并跳过已存在账号，避免重复行浪费 PBKDF2 算力。
+        name_key = username.casefold()
+        if name_key in seen_names or name_key in existing_names:
+            skipped.append(username)
+            continue
+        seen_names.add(name_key)
         gen = None
         if not password:
             password = _gen_password()
             gen = password
         prepared.append((username, password, gen))
+        if len(prepared) >= 500:
+            break
 
     def _hash_all():
         return [(u, security.hash_password(p), p, g) for u, p, g in prepared]
 
     hashed = await asyncio.to_thread(_hash_all)
-    created, skipped, failed = [], [], []
+    created, failed = [], []
     with db.connect() as conn:
         # 检查 + 插入必须在一个写事务里：并发建号 / 重复导入不能绕过同名检查
         conn.execute("BEGIN IMMEDIATE")
@@ -612,8 +627,8 @@ async def bulk_action_accounts(payload: BulkActionPayload, request: Request):
 async def list_sessions(request: Request):
     """当前账号的登录设备：创建时间、到期时间、IP、UA，可单独下线。"""
     user = common.require_admin(request)
-    token = request.cookies.get(common.COOKIE_NAME, "")
-    current_hash = security.session_token_hash(token) if token else ""
+    # 与 current_admin / change_password 一致：兼容同名影子 Cookie，避免把当前会话误标成非当前。
+    current_hashes = {security.session_token_hash(t) for t in common.session_tokens(request)}
     with db.connect() as conn:
         rows = conn.execute(
             "SELECT rowid AS sid, token_hash, created_at, expires_at, ua, ip "
@@ -628,7 +643,7 @@ async def list_sessions(request: Request):
             "expires_at": r["expires_at"],
             "ua": r["ua"] or "",
             "ip": r["ip"] or "",
-            "current": r["token_hash"] == current_hash,
+            "current": r["token_hash"] in current_hashes,
         })
     return {"items": items}
 
@@ -648,11 +663,12 @@ async def revoke_session(sid: int, request: Request):
 @router.post("/sessions/revoke-others")
 async def revoke_other_sessions(request: Request):
     user = common.require_admin(request)
-    token = request.cookies.get(common.COOKIE_NAME, "")
-    keep = security.session_token_hash(token) if token else ""
+    keep = {security.session_token_hash(t) for t in common.session_tokens(request)}
+    marks = ",".join("?" for _ in keep) or "''"
     with db.connect() as conn:
         cur = conn.execute(
-            "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user["id"], keep)
+            f"DELETE FROM sessions WHERE user_id = ? AND token_hash NOT IN ({marks})",
+            [user["id"], *sorted(keep)],
         )
         conn.commit()
         removed = cur.rowcount
