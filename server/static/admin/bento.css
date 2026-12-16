@@ -1,0 +1,94 @@
+/* Bento Grid system — scoped to the admin app to preserve all existing interactions. */
+.bento-admin {
+  --bento-radius: 22px;
+  --bento-gap: 16px;
+  --bento-line: color-mix(in srgb, var(--md-primary) 13%, var(--md-outline-variant));
+}
+.bento-admin .admin-content { max-width: 1480px; }
+.bento-admin .admin-page > .card,
+.bento-admin .admin-page > .panel,
+.bento-admin .admin-page > .table-wrap,
+.bento-admin .settings-grid > .card,
+.bento-admin .community-grid > .card,
+.bento-admin .community-grid > .panel {
+  border-radius: var(--bento-radius);
+  border-color: var(--bento-line);
+  box-shadow: 0 10px 28px -24px color-mix(in srgb, var(--md-primary) 42%, transparent);
+  transition: border-color .2s ease, box-shadow .2s ease, transform .2s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .bento-admin .admin-page > .card:hover,
+  .bento-admin .settings-grid > .card:hover,
+  .bento-admin .community-grid > .card:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 34%, var(--md-outline-variant));
+    box-shadow: 0 16px 34px -27px color-mix(in srgb, var(--md-primary) 62%, transparent);
+  }
+}
+.bento-admin .panel { padding: 22px; }
+.bento-admin .panel h2 { margin-bottom: 16px; }
+.bento-admin .stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--bento-gap);
+  margin-bottom: var(--bento-gap);
+}
+.bento-admin .stat-card {
+  position: relative;
+  min-height: 142px;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  align-items: center;
+  column-gap: 14px;
+  border-radius: var(--bento-radius);
+  padding: 20px 22px;
+  background: color-mix(in srgb, var(--md-primary-container) 28%, var(--md-surface-container-low));
+  border-color: color-mix(in srgb, var(--md-primary) 18%, var(--md-outline-variant));
+}
+.bento-admin .stat-card:nth-child(2) { background: color-mix(in srgb, var(--md-secondary-container) 38%, var(--md-surface-container-low)); }
+.bento-admin .stat-card:nth-child(3) { background: color-mix(in srgb, var(--md-tertiary-container, var(--md-primary-container)) 30%, var(--md-surface-container-low)); }
+.bento-admin .stat-card:nth-child(4) { background: color-mix(in srgb, var(--md-success-container) 40%, var(--md-surface-container-low)); }
+.bento-admin .stat-card .si { grid-row: 1 / 3; width: 50px; height: 50px; border-radius: 16px; background: color-mix(in srgb, var(--md-primary) 13%, transparent); color: var(--md-primary); }
+.bento-admin .stat-card:nth-child(2) .si { color: var(--md-secondary, var(--md-primary)); }
+.bento-admin .stat-card:nth-child(3) .si { color: var(--md-tertiary, var(--md-primary)); }
+.bento-admin .stat-card:nth-child(4) .si { color: var(--md-success); }
+.bento-admin .stat-card .num { font-size: clamp(26px, 3vw, 34px); line-height: 1.05; letter-spacing: -.04em; }
+.bento-admin .stat-card .lbl { align-self: start; margin-top: 5px; line-height: 1.4; }
+.bento-admin [data-page="dashboard"] .health-card { margin-bottom: var(--bento-gap); background: color-mix(in srgb, var(--md-secondary-container) 20%, var(--md-surface-container-low)); }
+.bento-admin .dash-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(300px, .85fr); gap: var(--bento-gap); }
+.bento-admin .dash-grid > .panel { min-width: 0; }
+.bento-admin .chart-bars { min-height: 210px; }
+.bento-admin .toolbar { padding: 12px; margin-bottom: 14px; border-radius: 18px; background: color-mix(in srgb, var(--md-surface-container) 78%, transparent); border: 1px solid var(--bento-line); }
+.bento-admin .table-wrap { overflow: auto; }
+.bento-admin .data thead th { background: color-mix(in srgb, var(--md-primary-container) 24%, var(--md-surface-container)); }
+.bento-admin .settings-grid { gap: var(--bento-gap); align-items: start; }
+.bento-admin .settings-grid > .card { padding: 22px; }
+.bento-admin .community-grid { gap: var(--bento-gap); }
+.bento-admin .media-grid { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--bento-gap); }
+.bento-admin .media-item { border-radius: 20px; }
+.bento-admin .editor-action-card,
+.bento-admin .editor-pane { border-radius: var(--bento-radius); }
+.bento-admin .field-box, .bento-admin .search-inline { border-radius: 14px; }
+.bento-admin .filter-chip { border-radius: 999px; }
+.bento-admin .admin-page > .empty-state { border: 1px dashed var(--bento-line); border-radius: var(--bento-radius); }
+@media (max-width: 900px) {
+  .bento-admin .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bento-admin .dash-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .bento-admin { --bento-gap: 11px; --bento-radius: 18px; }
+  .bento-admin .admin-content { padding-left: 14px; padding-right: 14px; }
+  .bento-admin .stat-card { min-height: 116px; grid-template-columns: 40px minmax(0, 1fr); gap: 10px; padding: 15px; }
+  .bento-admin .stat-card .si { width: 40px; height: 40px; border-radius: 13px; }
+  .bento-admin .stat-card .num { font-size: 25px; }
+  .bento-admin .stat-card .lbl { font-size: 11px; }
+  .bento-admin .panel, .bento-admin .settings-grid > .card { padding: 16px; }
+  .bento-admin .toolbar { padding: 10px; border-radius: 16px; }
+  .bento-admin .media-grid { grid-template-columns: repeat(auto-fill, minmax(138px, 1fr)); gap: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bento-admin .admin-page > .card,
+  .bento-admin .settings-grid > .card,
+  .bento-admin .community-grid > .card { transition: none; }
+}

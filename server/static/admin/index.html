@@ -23,7 +23,8 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/shared/m3.css?v=20261215a">
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261215a">
-<link rel="stylesheet" href="/static/admin/admin.css?v=20261214i">
+<link rel="stylesheet" href="/static/admin/admin.css?v=20261214k">
+<link rel="stylesheet" href="/static/admin/bento.css?v=20261214b">
 </head>
 <body class="admin-body">
 
@@ -106,7 +107,7 @@
 </div>
 
 <!-- ========== 后台主界面 ========== -->
-<div id="viewApp" class="admin-shell" hidden>
+<div id="viewApp" class="admin-shell bento-admin" hidden>
 
   <aside class="sidenav" id="sidenav" aria-label="主导航" aria-hidden="false">
     <a class="sidenav-brand" href="#/">
@@ -255,29 +256,36 @@
         </div>
         <div class="card editor-action-card">
           <div class="editor-actions" aria-label="文章编辑工具和保存操作">
-            <button class="btn btn-outlined" id="editorUploadBtn"><span data-icon="image"></span>插入图片/视频/音频</button>
-            <input type="file" id="editorFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden>
-            <button class="btn btn-text btn-sm" id="insertAudioBtn" type="button" title="上传音频并插入播放器"><span data-icon="music" data-icon-class="sm"></span>音频</button>
-            <input type="file" id="editorAudioInput" accept="audio/*" hidden>
-            <button class="btn btn-text btn-sm" id="insertLinkBtn" type="button" title="把选中的文字变成链接"><span data-icon="link" data-icon-class="sm"></span>链接</button>
-            <button class="btn btn-text btn-sm" id="insertBiliBtn" type="button" title="粘贴链接或分享文案，自动提取 B 站视频 ID"><span data-icon="link" data-icon-class="sm"></span>B站链接</button>
-            <button class="btn btn-text btn-sm" id="insertYtBtn" type="button" title="粘贴链接或分享文案，自动提取 YouTube 视频 ID"><span data-icon="link" data-icon-class="sm"></span>YouTube链接</button>
-            <button class="btn btn-text btn-sm" id="aiHelpBtn" type="button"><span data-icon="fileText" data-icon-class="sm"></span>AI 写稿</button>
-            <label class="pin-toggle" for="editorPinned" title="置顶后显示在博客首页最前面；草稿发布后才会生效">
-              <input type="checkbox" id="editorPinned">
-              <span data-icon="flag" data-icon-class="sm"></span>置顶文章
-            </label>
+            <div class="editor-tools" id="editorTools">
+              <button class="btn btn-outlined" id="editorUploadBtn"><span data-icon="image"></span>插入图片/视频/音频</button>
+              <input type="file" id="editorFileInput" accept="image/*,video/*,audio/*,application/pdf" hidden>
+              <button class="btn btn-text btn-sm" id="insertAudioBtn" type="button" title="上传音频并插入播放器"><span data-icon="music" data-icon-class="sm"></span>音频</button>
+              <input type="file" id="editorAudioInput" accept="audio/*" hidden>
+              <button class="btn btn-text btn-sm" id="insertLinkBtn" type="button" title="把选中的文字变成链接"><span data-icon="link" data-icon-class="sm"></span>链接</button>
+              <button class="btn btn-text btn-sm" id="insertBiliBtn" type="button" title="粘贴链接或分享文案，自动提取 B 站视频 ID"><span data-icon="link" data-icon-class="sm"></span>B站链接</button>
+              <button class="btn btn-text btn-sm" id="insertYtBtn" type="button" title="粘贴链接或分享文案，自动提取 YouTube 视频 ID"><span data-icon="link" data-icon-class="sm"></span>YouTube链接</button>
+              <button class="btn btn-text btn-sm" id="aiHelpBtn" type="button"><span data-icon="fileText" data-icon-class="sm"></span>AI 写稿</button>
+              <label class="pin-toggle" for="editorPinned" title="置顶后显示在博客首页最前面；草稿发布后才会生效">
+                <input type="checkbox" id="editorPinned">
+                <span data-icon="flag" data-icon-class="sm"></span>置顶文章
+              </label>
+            </div>
+            <button class="btn btn-outlined btn-sm editor-more-tools" id="editorMoreTools" type="button" aria-expanded="false" aria-controls="editorTools"><span data-icon="grid" data-icon-class="sm"></span><span id="editorMoreToolsLabel">更多工具</span></button>
             <div class="spacer"></div>
             <button class="btn btn-tonal" id="saveDraftBtn" title="保存草稿（Ctrl/⌘ + S）" aria-keyshortcuts="Control+S Meta+S"><span data-icon="save"></span>保存草稿</button>
             <button class="btn btn-filled" id="publishBtn"><span data-icon="send"></span>发布</button>
           </div>
         </div>
+        <div class="editor-mobile-tabs" id="editorMobileTabs" role="group" aria-label="写作视图">
+          <button class="editor-mobile-tab active" type="button" data-editor-view="write" aria-pressed="true">写作</button>
+          <button class="editor-mobile-tab" type="button" data-editor-view="preview" aria-pressed="false">预览</button>
+        </div>
         <div class="editor-layout">
-          <div class="card editor-pane">
+          <div class="card editor-pane is-mobile-current" id="editorWritePane" data-editor-pane="write">
             <div class="pane-head"><span data-icon="edit" data-icon-class="sm"></span>Markdown</div>
             <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 内嵌链接（选中文字点「链接」）&#10;视频：点上方「B站链接 / YouTube链接」粘贴分享文案自动识别；也可单独一行贴链接，点图上的播放按钮内嵌播放&#10;音频：点上方「音频」上传，自动插入 @audio(/media/ID) 播放器；也可以单独一行写 @audio(音频地址 &quot;标题&quot;)" spellcheck="false"></textarea>
           </div>
-          <div class="card editor-pane">
+          <div class="card editor-pane" id="editorPreviewPane" data-editor-pane="preview">
             <div class="pane-head"><span data-icon="eye" data-icon-class="sm"></span>实时预览</div>
             <div class="preview-pane md-body" id="editorPreview"></div>
           </div>
@@ -1957,6 +1965,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261213f"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261218c"></script>
+<script src="/static/admin/admin.js?v=20261218e"></script>
 </body>
 </html>

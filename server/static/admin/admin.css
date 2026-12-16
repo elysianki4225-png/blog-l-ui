@@ -104,7 +104,7 @@
 .pagination { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 16px; font-size: 13px; color: var(--md-on-surface-variant); }
 
 /* —— 文章编辑器 —— */
-.editor-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+.editor-layout { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr); gap: 14px; margin-top: 14px; }
 .editor-pane { display: flex; flex-direction: column; min-height: 480px; overflow: hidden; }
 .editor-pane .pane-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--md-outline-variant); font-size: 12px; font-weight: 600; color: var(--md-on-surface-variant); letter-spacing: .5px; }
 .editor-pane textarea { flex: 1; border: none; outline: none; resize: none; background: transparent; padding: 16px; font-family: var(--mono); font-size: 13.5px; line-height: 1.75; min-height: 380px; }
@@ -142,10 +142,14 @@
 }
 .editor-action-card .editor-actions { margin: 0; }
 .editor-action-card .spacer { flex: 1 1 12px; }
+.editor-tools { display: contents; }
+.editor-more-tools, .editor-mobile-tabs { display: none; }
 .editor-pane textarea { min-height: 0; }
 .preview-pane { flex: 1; min-height: 0; max-height: none; }
 @media (min-width: 1081px) {
-  .editor-pane { height: min(72vh, 760px); }
+  .editor-pane { height: min(76vh, 840px); }
+  .editor-pane textarea { font-size: 14.5px; line-height: 1.8; }
+  .preview-pane { font-size: 15px; }
 }
 @media (max-width: 1080px) {
   .editor-action-card { top: calc(58px + env(safe-area-inset-top)); }
@@ -2828,4 +2832,103 @@ body.admin-body #profileGenderCustomField .gender-quote::after { display: none; 
   .comment-admin-item { padding: 12px; gap: 9px; }
   .comment-admin-head time { margin-left: 0; flex-basis: 100%; }
   .comment-rate-fields { grid-template-columns: 1fr; }
+}
+
+/* —— 文章编辑器：桌面给正文更多空间，触屏端切换写作/预览 —— */
+@media (max-width: 1080px) {
+  .editor-action-card { top: calc(58px + env(safe-area-inset-top)); }
+  .editor-action-card .editor-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 7px;
+  }
+  .editor-action-card .editor-tools { display: none; }
+  .editor-action-card .editor-more-tools {
+    display: inline-flex;
+    flex: 0 0 auto;
+    order: 1;
+    min-height: 38px;
+    padding: 0 10px;
+    gap: 5px;
+  }
+  .editor-action-card .spacer { display: none; }
+  .editor-action-card #saveDraftBtn,
+  .editor-action-card #publishBtn {
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: center;
+    padding: 0 8px;
+    gap: 5px;
+  }
+  .editor-action-card #saveDraftBtn { order: 2; }
+  .editor-action-card #publishBtn { order: 3; }
+
+  .editor-action-card.tools-open .editor-actions { flex-wrap: wrap; }
+  .editor-action-card.tools-open .editor-tools {
+    display: grid;
+    order: 4;
+    flex: 1 1 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--md-outline-variant);
+  }
+  .editor-action-card.tools-open .editor-tools > .btn {
+    min-width: 0;
+    min-height: 38px;
+    padding: 0 8px;
+    gap: 5px;
+    justify-content: center;
+    font-size: 12px;
+    white-space: normal;
+    text-align: center;
+  }
+  .editor-action-card.tools-open #editorUploadBtn { grid-column: 1 / -1; }
+  .editor-action-card.tools-open .pin-toggle {
+    min-height: 38px;
+    margin: 0;
+    justify-content: center;
+    border: 1px solid var(--md-outline-variant);
+  }
+
+  .editor-mobile-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 4px;
+    margin: 0 0 10px;
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 14px;
+    background: var(--md-surface-container);
+  }
+  .editor-mobile-tab {
+    min-height: 40px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--md-on-surface-variant);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .editor-mobile-tab.active {
+    background: var(--md-surface);
+    color: var(--md-primary);
+    box-shadow: var(--md-shadow);
+  }
+  .editor-pane:not(.is-mobile-current) { display: none !important; }
+  .editor-pane { height: min(58dvh, 640px); min-height: min(360px, 52dvh); }
+  .editor-layout { margin-top: 0; }
+}
+@media (max-width: 640px) {
+  .editor-action-card { padding: 7px 8px; margin-bottom: 10px; }
+  .editor-action-card #saveDraftBtn,
+  .editor-action-card #publishBtn { min-height: 42px; font-size: 13px; }
+  .editor-action-card #saveDraftBtn .icon,
+  .editor-action-card #publishBtn .icon { width: 16px; height: 16px; }
+  .editor-action-card.tools-open .editor-tools > .btn { font-size: 11.5px; }
+  .editor-pane { height: min(56dvh, 560px); min-height: min(340px, 50dvh); }
+  .editor-pane textarea { padding: 13px; }
 }

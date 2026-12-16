@@ -1126,7 +1126,7 @@ $('#postsNext').addEventListener('click', () => { if (postsState.page < postsSta
 $('#newPostBtn').addEventListener('click', () => openEditor(null));
 
 /* ---------- 编辑器 ---------- */
-const editorState = { postId: null, previewTimer: null, coverId: null, tags: [], saving: false, uploading: 0, dirty: false };
+const editorState = { postId: null, previewTimer: null, coverId: null, tags: [], saving: false, uploading: 0, dirty: false, view: 'write' };
 const TAG_LIMIT = 8;
 function setEditorDirty(value) {
   const dirty = !!value;
@@ -1181,6 +1181,40 @@ function renderPreview() {
   applyPreviewCss();
   if (MyBlogMarkdown.bindEmbeds) MyBlogMarkdown.bindEmbeds();
 }
+
+function setEditorView(view) {
+  const selected = view === 'preview' ? 'preview' : 'write';
+  editorState.view = selected;
+  $$('.editor-mobile-tabs [data-editor-view]').forEach((button) => {
+    const active = button.dataset.editorView === selected;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+  $$('.editor-pane[data-editor-pane]').forEach((pane) => {
+    pane.classList.toggle('is-mobile-current', pane.dataset.editorPane === selected);
+  });
+  clearTimeout(editorState.previewTimer);
+  if (selected === 'preview') renderPreview();
+}
+const editorCompactQuery = window.matchMedia && window.matchMedia('(max-width: 1080px)');
+if (editorCompactQuery) {
+  const syncEditorPreview = (event) => {
+    if (!event.matches && currentPage === 'editor') renderPreview();
+  };
+  if (editorCompactQuery.addEventListener) editorCompactQuery.addEventListener('change', syncEditorPreview);
+  else if (editorCompactQuery.addListener) editorCompactQuery.addListener(syncEditorPreview);
+}
+$('.editor-mobile-tabs')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-editor-view]');
+  if (button) setEditorView(button.dataset.editorView);
+});
+$('#editorMoreTools')?.addEventListener('click', () => {
+  const card = $('.editor-action-card');
+  if (!card) return;
+  const expanded = card.classList.toggle('tools-open');
+  $('#editorMoreTools').setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  $('#editorMoreToolsLabel').textContent = expanded ? '收起工具' : '更多工具';
+});
 
 function renderCover() {
   const box = $('#coverPreview');
@@ -1686,7 +1720,10 @@ editorBody.addEventListener('input', () => {
   updateWordCount();
   setEditorDirty(true);
   clearTimeout(editorState.previewTimer);
-  editorState.previewTimer = setTimeout(renderPreview, 280);
+  const compactEditor = !!(editorCompactQuery && editorCompactQuery.matches);
+  if (!compactEditor || editorState.view === 'preview') {
+    editorState.previewTimer = setTimeout(renderPreview, 280);
+  }
 });
 $('#editorTitle').addEventListener('input', () => setEditorDirty(true));
 $('#editorSlug').addEventListener('input', () => setEditorDirty(true));
@@ -1729,7 +1766,14 @@ async function openEditor(postId) {
   loadTagSuggestions();
   resetAiPrompt();
   renderCover();
-  renderPreview();
+  setEditorView('write');
+  // On compact screens the preview is hidden until requested; avoid parsing a
+  // potentially large Markdown body during the initial editor open.
+  if (!editorCompactQuery || !editorCompactQuery.matches) renderPreview();
+  const toolsCard = $('.editor-action-card');
+  if (toolsCard) toolsCard.classList.remove('tools-open');
+  $('#editorMoreTools')?.setAttribute('aria-expanded', 'false');
+  if ($('#editorMoreToolsLabel')) $('#editorMoreToolsLabel').textContent = '更多工具';
   setTimeout(() => editorTitle.focus(), 50);
 }
 $('#editorBackBtn').addEventListener('click', async () => {
