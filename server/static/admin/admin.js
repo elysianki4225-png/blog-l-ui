@@ -4,6 +4,12 @@
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Associate switch controls with their visible setting title for screen readers.
+$$('.setting-row .switch input[type="checkbox"]').forEach((input) => {
+  if (input.hasAttribute('aria-label') || input.hasAttribute('aria-labelledby')) return;
+  const title = input.closest('.setting-row')?.querySelector('.lbl b')?.textContent?.trim();
+  if (title) input.setAttribute('aria-label', title);
+});
 const fmtNum = (n) => Number(n || 0).toLocaleString('zh-CN');
 const fmtBytes = (n) => {
   n = Number(n || 0);
@@ -117,6 +123,7 @@ function uploadWithProgress(path, formData, options = {}) {
 }
 
 let uploadProgressTimer = null;
+let lastUploadAnnounceBucket = -1;
 function showUploadProgress(name) {
   clearTimeout(uploadProgressTimer);
   uploadProgressTimer = null;
@@ -125,7 +132,10 @@ function showUploadProgress(name) {
   $('#uploadProgressName').textContent = name || '正在上传…';
   $('#uploadProgressPct').textContent = '0%';
   $('#uploadProgressBar').style.width = '0%';
+  $('#uploadProgressBar').parentElement?.setAttribute('aria-valuenow', '0');
   $('#uploadProgressHint').textContent = '准备上传…';
+  $('#uploadProgressAnnounce').textContent = `开始上传：${name || '文件'}`;
+  lastUploadAnnounceBucket = -1;
   box.hidden = false;
 }
 function setUploadProgress(loaded, total) {
@@ -134,10 +144,19 @@ function setUploadProgress(loaded, total) {
   const hasTotal = Number(total) > 0;
   const pct = hasTotal ? Math.max(0, Math.min(100, Math.round((Number(loaded) / Number(total)) * 100))) : 0;
   bar.style.width = pct + '%';
+  if (hasTotal) bar.parentElement?.setAttribute('aria-valuenow', String(pct));
+  else bar.parentElement?.removeAttribute('aria-valuenow');
   $('#uploadProgressPct').textContent = hasTotal ? pct + '%' : '上传中';
   $('#uploadProgressHint').textContent = hasTotal
     ? (pct >= 100 ? '文件已传完，服务器正在处理…' : `${fmtBytes(loaded)} / ${fmtBytes(total)}`)
     : '正在上传…';
+  if (hasTotal) {
+    const bucket = Math.floor(pct / 10) * 10;
+    if (bucket > lastUploadAnnounceBucket || pct >= 100) {
+      $('#uploadProgressAnnounce').textContent = pct >= 100 ? '文件已传完，服务器正在处理' : `上传进度 ${bucket}%`;
+      lastUploadAnnounceBucket = bucket;
+    }
+  }
 }
 function hideUploadProgress(delay = 0) {
   clearTimeout(uploadProgressTimer);
@@ -230,19 +249,75 @@ const dialogScrim = $('#dialogScrim');
 const dialogBox = $('#dialogBox');
 let dialogResolver = null;
 let dialogCloseTimer = null;
+let dialogReturnFocus = null;
 let bulkCreatePending = false;
+function modalFocusables(dialog) {
+  return Array.from(dialog.querySelectorAll('a[href], button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+    .filter((el) => !el.hidden && el.getAttribute('aria-hidden') !== 'true' && el.getClientRects().length > 0);
+}
+function activeModalDialog() {
+  if (dialogScrim.classList.contains('open')) return dialogBox;
+  const overlay = document.querySelector('.picker-scrim:not([hidden]), .migrate-scrim:not([hidden])');
+  if (overlay) return overlay.querySelector('[role="dialog"]');
+  // The mobile navigation drawer is a visual overlay too; keep keyboard focus in it
+  // until Escape or a navigation choice closes it and restores the hamburger focus.
+  return isMobileNav() && mobileNavOpen() ? $('#sidenav') : null;
+}
+function setModalBackgroundInert(active) {
+  const app = $('#viewApp');
+  if (!app) return;
+  if ('inert' in app) app.inert = !!active;
+  else if (active) app.setAttribute('aria-hidden', 'true');
+  else app.removeAttribute('aria-hidden');
+}
+const auxiliaryModalReturnFocus = new WeakMap();
+function openAuxiliaryModal(overlay, focusSelector) {
+  const dialog = overlay.querySelector('[role="dialog"]');
+  if (overlay.hidden) auxiliaryModalReturnFocus.set(overlay, document.activeElement);
+  overlay.hidden = false;
+  const target = (focusSelector && dialog.querySelector(focusSelector)) || modalFocusables(dialog)[0] || dialog;
+  if (!target.hasAttribute('tabindex') && target === dialog) target.tabIndex = -1;
+  try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+  setModalBackgroundInert(true);
+}
+function closeAuxiliaryModal(overlay) {
+  if (!overlay || overlay.hidden) return;
+  overlay.hidden = true;
+  setModalBackgroundInert(!!activeModalDialog());
+  const target = auxiliaryModalReturnFocus.get(overlay);
+  auxiliaryModalReturnFocus.delete(overlay);
+  if (target && target.isConnected) {
+    try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+  }
+}
 function openDialog(html, extraClass = '') {
   // 上一个 confirm 还没被用户选择就被新弹层顶掉时，先把它的 Promise 结束掉，
   // 否则 dialogResolver 被覆盖，旧的 await 永远挂着（闭包 / 调用栈一起泄漏）。
   if (dialogScrim.classList.contains('open')) closeDialog(null);
+  else if (!dialogCloseTimer) dialogReturnFocus = document.activeElement;
   clearTimeout(dialogCloseTimer);
+  dialogCloseTimer = null;
+  dialogBox.tabIndex = -1;
   dialogBox.className = 'dialog' + (extraClass ? ' ' + extraClass : '');
   dialogBox.innerHTML = html;
+  const heading = dialogBox.querySelector('h1, h2, h3');
+  if (heading) {
+    if (!heading.id) heading.id = 'adminDialogHeading';
+    dialogScrim.setAttribute('aria-labelledby', heading.id);
+    dialogScrim.removeAttribute('aria-label');
+  } else {
+    dialogScrim.setAttribute('aria-label', '对话框');
+    dialogScrim.removeAttribute('aria-labelledby');
+  }
   dialogScrim.setAttribute('aria-hidden', 'false');
   dialogScrim.classList.add('open');
+  const initialFocus = dialogBox.querySelector('[autofocus]') || modalFocusables(dialogBox)[0];
+  try { (initialFocus || dialogBox).focus({ preventScroll: true }); } catch (e) { (initialFocus || dialogBox).focus(); }
+  setModalBackgroundInert(true);
   return dialogBox;
 }
 function closeDialog(result) {
+  const focusWasInside = dialogBox.contains(document.activeElement);
   // 先把 open 拿掉，让遮罩和卡片走完退场过渡；内容延后清空，关闭时不再“啪”地消失
   dialogScrim.classList.remove('open');
   clearTimeout(dialogCloseTimer);
@@ -251,6 +326,13 @@ function closeDialog(result) {
       dialogBox.innerHTML = '';
       // 等内容移除、焦点自然回到 body 后再从无障碍树隐藏，避免 aria-hidden 包住焦点
       dialogScrim.setAttribute('aria-hidden', 'true');
+      setModalBackgroundInert(!!activeModalDialog());
+      if (focusWasInside || document.activeElement === document.body) {
+        const target = dialogReturnFocus && dialogReturnFocus.isConnected ? dialogReturnFocus : $('#adminMain');
+        try { target?.focus({ preventScroll: true }); } catch (e) { target?.focus(); }
+      }
+      dialogReturnFocus = null;
+      dialogCloseTimer = null;
     }
   }, 240);
   if (dialogResolver) { const r = dialogResolver; dialogResolver = null; r(result); }
@@ -279,13 +361,42 @@ function showInfoDialog(title, bodyHTML = '') {
   box.querySelector('[data-dialog-ok]').addEventListener('click', () => closeDialog(true));
 }
 dialogScrim.addEventListener('click', (e) => { if (e.target === dialogScrim && !bulkCreatePending) closeDialog(null); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && dialogScrim.classList.contains('open') && !bulkCreatePending) closeDialog(null); });
+document.addEventListener('keydown', (event) => {
+  const modal = activeModalDialog();
+  if (!modal) return;
+  if (event.key === 'Tab') {
+    const items = modalFocusables(modal);
+    if (!items.length) {
+      event.preventDefault();
+      if (!modal.hasAttribute('tabindex')) modal.tabIndex = -1;
+      modal.focus();
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+      event.preventDefault(); first.focus();
+    }
+    return;
+  }
+  if (event.key === 'Escape' && !bulkCreatePending) {
+    if (dialogScrim.classList.contains('open')) closeDialog(null);
+    else if ($('#albumPicker') && !$('#albumPicker').hidden) closeAlbumPicker();
+    else if ($('#coverPicker') && !$('#coverPicker').hidden) closeCoverPicker();
+    else if (mobileNavOpen()) closeMobileNav();
+  }
+});
 
 /* 站内单选弹层：不用浏览器原生 select / option 列表，手机和桌面都是同一套 UI */
 function optionPickerDialog({ title, options, value, onPick, note = '' }) {
-  const items = (options || []).map((o) => {
+  const optionList = options || [];
+  const hasSelectedOption = optionList.some((o) => String(o.value) === String(value));
+  const items = optionList.map((o, index) => {
     const selected = String(o.value) === String(value);
-    return `<button class="option-picker-item" type="button" role="option" aria-selected="${selected}" data-value="${esc(o.value)}">
+    const tabbable = selected || (!hasSelectedOption && index === 0);
+    return `<button class="option-picker-item" type="button" role="option" aria-selected="${selected}" tabindex="${tabbable ? '0' : '-1'}" data-value="${esc(o.value)}">
       <span class="option-picker-main"><b>${esc(o.label)}</b>${o.hint ? `<small>${esc(o.hint)}</small>` : ''}</span>
       <span class="option-radio" aria-hidden="true"></span>
     </button>`;
@@ -297,11 +408,23 @@ function optionPickerDialog({ title, options, value, onPick, note = '' }) {
     <div class="dialog-actions">
       <button class="btn btn-text" data-dialog-cancel>取消</button>
     </div>`);
-  box.querySelectorAll('.option-picker-item').forEach((btn) => {
+  const optionButtons = Array.from(box.querySelectorAll('.option-picker-item'));
+  optionButtons.forEach((btn, index) => {
     btn.addEventListener('click', () => {
       const picked = btn.dataset.value;
       closeDialog(picked);
       if (onPick) onPick(picked);
+    });
+    btn.addEventListener('keydown', (event) => {
+      let nextIndex = index;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowRight') nextIndex = (index + 1) % optionButtons.length;
+      else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') nextIndex = (index - 1 + optionButtons.length) % optionButtons.length;
+      else if (event.key === 'Home') nextIndex = 0;
+      else if (event.key === 'End') nextIndex = optionButtons.length - 1;
+      else return;
+      event.preventDefault();
+      optionButtons.forEach((item, i) => { item.tabIndex = i === nextIndex ? 0 : -1; });
+      optionButtons[nextIndex].focus();
     });
   });
   box.querySelector('[data-dialog-cancel]').addEventListener('click', () => closeDialog(null));
@@ -354,6 +477,12 @@ function resetTransientUI() {
   closeDialog(null);
   const dbox = $('#dialogBox');
   if (dbox) dbox.innerHTML = '';
+  // 清理直接移除弹层会留下的延时焦点恢复，避免会话过期后焦点跳回隐藏的后台。
+  clearTimeout(dialogCloseTimer);
+  dialogCloseTimer = null;
+  dialogReturnFocus = null;
+  dialogScrim.classList.remove('open');
+  dialogScrim.setAttribute('aria-hidden', 'true');
   const picker = $('#coverPicker');
   if (picker) picker.hidden = true;
   // 相册选择器是全屏遮罩（.picker-scrim，z-index 300），漏清会把登录页整个盖住：
@@ -361,6 +490,9 @@ function resetTransientUI() {
   closeAlbumPicker();
   const migrate = $('#migrateScrim');
   if (migrate) migrate.hidden = true;
+  clearInterval(migratePollTimer);
+  migratePollTimer = null;
+  pickerOnPick = null;
   const upload = $('#uploadProgress');
   if (upload) upload.hidden = true;
   closeMobileNav();
@@ -371,6 +503,9 @@ function resetTransientUI() {
   const themeDialog = $('.theme-dialog-scrim');
   if (themeDialog) themeDialog.hidden = true;
   document.body.classList.remove('theme-dialog-open', 'nav-open');
+  // 所有覆盖层都已收起；尤其 cover/migrate 之前直接 hidden 时要解除 inert，
+  // 否则重新登录后整个后台仍无法接收键盘或鼠标操作。
+  setModalBackgroundInert(false);
 }
 // 站点名保存后，刷新时 /status 一到就写回标题和侧栏品牌；
 // 否则后台会一直显示 HTML 里的初始「我的博客」，要等进入设置页才恢复。
@@ -484,7 +619,12 @@ function activatePage(name) {
   const page = NAV_PAGE[name] || name;
   currentPage = page;
   $$('.admin-page').forEach(p => p.classList.toggle('active', p.dataset.page === page));
-  $$('.nav-item[data-nav]').forEach(n => n.classList.toggle('active', n.dataset.nav === name));
+  $$('.nav-item[data-nav]').forEach((n) => {
+    const active = n.dataset.nav === name;
+    n.classList.toggle('active', active);
+    if (active) n.setAttribute('aria-current', 'page');
+    else n.removeAttribute('aria-current');
+  });
   let subtitle = '';
   if (page === 'settings') {
     applyPane(NAV_PANE[name] || currentPane);
@@ -603,8 +743,20 @@ function setMobileNav(open) {
   document.body.classList.toggle('nav-open', !!open);
 }
 function isMobileNav() { return !!(MOBILE_NAV_QUERY && MOBILE_NAV_QUERY.matches); }
-function closeMobileNav() { setMobileNav(false); }
-$('#hamburger').addEventListener('click', () => setMobileNav(!mobileNavOpen()));
+function closeMobileNav() {
+  const restoreFocus = $('#sidenav').contains(document.activeElement);
+  if (restoreFocus) $('#hamburger').focus({ preventScroll: true });
+  setMobileNav(false);
+}
+$('#hamburger').addEventListener('click', () => {
+  const opening = !mobileNavOpen();
+  setMobileNav(opening);
+  if (opening) requestAnimationFrame(() => {
+    if (!mobileNavOpen()) return;
+    const firstItem = $('#sidenav').querySelector('.nav-item:not([hidden])');
+    if (firstItem) firstItem.focus({ preventScroll: true });
+  });
+});
 $('#navScrim').addEventListener('click', closeMobileNav);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mobileNavOpen()) { closeMobileNav(); $('#hamburger').focus(); } });
 if (MOBILE_NAV_QUERY) {
@@ -1118,7 +1270,11 @@ $('#postsSearch').addEventListener('input', (e) => {
 });
 $$('.filter-chip[data-status]').forEach(btn => btn.addEventListener('click', () => {
   postsState.status = btn.dataset.status;
-  $$('.filter-chip[data-status]').forEach(b => b.classList.toggle('active', b === btn));
+  $$('.filter-chip[data-status]').forEach((b) => {
+    const active = b === btn;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
   loadPosts(true);
 }));
 $('#postsPrev').addEventListener('click', () => { if (postsState.page > 1) { postsState.page -= 1; loadPosts(false); } });
@@ -1645,27 +1801,30 @@ async function openCoverPicker(onPick, opts) {
   pickerOnPick = typeof onPick === 'function' ? onPick : null;
   const title = (opts && opts.title) || '选择封面';
   if ($('#pickerTitle')) $('#pickerTitle').textContent = title;
-  if ($('#coverPickerHint')) $('#coverPickerHint').textContent = '只显示图片文件；点一张即可。';
-  dlg.hidden = false;
+  if ($('#coverPickerHint')) $('#coverPickerHint').textContent = '正在读取图片媒体库…';
   grid.innerHTML = '<div class="picker-empty">正在加载媒体库…</div>';
+  openAuxiliaryModal(dlg, '#coverPickerClose');
   try {
     const r = await api('/api/admin/media?per_page=60&images=1');
     const imgs = (r.items || []).filter((m) => mediaIsImage(m));
     if (!imgs.length) {
       grid.innerHTML = '<div class="picker-empty">媒体库里还没有图片，点右上角「上传新图」。</div>';
+      if ($('#coverPickerHint')) $('#coverPickerHint').textContent = '没有可选择的图片；可使用“上传新图”添加。';
       return;
     }
     grid.innerHTML = imgs.map((m) =>
-      `<button type="button" class="picker-item" data-media-id="${m.id}" title="${esc(m.filename)}"><img src="${esc(mediaThumbSrc(m))}" alt="" loading="lazy" decoding="async" width="240" height="160"></button>`
+      `<button type="button" class="picker-item" data-media-id="${m.id}" aria-label="选择图片：${esc(m.filename)}" title="${esc(m.filename)}"><img src="${esc(mediaThumbSrc(m))}" alt="" loading="lazy" decoding="async" width="240" height="160"></button>`
     ).join('');
+    if ($('#coverPickerHint')) $('#coverPickerHint').textContent = `找到 ${imgs.length} 张图片。选择一张即可设为封面。`;
   } catch (e) {
     grid.innerHTML = `<div class="picker-empty">${esc(e.message)}</div>`;
+    if ($('#coverPickerHint')) $('#coverPickerHint').textContent = `读取失败：${e.message}`;
   }
 }
 
 function closeCoverPicker() {
   const dlg = $('#coverPicker');
-  if (dlg) dlg.hidden = true;
+  if (dlg) closeAuxiliaryModal(dlg);
   pickerOnPick = null;
 }
 
@@ -2970,6 +3129,7 @@ async function loadAlbumPicker(q) {
   if (!grid) return;
   const seq = ++albumPickerState.seq;
   grid.innerHTML = '<div class="picker-empty">正在加载媒体库…</div>';
+  if ($('#albumPickerHint')) $('#albumPickerHint').textContent = '正在读取图片媒体库…';
   try {
     const suffix = q ? `&q=${encodeURIComponent(q)}` : '';
     const r = await api(`/api/admin/media?per_page=100&images=1${suffix}`);
@@ -2978,16 +3138,19 @@ async function loadAlbumPicker(q) {
     if (!imgs.length) {
       grid.innerHTML = `<div class="picker-empty">${q ? '没有找到匹配图片' : '媒体库里还没有图片，先去媒体库上传，或直接从设备选择上传。'}</div>`;
       updateAlbumPickerFooter();
+      if ($('#albumPickerHint')) $('#albumPickerHint').textContent = q ? '没有找到符合条件的图片。' : '媒体库里还没有图片，可以先上传图片。';
       return;
     }
     grid.innerHTML = imgs.map((m) => {
       const on = albumPickerState.selected.has(Number(m.id));
-      return `<button type="button" class="picker-item" data-media-id="${m.id}" aria-pressed="${on ? 'true' : 'false'}" title="${esc(m.filename)}"><img src="${esc(mediaThumbSrc(m))}" alt="" loading="lazy" decoding="async" width="240" height="160"></button>`;
+      return `<button type="button" class="picker-item" data-media-id="${m.id}" aria-label="选择图片：${esc(m.filename)}" aria-pressed="${on ? 'true' : 'false'}" title="${esc(m.filename)}"><img src="${esc(mediaThumbSrc(m))}" alt="" loading="lazy" decoding="async" width="240" height="160"></button>`;
     }).join('');
     updateAlbumPickerFooter();
+    if ($('#albumPickerHint')) $('#albumPickerHint').textContent = `找到 ${imgs.length} 张图片，勾选后可加入相册。`;
   } catch (e) {
     if (seq !== albumPickerState.seq) return;
     grid.innerHTML = `<div class="picker-empty">${esc(e.message)}</div>`;
+    if ($('#albumPickerHint')) $('#albumPickerHint').textContent = `加载失败：${e.message}`;
   }
 }
 
@@ -2999,14 +3162,14 @@ function openAlbumPicker() {
   albumPickerState.selected.clear();
   const search = $('#albumPickerSearch');
   if (search) search.value = '';
-  dlg.hidden = false;
+  openAuxiliaryModal(dlg, '#albumPickerSearch');
   updateAlbumPickerFooter();
   loadAlbumPicker('');
 }
 
 function closeAlbumPicker() {
   const dlg = $('#albumPicker');
-  if (dlg) dlg.hidden = true;
+  if (dlg) closeAuxiliaryModal(dlg);
   albumPickerState.seq += 1;
   albumPickerState.selected.clear();
 }
@@ -3143,15 +3306,43 @@ if (albumDrop) {
 /* ---------- 访问与 IP ---------- */
 const visitsState = { page: 1, malicious: 0, pages: 1, req: 0, ipMasked: true };
 let geoLoaded = false;
-$$('.tab[data-ip-tab]').forEach(tab => tab.addEventListener('click', () => {
-  $$('.tab[data-ip-tab]').forEach(t => t.classList.toggle('active', t === tab));
+const ipTabs = $$('.tab[data-ip-tab]');
+function activateIpTab(tab, focus = false) {
+  ipTabs.forEach((item) => {
+    const active = item === tab;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-selected', active ? 'true' : 'false');
+    item.tabIndex = active ? 0 : -1;
+  });
   $('#ipTabVisits').hidden = tab.dataset.ipTab !== 'visits';
   $('#ipTabBlocks').hidden = tab.dataset.ipTab !== 'blocks';
   $('#ipTabGeo').hidden = tab.dataset.ipTab !== 'geo';
   if (tab.dataset.ipTab === 'geo') loadGeo(!geoLoaded);
-}));
-$('#visitsAllChip').addEventListener('click', () => { visitsState.malicious = 0; $('#visitsAllChip').classList.add('active'); $('#visitsMalChip').classList.remove('active'); loadVisits(1); });
-$('#visitsMalChip').addEventListener('click', () => { visitsState.malicious = 1; $('#visitsMalChip').classList.add('active'); $('#visitsAllChip').classList.remove('active'); loadVisits(1); });
+  if (focus) tab.focus();
+}
+ipTabs.forEach((tab, index) => {
+  tab.addEventListener('click', () => activateIpTab(tab));
+  tab.addEventListener('keydown', (event) => {
+    let next = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = ipTabs[(index + 1) % ipTabs.length];
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = ipTabs[(index - 1 + ipTabs.length) % ipTabs.length];
+    else if (event.key === 'Home') next = ipTabs[0];
+    else if (event.key === 'End') next = ipTabs[ipTabs.length - 1];
+    if (next) { event.preventDefault(); activateIpTab(next, true); }
+  });
+});
+$('#visitsAllChip').addEventListener('click', () => {
+  visitsState.malicious = 0;
+  $('#visitsAllChip').classList.add('active'); $('#visitsAllChip').setAttribute('aria-pressed', 'true');
+  $('#visitsMalChip').classList.remove('active'); $('#visitsMalChip').setAttribute('aria-pressed', 'false');
+  loadVisits(1);
+});
+$('#visitsMalChip').addEventListener('click', () => {
+  visitsState.malicious = 1;
+  $('#visitsMalChip').classList.add('active'); $('#visitsMalChip').setAttribute('aria-pressed', 'true');
+  $('#visitsAllChip').classList.remove('active'); $('#visitsAllChip').setAttribute('aria-pressed', 'false');
+  loadVisits(1);
+});
 
 async function loadVisits(page) {
   visitsState.page = page || 1;
@@ -3806,7 +3997,11 @@ $$('[data-comment-status]').forEach((chip) => chip.addEventListener('click', () 
   commentsState.status = chip.dataset.commentStatus || 'all';
   commentsState.page = 1;
   commentsState.selected.clear();
-  $$('[data-comment-status]').forEach((el) => el.classList.toggle('active', el === chip));
+  $$('[data-comment-status]').forEach((el) => {
+    const active = el === chip;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
   loadAdminComments(1);
 }));
 if ($('#commentPrev')) $('#commentPrev').addEventListener('click', () => {
@@ -3974,10 +4169,11 @@ $('#storageSaveBtn').addEventListener('click', async () => {
 
 let migratePollTimer = null;
 function openMigrateOverlay() {
-  $('#migrateScrim').hidden = false;
+  openAuxiliaryModal($('#migrateScrim'), '#migrateCancelBtn');
   $('#migrateTitle').textContent = '正在迁移媒体…';
   $('#migrateSub').textContent = '准备中…';
   $('#migrateBar').style.width = '0%';
+  $('#migrateBar').parentElement?.setAttribute('aria-valuenow', '0');
   $('#migrateCount').textContent = '0 / 0';
   $('#migrateBytes').textContent = '0 MB / 0 MB';
   $('#migrateNote').hidden = false;
@@ -3990,7 +4186,7 @@ function openMigrateOverlay() {
 function closeMigrateOverlay() {
   clearInterval(migratePollTimer);
   migratePollTimer = null;
-  $('#migrateScrim').hidden = true;
+  closeAuxiliaryModal($('#migrateScrim'));
 }
 function renderMigrateErrors(s) {
   const box = $('#migrateErrors');
@@ -4004,6 +4200,7 @@ function updateMigrateUI(s) {
     ? Math.min(100, Math.round((s.done_bytes / s.total_bytes) * 100))
     : (s.total_items ? Math.min(100, Math.round((s.done_items / s.total_items) * 100)) : 0);
   $('#migrateBar').style.width = pct + '%';
+  $('#migrateBar').parentElement?.setAttribute('aria-valuenow', String(pct));
   $('#migrateCount').textContent = `${fmtNum(s.done_items)} / ${fmtNum(s.total_items)}`;
   $('#migrateBytes').textContent = `${fmtBytes(s.done_bytes)} / ${fmtBytes(s.total_bytes)}`;
   $('#migrateSub').textContent = s.state === 'running'
@@ -4018,6 +4215,7 @@ function onMigrateFinished(s) {
   $('#migrateNote').hidden = true;
   $('#migrateCancelBtn').hidden = true;
   $('#migrateDoneBtn').hidden = false;
+  $('#migrateDoneBtn').focus({ preventScroll: true });
   updateMigrateUI(s);
   loadStorageInfo();
   if (currentPage === 'media') loadMedia(1);

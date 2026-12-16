@@ -25,6 +25,8 @@
 <link rel="stylesheet" href="/static/shared/avatar-frame.css?v=20261215a">
 <link rel="stylesheet" href="/static/admin/admin.css?v=20261214m">
 <link rel="stylesheet" href="/static/admin/flat.css?v=20261214d">
+<link rel="stylesheet" href="/static/admin/admin-ux.css?v=20261214a">
+<link rel="stylesheet" href="/static/admin/admin-a11y.css?v=20261214b">
 </head>
 <body class="admin-body">
 
@@ -108,14 +110,15 @@
 
 <!-- ========== 后台主界面 ========== -->
 <div id="viewApp" class="admin-shell flat-admin" hidden>
+  <a class="skip-link" href="#adminMain">跳转到主内容</a>
 
-  <aside class="sidenav" id="sidenav" aria-label="主导航" aria-hidden="false">
+  <aside class="sidenav" id="sidenav" role="navigation" aria-label="主导航" aria-hidden="false">
     <a class="sidenav-brand" href="#/">
       <span class="logo"><span data-icon="edit"></span></span>
       <span><b>我的博客</b><small>管理后台</small></span>
     </a>
     <div class="nav-label">内容管理</div>
-    <button class="nav-item active" data-nav="dashboard"><span data-icon="grid"></span>概览</button>
+    <button class="nav-item active" data-nav="dashboard" aria-current="page"><span data-icon="grid"></span>概览</button>
     <button class="nav-item" data-nav="posts"><span data-icon="fileText"></span>文章</button>
     <button class="nav-item" data-nav="media"><span data-icon="image"></span>媒体库</button>
     <button class="nav-item" data-cap="content" data-nav="album"><span data-icon="layout"></span>相册</button>
@@ -145,7 +148,7 @@
     <header class="top-bar admin-top">
       <button class="icon-btn mobile-only" id="hamburger" aria-label="打开菜单" aria-controls="sidenav" aria-expanded="false"><span data-icon="menu"></span></button>
       <div class="page-heading">
-        <span class="page-title" id="pageTitle">概览</span>
+        <h1 class="page-title" id="pageTitle" aria-live="polite" aria-atomic="true">概览</h1>
         <span class="page-subtitle" id="pageSubtitle">今天的站点概况与运行状态</span>
       </div>
       <div class="spacer"></div>
@@ -153,7 +156,7 @@
       <button class="icon-btn" id="themeToggle" data-theme-toggle aria-label="主题：跟随设备（点击切换）"><span id="themeIcon" data-theme-icon></span></button>
     </header>
 
-    <main class="admin-content">
+    <main class="admin-content" id="adminMain" tabindex="-1">
 
       <!-- ========== 概览 ========== -->
       <section class="admin-page active" data-page="dashboard" aria-label="概览">
@@ -197,11 +200,13 @@
         <div class="toolbar">
           <div class="search-inline">
             <span data-icon="search" style="color:var(--md-on-surface-variant);display:grid;place-items:center"></span>
-            <input type="search" id="postsSearch" placeholder="搜索标题或正文（秒级响应）…" autocomplete="off" spellcheck="false">
+            <input type="search" id="postsSearch" aria-label="搜索文章标题或正文" placeholder="搜索标题或正文（秒级响应）…" autocomplete="off" spellcheck="false">
           </div>
-          <button class="filter-chip active" data-status="all">全部</button>
-          <button class="filter-chip" data-status="published">已发布</button>
-          <button class="filter-chip" data-status="draft">草稿</button>
+          <div class="admin-filter-group" role="group" aria-label="按文章状态筛选">
+            <button class="filter-chip active" data-status="all" aria-pressed="true">全部</button>
+            <button class="filter-chip" data-status="published" aria-pressed="false">已发布</button>
+            <button class="filter-chip" data-status="draft" aria-pressed="false">草稿</button>
+          </div>
           <div class="spacer"></div>
           <button class="btn btn-filled" id="newPostBtn" data-needs-cap="content"><span data-icon="plus"></span>写新文章</button>
         </div>
@@ -213,7 +218,7 @@
         </div>
         <div class="pagination">
           <button class="icon-btn small" id="postsPrev" aria-label="上一页"><span data-icon="chevronLeft"></span></button>
-          <span id="postsPageInfo">第 1 页</span>
+          <span id="postsPageInfo" role="status" aria-live="polite">第 1 页</span>
           <button class="icon-btn small" id="postsNext" aria-label="下一页"><span data-icon="chevronRight"></span></button>
         </div>
       </section>
@@ -227,9 +232,9 @@
           <span class="chip outline editor-dirty-chip" id="editorDirtyChip" hidden><span class="editor-dirty-dot"></span>有未保存修改</span>
         </div>
         <div class="card panel" style="margin-bottom:14px">
-          <input type="text" class="editor-title-input" id="editorTitle" placeholder="文章标题…" maxlength="200" autocomplete="off">
+          <input type="text" class="editor-title-input" id="editorTitle" aria-label="文章标题" placeholder="文章标题…" maxlength="200" autocomplete="off">
           <div class="editor-sub">
-            <span class="chip outline mono" style="height:30px">链接 /<input type="text" class="slug-input" id="editorSlug" placeholder="自动生成" maxlength="82" autocomplete="off" spellcheck="false"></span>
+            <span class="chip outline mono" style="height:30px">链接 /<input type="text" class="slug-input" id="editorSlug" aria-label="文章链接别名" placeholder="自动生成" maxlength="82" autocomplete="off" spellcheck="false"></span>
             <span class="chip outline" id="editorWordCount">0 字</span>
           </div>
 
@@ -283,7 +288,7 @@
         <div class="editor-layout">
           <div class="card editor-pane is-mobile-current" id="editorWritePane" data-editor-pane="write">
             <div class="pane-head"><span data-icon="edit" data-icon-class="sm"></span>Markdown</div>
-            <textarea id="editorBody" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 内嵌链接（选中文字点「链接」）&#10;视频：点上方「B站链接 / YouTube链接」粘贴分享文案自动识别；也可单独一行贴链接，点图上的播放按钮内嵌播放&#10;音频：点上方「音频」上传，自动插入 @audio(/media/ID) 播放器；也可以单独一行写 @audio(音频地址 &quot;标题&quot;)" spellcheck="false"></textarea>
+            <textarea id="editorBody" aria-label="文章正文 Markdown 编辑器" placeholder="# 开始写作…&#10;&#10;支持 Markdown：标题 / 列表 / 代码块 / 引用 / 图片 / 内嵌链接（选中文字点「链接」）&#10;视频：点上方「B站链接 / YouTube链接」粘贴分享文案自动识别；也可单独一行贴链接，点图上的播放按钮内嵌播放&#10;音频：点上方「音频」上传，自动插入 @audio(/media/ID) 播放器；也可以单独一行写 @audio(音频地址 &quot;标题&quot;)" spellcheck="false"></textarea>
           </div>
           <div class="card editor-pane" id="editorPreviewPane" data-editor-pane="preview">
             <div class="pane-head"><span data-icon="eye" data-icon-class="sm"></span>实时预览</div>
@@ -435,7 +440,7 @@
         <div class="media-grid" id="mediaGrid"></div>
         <div class="pagination" id="mediaPager" hidden>
           <button class="btn btn-text btn-sm" id="mediaPrevBtn" type="button"><span data-icon="chevronLeft"></span>上一页</button>
-          <span id="mediaPageInfo"></span>
+          <span id="mediaPageInfo" role="status" aria-live="polite"></span>
           <button class="btn btn-text btn-sm" id="mediaNextBtn" type="button">下一页<span data-icon="chevronRight"></span></button>
         </div>
       </section>
@@ -477,7 +482,7 @@
             </div>
             <div class="album-progress" id="albumProgress" hidden>
               <div class="album-progress-track"><div class="album-progress-bar" id="albumProgressBar"></div></div>
-              <span id="albumUploadStatus">准备上传…</span>
+              <span id="albumUploadStatus" role="status" aria-live="polite">准备上传…</span>
             </div>
             <div class="field-hint" id="albumUploadHint" style="margin-top:10px"></div>
           </div>
@@ -490,7 +495,7 @@
         <div class="album-admin-grid" id="albumAdminGrid"></div>
         <div class="pagination" id="albumAdminPager" hidden>
           <button class="btn btn-text btn-sm" id="albumAdminPrev" type="button"><span data-icon="chevronLeft"></span>上一页</button>
-          <span id="albumAdminPageInfo"></span>
+          <span id="albumAdminPageInfo" role="status" aria-live="polite"></span>
           <button class="btn btn-text btn-sm" id="albumAdminNext" type="button">下一页<span data-icon="chevronRight"></span></button>
         </div>
       </section>
@@ -553,15 +558,15 @@
         <div class="note-banner"><span data-icon="info" style="flex:none;margin-top:2px"></span><span>留言按页从服务器读取，默认每页 20 条，留言再多也不会一次性塞进浏览器。可以搜索名字 / 邮箱 / 内容，勾选后批量显示、隐藏或删除；删除留言会同时清掉它的图片。</span></div>
         <div class="card panel comment-admin-panel">
           <div class="comment-admin-toolbar">
-            <div class="comment-status-chips">
-              <button class="filter-chip active" type="button" data-comment-status="all">全部</button>
-              <button class="filter-chip" type="button" data-comment-status="visible">已显示</button>
-              <button class="filter-chip" type="button" data-comment-status="hidden">已隐藏</button>
+            <div class="comment-status-chips" role="group" aria-label="按留言显示状态筛选">
+              <button class="filter-chip active" type="button" data-comment-status="all" aria-pressed="true">全部</button>
+              <button class="filter-chip" type="button" data-comment-status="visible" aria-pressed="false">已显示</button>
+              <button class="filter-chip" type="button" data-comment-status="hidden" aria-pressed="false">已隐藏</button>
             </div>
             <label class="comment-select-all"><input type="checkbox" id="commentSelectAll"> 本页全选</label>
             <div class="spacer"></div>
             <div class="field-box comment-search-box">
-              <input id="commentSearch" type="search" maxlength="80" placeholder="搜索名字 / 邮箱 / 留言内容" autocomplete="off">
+              <input id="commentSearch" type="search" aria-label="搜索留言名称、邮箱或内容" maxlength="80" placeholder="搜索名字 / 邮箱 / 留言内容" autocomplete="off">
               <button class="icon-btn small" id="commentSearchClear" type="button" aria-label="清空搜索"><span data-icon="close" data-icon-class="sm"></span></button>
             </div>
             <button class="icon-btn" id="commentRefreshBtn" type="button" title="刷新留言" aria-label="刷新留言"><span data-icon="refresh"></span></button>
@@ -578,7 +583,7 @@
           </div>
           <div class="pagination" id="commentPager" hidden>
             <button class="btn btn-text btn-sm" id="commentPrev" type="button"><span data-icon="chevronLeft"></span>上一页</button>
-            <span id="commentPageInfo"></span>
+            <span id="commentPageInfo" role="status" aria-live="polite"></span>
             <button class="btn btn-text btn-sm" id="commentNext" type="button">下一页<span data-icon="chevronRight"></span></button>
           </div>
         </div>
@@ -621,16 +626,18 @@
 
       <!-- ========== 访问与 IP ========== -->
       <section class="admin-page" data-page="ip" aria-label="访问与 IP 管理">
-        <div class="tabs" role="tablist">
-          <button class="tab active" role="tab" data-ip-tab="visits">访客日志</button>
-          <button class="tab" role="tab" data-ip-tab="blocks">IP 封禁管理</button>
-          <button class="tab" role="tab" data-ip-tab="geo">国家地图</button>
+        <div class="tabs" role="tablist" aria-label="访问与 IP 页面">
+          <button class="tab active" id="ipVisitsTab" role="tab" aria-selected="true" aria-controls="ipTabVisits" tabindex="0" data-ip-tab="visits">访客日志</button>
+          <button class="tab" id="ipBlocksTab" role="tab" aria-selected="false" aria-controls="ipTabBlocks" tabindex="-1" data-ip-tab="blocks">IP 封禁管理</button>
+          <button class="tab" id="ipGeoTab" role="tab" aria-selected="false" aria-controls="ipTabGeo" tabindex="-1" data-ip-tab="geo">国家地图</button>
         </div>
 
-        <div id="ipTabVisits" style="margin-top:14px">
+        <div id="ipTabVisits" role="tabpanel" aria-labelledby="ipVisitsTab" tabindex="0" style="margin-top:14px">
           <div class="toolbar">
-            <button class="filter-chip active" id="visitsAllChip">全部请求</button>
-            <button class="filter-chip" id="visitsMalChip">仅恶意</button>
+            <div class="admin-filter-group" role="group" aria-label="按请求风险筛选">
+              <button class="filter-chip active" id="visitsAllChip" aria-pressed="true">全部请求</button>
+              <button class="filter-chip" id="visitsMalChip" aria-pressed="false">仅恶意</button>
+            </div>
             <div class="spacer"></div>
             <span class="chip outline" id="visitsMaskChip"><span data-icon="lock" data-icon-class="sm"></span>访客 IP 已脱敏展示（如 203.0.*.*）</span>
             <span class="chip error" id="visitsFullChip" hidden><span data-icon="eye" data-icon-class="sm"></span>完整 IP 可见（仅管理员）</span>
@@ -644,12 +651,12 @@
           </div>
           <div class="pagination">
             <button class="icon-btn small" id="visitsPrev" aria-label="上一页"><span data-icon="chevronLeft"></span></button>
-            <span id="visitsPageInfo">第 1 页</span>
+            <span id="visitsPageInfo" role="status" aria-live="polite">第 1 页</span>
             <button class="icon-btn small" id="visitsNext" aria-label="下一页"><span data-icon="chevronRight"></span></button>
           </div>
         </div>
 
-        <div id="ipTabGeo" style="margin-top:14px" hidden>
+        <div id="ipTabGeo" role="tabpanel" aria-labelledby="ipGeoTab" tabindex="0" style="margin-top:14px" hidden>
           <div class="toolbar">
             <span class="chip primary"><span data-icon="globe" data-icon-class="sm"></span>国家地图 · 全站累计</span>
             <span class="chip" id="geoTotalCountries">0 个国家/地区</span>
@@ -682,7 +689,7 @@
           </div>
         </div>
 
-        <div id="ipTabBlocks" style="margin-top:14px" hidden>
+        <div id="ipTabBlocks" role="tabpanel" aria-labelledby="ipBlocksTab" tabindex="0" style="margin-top:14px" hidden>
           <div class="dash-grid" style="grid-template-columns:1fr;margin-top:0">
             <div class="card panel">
               <h2><span data-icon="ban" data-icon-class="sm"></span>封禁 IP / IP 段（支持 IPv4 · IPv6 · CIDR · 批量）</h2>
@@ -730,7 +737,7 @@
         </div>
         <div class="bulk-bar" id="bulkBar">
           <b id="bulkCount">已选 0 项</b>
-          <select id="bulkActionSelect" class="filter-chip" style="padding:0 12px">
+          <select id="bulkActionSelect" class="filter-chip" aria-label="选择账号批量操作" style="padding:0 12px">
             <option value="disable">禁用</option>
             <option value="enable">启用</option>
             <option value="reset_password">重置密码</option>
@@ -848,7 +855,7 @@
             <h2><span data-icon="settings" data-icon-class="sm"></span>存储、隐私与自动封禁</h2>
             <div class="setting-row">
               <div class="lbl"><b>代理缓存容量</b><span>VPS 磁盘缓存上限（MB），LRU 自动淘汰最旧文件；设为 0 表示不缓存</span></div>
-              <input type="number" id="proxyCacheMb" min="0" max="2048" step="16" style="width:90px;text-align:center;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
+              <input type="number" id="proxyCacheMb" aria-label="代理缓存容量，单位 MB" min="0" max="2048" step="16" style="width:90px;text-align:center;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
             </div>
             <div class="setting-row">
               <div class="lbl"><b>自动备份到 TG</b><span>每次发布/更新文章时，把文章内容 JSON 推送到存储会话</span></div>
@@ -1308,7 +1315,7 @@
             <h2><span data-icon="globe" data-icon-class="sm"></span>站点信息</h2>
             <div class="setting-row setting-row-input" data-needs-cap="settings">
               <div class="lbl"><b>博客名称</b><span>显示在首页、页脚与浏览器标题</span></div>
-              <input type="text" id="siteTitle" maxlength="80" autocomplete="off" style="width:180px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
+              <input type="text" id="siteTitle" aria-label="博客名称" maxlength="80" autocomplete="off" style="width:180px;border:1px solid var(--md-outline-variant);border-radius:12px;padding:10px;background:var(--md-surface-container-low);outline:none">
             </div>
             <div class="editor-actions" data-needs-cap="settings">
               <button class="btn btn-filled" id="siteTitleSaveBtn" type="button"><span data-icon="save"></span>保存博客名称</button>
@@ -1895,9 +1902,9 @@
 <!-- 迁移进度对话框 -->
 <div class="migrate-scrim" id="migrateScrim" hidden>
   <div class="migrate-card" role="dialog" aria-modal="true" aria-labelledby="migrateTitle">
-    <h2 id="migrateTitle">正在迁移媒体…</h2>
+    <h2 id="migrateTitle" aria-live="polite" aria-atomic="true">正在迁移媒体…</h2>
     <p class="migrate-sub" id="migrateSub">准备中…</p>
-    <div class="progress-track" aria-hidden="true"><div class="progress-bar" id="migrateBar" style="width:0%"></div></div>
+    <div class="progress-track" role="progressbar" aria-label="媒体迁移进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="migrateBar" style="width:0%"></div></div>
     <div class="migrate-stats"><span id="migrateCount">0 / 0</span><span id="migrateBytes">0 MB</span></div>
     <div class="migrate-note" id="migrateNote">迁移在服务器后台进行，关闭本页不会中断；刷新后可返回本页继续查看进度。</div>
     <div class="migrate-errors" id="migrateErrors" hidden></div>
@@ -1915,29 +1922,30 @@
 <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
 
 <!-- 上传进度（头像 / 封面 / 文章图片视频 / 媒体库共用） -->
-<div class="upload-progress" id="uploadProgress" role="status" aria-live="polite" hidden>
+<div class="upload-progress" id="uploadProgress" role="group" aria-label="文件上传进度" hidden>
   <div class="upload-progress-head">
     <span class="upload-progress-name" id="uploadProgressName">正在上传…</span>
     <b class="upload-progress-pct" id="uploadProgressPct">0%</b>
   </div>
-  <div class="upload-progress-track"><div class="upload-progress-bar" id="uploadProgressBar" style="width:0%"></div></div>
+  <div class="upload-progress-track" role="progressbar" aria-label="上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="upload-progress-bar" id="uploadProgressBar" style="width:0%"></div></div>
   <div class="upload-progress-hint" id="uploadProgressHint"></div>
+  <span class="sr-only" id="uploadProgressAnnounce" role="status" aria-live="polite" aria-atomic="true"></span>
 </div>
 
 <!-- 相册从媒体库多选 -->
 <div class="picker-scrim" id="albumPicker" hidden>
-  <div class="picker-card" role="dialog" aria-modal="true" aria-label="从媒体库选择照片">
+  <div class="picker-card" role="dialog" aria-modal="true" aria-labelledby="albumPickerTitle">
     <div class="picker-head">
-      <h3>从媒体库选择照片</h3>
+      <h3 id="albumPickerTitle">从媒体库选择照片</h3>
       <div class="spacer" style="flex:1"></div>
       <button class="icon-btn" id="albumPickerClose" type="button" aria-label="关闭"><span data-icon="close"></span></button>
     </div>
     <div class="field" style="margin-bottom:10px">
-      <div class="field-box"><input id="albumPickerSearch" type="search" maxlength="120" placeholder="按文件名搜索…" autocomplete="off" spellcheck="false"></div>
+      <div class="field-box"><input id="albumPickerSearch" type="search" aria-label="搜索媒体文件名" maxlength="120" placeholder="按文件名搜索…" autocomplete="off" spellcheck="false"></div>
     </div>
     <div class="picker-grid" id="albumPickerGrid"></div>
     <div class="picker-foot">
-      <span class="field-hint" id="albumPickerHint">点图片多选；已在当前相册里的照片会自动跳过。</span>
+      <span class="field-hint" id="albumPickerHint" role="status" aria-live="polite" aria-atomic="true">点图片多选；已在当前相册里的照片会自动跳过。</span>
       <button class="btn btn-filled" id="albumPickerAddBtn" type="button" disabled><span data-icon="plus"></span>加入相册</button>
     </div>
   </div>
@@ -1945,7 +1953,7 @@
 
 <!-- 封面选择器 -->
 <div class="picker-scrim" id="coverPicker" hidden>
-  <div class="picker-card" role="dialog" aria-modal="true" aria-label="选择图片">
+  <div class="picker-card" role="dialog" aria-modal="true" aria-labelledby="pickerTitle">
     <div class="picker-head">
       <h3 id="pickerTitle">选择封面</h3>
       <div class="spacer" style="flex:1"></div>
@@ -1954,7 +1962,7 @@
       <button class="icon-btn" id="coverPickerClose" type="button" aria-label="关闭"><span data-icon="close"></span></button>
     </div>
     <div class="picker-grid" id="coverPickerGrid"></div>
-    <p class="field-hint" id="coverPickerHint">只显示图片文件；点一张即设为封面。</p>
+    <p class="field-hint" id="coverPickerHint" role="status" aria-live="polite" aria-atomic="true">只显示图片文件；点一张即设为封面。</p>
   </div>
 </div>
 
@@ -1965,6 +1973,6 @@
 <script src="/static/shared/avatar-frame.js?v=20261215a"></script>
 <script src="/static/shared/turnstile.js?v=20261213f"></script>
 <script src="/static/shared/video-link.js?v=20261209b"></script>
-<script src="/static/admin/admin.js?v=20261218e"></script>
+<script src="/static/admin/admin.js?v=20261218i"></script>
 </body>
 </html>
